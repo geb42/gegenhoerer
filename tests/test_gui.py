@@ -363,3 +363,91 @@ def test_summary_window(bp, player, examples, tmp_path):
     csv_files = glob.glob(str(tmp_path / "Artenuebersicht_*.csv"))
     assert len(csv_files) == 1
     assert open(csv_files[0], encoding="utf-8-sig").readline().startswith("Art;Wissenschaftlicher Name;")
+
+
+# ------------------------------------------------------------
+# Sammelbewertung und Rückgängig
+# ------------------------------------------------------------
+
+def test_bulk_review_and_undo(bp, player, examples, monkeypatch):
+    from PyQt5.QtWidgets import QMessageBox
+
+    csv = load_motte1(player, examples)
+    virginiauhu = list(player.df.index[player.df["Common name"] == "Virginiauhu"])
+    first = virginiauhu[0]
+
+    # Eine Stichprobe vorher als unsicher bewertet -> bleibt dabei erhalten
+    model = player.proxy_model.sourceModel()
+    player.table.select_row(player.proxy_model.mapFromSource(model.index(first, 0)).row())
+    player.table.setFocus()
+    QTest.keyClick(player.table, Qt.Key_D)
+    assert player.df.at[first, bp.REVIEW_COLUMN] == bp.STATUS_UNCERTAIN
+
+    player.filter_edit.setText("Virginiauhu")
+    assert player.proxy_model.rowCount() == len(virginiauhu)
+
+    asked = []
+    monkeypatch.setattr(
+        bp.QMessageBox, "question",
+        staticmethod(lambda _p, _t, text, *a: (asked.append(text), QMessageBox.Yes)[1]),
+    )
+    player.bulk_review(bp.STATUS_REJECTED)
+
+    assert f"{len(virginiauhu) - 1} ungeprüfte Erkennungen" in asked[0]
+    statuses = player.df.loc[virginiauhu, bp.REVIEW_COLUMN]
+    assert (statuses.iloc[1:] == bp.STATUS_REJECTED).all()
+    assert statuses.iloc[0] == bp.STATUS_UNCERTAIN
+
+    # Gespeichert: alle Virginiauhus in der Prüfdatei
+    review = bp.read_review_file(bp.review_file_path(csv))
+    assert len(review) == len(virginiauhu)
+
+    # Rückgängig nimmt die Sammelbewertung als Ganzes zurück …
+    player.undo_review()
+    statuses = player.df.loc[virginiauhu, bp.REVIEW_COLUMN]
+    assert (statuses.iloc[1:] == bp.STATUS_NONE).all()
+    assert statuses.iloc[0] == bp.STATUS_UNCERTAIN
+    assert len(bp.read_review_file(bp.review_file_path(csv))) == 1
+
+    # … und danach die einzelne Bewertung per Taste
+    player.undo_review()
+    assert player.df.at[first, bp.REVIEW_COLUMN] == bp.STATUS_NONE
+    assert not player.undo_button.isEnabled()
+
+
+def test_bulk_review_asks_first(bp, player, examples, messages):
+    load_motte1(player, examples)
+    player.filter_edit.setText("Wolf")
+
+    player.bulk_review(bp.STATUS_REJECTED)   # Rückfrage wird mit „Nein“ beantwortet
+
+    assert messages[-1][0] == "question"
+    assert (player.df[bp.REVIEW_COLUMN] == bp.STATUS_NONE).all()
+    assert not player.undo_stack
+
+
+def test_undo_shortcut_after_key_review(bp, player, examples):
+    from PyQt5.QtGui import QKeySequence
+
+    load_motte1(player, examples)
+    row = rows_with_wav(bp, player, "Waldkauz")[0]
+    show_row(player, row)
+
+    player.table.setFocus()
+    QTest.keyClick(player.table, Qt.Key_F)
+    assert player.df.at[row, bp.REVIEW_COLUMN] == bp.STATUS_REJECTED
+
+    QTest.keySequence(player.table, QKeySequence(QKeySequence.Undo))
+    assert player.df.at[row, bp.REVIEW_COLUMN] == bp.STATUS_NONE
+
+    # Die Auswahl springt zurück zur zurückgenommenen Erkennung
+    current = player.proxy_model.mapToSource(player.table.currentIndex()).row()
+    assert current == row
+
+
+def test_bto_labels_in_png_header(bp, player, examples):
+    player.load_csv(glob.glob(str(examples / "BTO" / "*.csv"))[0])
+    player.spectrogram_row = 0
+
+    assert player.spectrogram_header()["details"].startswith("BTO-Score 0,91")
+    assert player.spectrogram.source_label == "BTO"

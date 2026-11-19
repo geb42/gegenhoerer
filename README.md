@@ -120,6 +120,7 @@ Leertaste – die Hand muss nicht wandern (QWERTZ und QWERTY gleich):
 | Leertaste / Enter | Wiedergabe der aktuellen Zeile starten bzw. stoppen (ohne Auswahl: erste Zeile) |
 | R                 | Referenzruf abspielen bzw. stoppen (siehe „Referenzruf von xeno-canto“)  |
 | ⌫                 | Prüfstatus entfernen                                                     |
+| ⌘Z / Strg+Z       | letzte Prüfung zurücknehmen (auch eine Sammelbewertung als Ganzes)       |
 
 R liegt direkt über F, der Zeigefinger erreicht es ohne die Hand zu bewegen.
 Andere Buchstaben lösen nichts aus, damit ein Vertipper nicht in eine andere
@@ -139,6 +140,15 @@ Erkennung“). Im Normalfall reicht also eine Taste pro Erkennung.
 - Der Filter **Prüfung** zeigt z. B. nur ungeprüfte Erkennungen. Der
   Artfilter durchsucht BirdNET-Art und korrigierte Art.
 - Die Spalte „Prüfung“ lässt sich sortieren: ungeprüft – bestätigt – unsicher – falsch.
+- **„Alle angezeigten ungeprüften …“** bewertet alle ungeprüften
+  Erkennungen, die gerade angezeigt werden, auf einmal: als falsch, unsicher
+  oder bestätigt. Vorher fragt der Player nach und nennt Anzahl und Arten.
+  Bereits geprüfte Erkennungen bleiben unverändert. Typischer Ablauf: mit
+  „⚠ nur unplausible“ oder dem Artfilter z. B. alle Virginiauhus anzeigen,
+  ein paar anhören, dann den Rest als falsch markieren.
+- **„↶ Rückgängig“** (⌘Z / Strg+Z) nimmt die letzte Prüfung zurück, eine
+  Sammelbewertung als Ganzes. Mehrfaches Rückgängig geht schrittweise
+  zurück, bis zum Öffnen der CSV.
 
 Die Prüfungen werden sofort in einer eigenen Datei neben der CSV gespeichert
 (`<CSV-Name>.pruefung.csv`); die BirdNET-CSV selbst bleibt unverändert. Die
@@ -292,7 +302,7 @@ unabhängig von der Fenstergröße, und enthält keine Abspiellinie und keinen
 Referenzruf (zu den Lizenzen siehe unten).
 
 - **Kopfzeile:** Art (deutsch und wissenschaftlich), Datum und Uhrzeit des
-  Rufs, BirdNET-Confidence und Prüfstatus („ungeprüft“, „bestätigt“,
+  Rufs, BirdNET-Confidence (bei BTO-Exporten „BTO-Score“) und Prüfstatus („ungeprüft“, „bestätigt“,
   „unsicher“, „falsch“, ggf. mit korrigierter Art).
 - **Fußzeile:** Dateiname, Gerät/Standort, BirdNET-Segment mit Erklärung der
   Markierung sowie die Spektrogramm-Einstellungen (Abtastrate, FFT-Länge,
@@ -401,7 +411,8 @@ python -m pytest
 - `tests/test_gui.py` – das Hauptfenster mit den Beispiel-CSVs und
   `testdata/`: WAV-Suche, Spektrogramm, Abspiellinie, Prüfung per Taste,
   PNG-Export, Datensatz-Export samt Prüfdatei, BTO-Import, Diagramm,
-  ⚠-Markierung und Filter, Wahl der Artenliste, Artenübersicht.
+  ⚠-Markierung und Filter, Wahl der Artenliste, Artenübersicht,
+  Sammelbewertung und Rückgängig.
 
 Der xeno-canto-Zugriff wird nicht getestet (dafür bräuchte es einen
 API-Schlüssel und Internet).

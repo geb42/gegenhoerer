@@ -1021,6 +1021,23 @@ class PandasModel(QAbstractTableModel):
 
         return True
 
+    def set_values(self, changes):
+        """
+        Mehrere Werte auf einmal setzen, ohne valueChanged je Zelle
+        (Sammelbewertung, Rückgängig). changes: [(Zeile, Spalte, Wert)].
+        """
+
+        columns = set()
+
+        for row, column, value in changes:
+            self._columns[column][row] = value
+            columns.add(column)
+
+        for column in columns:
+            self.dataChanged.emit(
+                self.index(0, column), self.index(self._row_count - 1, column)
+            )
+
     def set_column(self, column, values):
         """Werte einer Spalte ersetzen (z. B. neu zugeordnete WAV-Pfade)."""
 
@@ -1772,6 +1789,7 @@ class SpectrogramWidget(QWidget):
         self.max_frequency = SPECTROGRAM_DEFAULT_MAX_FREQUENCY
         self.denoise = SPECTROGRAM_DEFAULT_DENOISE
         self.header_provider = None
+        self.source_label = "BirdNET"   # bzw. "BTO" – für Beschriftungen
         self.data = None          # SpectrogramData des gezeichneten Ausschnitts
 
         # Referenzruf
@@ -2064,7 +2082,7 @@ class SpectrogramWidget(QWidget):
         ax = self.ax
         draw_spectrogram(ax, self.data)
 
-        heading = f"BirdNET-Segment {start:g}–{end:g} s"
+        heading = f"{self.source_label}-Segment {start:g}–{end:g} s"
         if title:
             heading = f"{title} · {heading}"
 
@@ -2361,7 +2379,7 @@ class SpectrogramWidget(QWidget):
             source += f" · Gerät/Standort: {recorder}"
 
         segment = (
-            f"BirdNET-Segment {de_number(data.start)}–{de_number(data.end)} s "
+            f"{self.source_label}-Segment {de_number(data.start)}–{de_number(data.end)} s "
             "zwischen den gestrichelten Linien, grau hinterlegt: Kontext"
         )
 
@@ -4908,6 +4926,13 @@ class BirdNETPlayer(QMainWindow):
         self.summary_timer.setInterval(250)
         self.summary_timer.timeout.connect(self.refresh_summary)
 
+        # Quelle der geöffneten CSV ("BirdNET" oder "BTO") für Beschriftungen
+        self.source_label = "BirdNET"
+
+        # Rückgängig: Liste von Gruppen [(Zeile, Spalte, alt, neu), …]
+        self.undo_stack = []
+        self.undoing = False
+
         # Plausibilität: Artenliste (None = keine Prüfung)
         self.allowed_species = None
         self.species_list_label = ""
@@ -5080,6 +5105,36 @@ class BirdNETPlayer(QMainWindow):
             lambda checked: self.settings.setValue("review_advance", checked)
         )
         review_layout.addWidget(self.advance_checkbox)
+
+        # Sammelbewertung: alle angezeigten ungeprüften Erkennungen
+        self.bulk_button = QPushButton("Alle angezeigten ungeprüften …")
+        self.bulk_button.setToolTip(
+            "Alle ungeprüften Erkennungen, die gerade angezeigt werden (Filter),\n"
+            "auf einmal bewerten – z. B. nach ein paar Stichproben alle\n"
+            "Virginiauhus als falsch. Mit Rückfrage, lässt sich rückgängig machen."
+        )
+        self.bulk_button.setFocusPolicy(Qt.NoFocus)
+        bulk_menu = QMenu(self.bulk_button)
+        for label, status in (
+            ("✘ als falsch markieren", STATUS_REJECTED),
+            ("? als unsicher markieren", STATUS_UNCERTAIN),
+            ("✔ als bestätigt markieren", STATUS_CONFIRMED),
+        ):
+            bulk_menu.addAction(label).triggered.connect(
+                lambda _checked=False, s=status: self.bulk_review(s)
+            )
+        self.bulk_button.setMenu(bulk_menu)
+        review_layout.addWidget(self.bulk_button)
+
+        self.undo_button = QPushButton("↶ Rückgängig")
+        self.undo_button.setFocusPolicy(Qt.NoFocus)
+        self.undo_button.clicked.connect(self.undo_review)
+        review_layout.addWidget(self.undo_button)
+
+        undo_shortcut = QShortcut(QKeySequence.Undo, self)
+        undo_shortcut.setContext(Qt.WindowShortcut)
+        undo_shortcut.activated.connect(self.undo_review)
+        self.update_undo_button()
 
         keys_hint = QLabel("A ← zurück   G → weiter   Leertaste ▶/■   R Referenz")
         keys_hint.setStyleSheet("color: gray;")
@@ -5346,10 +5401,12 @@ class BirdNETPlayer(QMainWindow):
 
         # Export der BTO Acoustic Pipeline -> BirdNET-Spalten
         bto_note = ""
+        source = "BirdNET"
 
         if all(c not in raw.columns for c in REQUIRED_COLUMNS) and is_bto_export(raw):
 
             raw, segment, without_start, untranslated = convert_bto_export(raw)
+            source = "BTO"
             bto_note = f" BTO-Export, Segmentlänge {de_number(segment)} s."
 
             if untranslated:
@@ -5391,6 +5448,10 @@ class BirdNETPlayer(QMainWindow):
         self.raw_df = raw.reset_index(drop=True)
         self.csv_path = filename
         self.review_keys = keys
+        self.source_label = source
+        self.spectrogram.source_label = source
+        self.undo_stack = []
+        self.update_undo_button()
         self.review_path = review_path if review_ok else None
         self.unmatched_reviews = unmatched
         self.review_save_failed = False
@@ -5600,7 +5661,11 @@ class BirdNETPlayer(QMainWindow):
     def review_value_changed(self, row, column, value):
         """Änderung aus dem Tabellenmodell übernehmen und speichern."""
 
+        old = self.df.iat[row, column]
         self.df.iat[row, column] = value
+
+        if not self.undoing and old != value:
+            self.push_undo([(row, column, old, value)])
 
         self.save_reviews()
         self.update_review_summary()
@@ -5618,6 +5683,147 @@ class BirdNETPlayer(QMainWindow):
         ):
             model = self.proxy_model.sourceModel()
             QTimer.singleShot(0, lambda: self.mark_rejected_if_unreviewed(model, row))
+
+    # --------------------------------------------------------
+    # Sammelbewertung und Rückgängig
+    # --------------------------------------------------------
+
+    UNDO_LIMIT = 200
+
+    def push_undo(self, group):
+        self.undo_stack.append(group)
+        del self.undo_stack[: -self.UNDO_LIMIT]
+        self.update_undo_button()
+
+    def update_undo_button(self):
+
+        if not hasattr(self, "undo_button"):
+            return
+
+        self.undo_button.setEnabled(bool(self.undo_stack))
+
+        if self.undo_stack:
+            count = len(self.undo_stack[-1])
+            what = "1 Änderung" if count == 1 else f"{count} Änderungen"
+            self.undo_button.setToolTip(f"Letzte Prüfung zurücknehmen ({what}) – ⌘Z / Strg+Z")
+        else:
+            self.undo_button.setToolTip("Nichts rückgängig zu machen")
+
+    def apply_review_changes(self, changes):
+        """
+        Mehrere Prüfwerte auf einmal setzen und einmal speichern.
+        changes: [(Zeile, Spalte, Wert)]. Rückgabe: [(Zeile, Spalte, alt, neu)].
+        """
+
+        model = self.proxy_model.sourceModel()
+
+        if model is None:
+            return []
+
+        applied = []
+
+        for row, column, value in changes:
+            old = self.df.iat[row, column]
+            if old != value:
+                self.df.iat[row, column] = value
+                applied.append((row, column, old, value))
+
+        if not applied:
+            return []
+
+        model.set_values([(row, column, new) for row, column, _old, new in applied])
+
+        self.save_reviews()
+        self.update_review_summary()
+
+        if self.summary_window is not None:
+            self.summary_timer.start()
+
+        return applied
+
+    def bulk_review(self, status):
+        """Alle angezeigten ungeprüften Erkennungen mit status bewerten."""
+
+        model = self.proxy_model.sourceModel()
+
+        if model is None or self.df.empty:
+            return
+
+        column = self.df.columns.get_loc(REVIEW_COLUMN)
+        rows = [
+            self.proxy_model.mapToSource(self.proxy_model.index(i, 0)).row()
+            for i in range(self.proxy_model.rowCount())
+        ]
+        rows = [row for row in rows if self.df.iat[row, column] == STATUS_NONE]
+
+        if not rows:
+            QMessageBox.information(
+                self, "Sammelbewertung",
+                "Unter den angezeigten Erkennungen ist keine ungeprüfte.",
+            )
+            return
+
+        species = self.df.loc[rows, "Common name"].value_counts()
+        lines = [f"{count} × {name}" for name, count in species.head(8).items()]
+        if len(species) > 8:
+            lines.append(f"… und {len(species) - 8} weitere Arten")
+
+        answer = QMessageBox.question(
+            self,
+            "Sammelbewertung",
+            f"{len(rows)} ungeprüfte Erkennungen als „{STATUS_LABELS[status]}“ "
+            "markieren?\n\n" + "\n".join(lines)
+            + "\n\nBereits geprüfte Erkennungen bleiben unverändert. "
+            "„↶ Rückgängig“ nimmt die Sammelbewertung als Ganzes zurück.",
+            QMessageBox.Yes | QMessageBox.No,
+            QMessageBox.No,
+        )
+
+        if answer != QMessageBox.Yes:
+            return
+
+        applied = self.apply_review_changes([(row, column, status) for row in rows])
+
+        if applied:
+            self.push_undo(applied)
+            self.status_label.setText(
+                f"{len(applied)} Erkennungen als „{STATUS_LABELS[status]}“ markiert."
+            )
+
+    def undo_review(self):
+        """Letzte Prüfung (Einzel- oder Sammelbewertung) zurücknehmen."""
+
+        if not self.undo_stack:
+            return
+
+        group = self.undo_stack.pop()
+
+        self.undoing = True
+        try:
+            reverted = self.apply_review_changes(
+                [(row, column, old) for row, column, old, _new in reversed(group)]
+            )
+        finally:
+            self.undoing = False
+
+        self.update_undo_button()
+
+        # Zur (ersten) betroffenen Zeile springen, falls sie angezeigt wird
+        model = self.proxy_model.sourceModel()
+        target = self.proxy_model.mapFromSource(model.index(group[0][0], 0))
+
+        if target.isValid():
+            self.table.select_row(target.row())
+
+        self.status_label.setText(
+            "Rückgängig: "
+            + ("1 Änderung" if len(reverted) == 1 else f"{len(reverted)} Änderungen")
+            + " zurückgenommen."
+        )
+
+    def score_label(self):
+        """„BirdNET-Confidence“ bzw. „BTO-Score“ für Beschriftungen."""
+        return "BTO-Score" if self.source_label == "BTO" else "BirdNET-Confidence"
 
     def mark_rejected_if_unreviewed(self, model, row):
 
@@ -6082,7 +6288,7 @@ class BirdNETPlayer(QMainWindow):
 
         return {
             "species": f"{data['Common name']} ({data['Scientific name']})",
-            "details": f"BirdNET-Confidence {confidence_text} · "
+            "details": f"{self.score_label()} {confidence_text} · "
                        f"Prüfung: {review_status_text(data)}",
             "time": time_text,
         }
