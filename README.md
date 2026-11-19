@@ -32,11 +32,10 @@ Der gewählte Ordner wird für den nächsten Start gespeichert.
 Über den Button **„WAV-Ordner …“** lässt sich die Suche jederzeit erneut
 starten; beim Abspielen einer fehlenden Datei wird ebenfalls nachgefragt.
 
-## Erkennungen prüfen
+## Tastatur
 
-Jede Erkennung lässt sich beim Durchhören bewerten. Alle Tasten liegen für die
-linke Hand auf der Grundreihe, der Daumen auf der Leertaste – die Hand muss
-nicht wandern (QWERTZ und QWERTY gleich):
+Alle Tasten liegen für die linke Hand auf der Grundreihe, der Daumen auf der
+Leertaste – die Hand muss nicht wandern (QWERTZ und QWERTY gleich):
 
 ```
   A          S           D           F          G
@@ -45,19 +44,26 @@ nicht wandern (QWERTZ und QWERTY gleich):
               [         Leertaste: ▶ / ■         ]
 ```
 
-| Taste      | Aktion                                                                 |
-|------------|------------------------------------------------------------------------|
-| S          | ✔ **bestätigt** – die von BirdNET angegebene Art ist zu hören          |
-| D          | ? **unsicher** – nicht eindeutig zuzuordnen                            |
-| F          | ✘ **falsch** – die angegebene Art ist nicht zu hören (Fehlbestimmung)  |
-| A / G      | vorherige / nächste Erkennung abspielen (wie ↑ / ↓)                    |
-| Leertaste  | aktuelle Erkennung abspielen bzw. stoppen                              |
-| ⌫          | Prüfstatus entfernen                                                   |
+| Taste             | Funktion                                                                 |
+|-------------------|--------------------------------------------------------------------------|
+| S                 | ✔ **bestätigt** – die von BirdNET angegebene Art ist zu hören            |
+| D                 | ? **unsicher** – nicht eindeutig zuzuordnen                              |
+| F                 | ✘ **falsch** – die angegebene Art ist nicht zu hören (Fehlbestimmung)    |
+| A / G, ↑ / ↓      | vorherige / nächste Erkennung auswählen und abspielen                    |
+| Leertaste / Enter | Wiedergabe der aktuellen Zeile starten bzw. stoppen (ohne Auswahl: erste Zeile) |
+| ⌫                 | Prüfstatus entfernen                                                     |
 
-Nach S, D oder F springt der Player zur nächsten Erkennung und spielt sie ab
-(abschaltbar über „Danach nächste Erkennung“). Im Normalfall reicht also eine
-Taste pro Erkennung. Andere Buchstaben lösen nichts aus, damit ein Vertipper
-nicht in eine andere Zeile springt.
+Andere Buchstaben lösen nichts aus, damit ein Vertipper nicht in eine andere
+Zeile springt. Im Filterfeld bleibt die Leertaste normale Texteingabe; Enter
+startet/stoppt auch dort die Wiedergabe. Beim Bearbeiten von „Korrigierte Art“
+und „Notiz“ bestätigt Enter die Eingabe.
+
+## Erkennungen prüfen
+
+Jede Erkennung lässt sich beim Durchhören bewerten – mit **S**, **D** oder
+**F** in der Tabelle oder über die Buttons darunter. Danach springt der Player
+zur nächsten Erkennung und spielt sie ab (abschaltbar über „Danach nächste
+Erkennung“). Im Normalfall reicht also eine Taste pro Erkennung.
 
 - **Korrigierte Art** und **Notiz** per Doppelklick bearbeiten. Wird eine
   andere Art eingetragen, gilt eine noch ungeprüfte Erkennung als „falsch“.

@@ -3,6 +3,7 @@ import os
 import re
 import html
 import math
+import shutil
 import subprocess
 from datetime import datetime, timedelta
 
@@ -11,14 +12,17 @@ import pandas as pd
 from PyQt5.QtCore import (
     Qt,
     QAbstractTableModel,
+    QEvent,
     QItemSelectionModel,
     QModelIndex,
+    QObject,
     QSettings,
     QSortFilterProxyModel,
+    QThread,
     QTimer,
     pyqtSignal,
 )
-from PyQt5.QtGui import QColor
+from PyQt5.QtGui import QColor, QFont, QFontMetrics, QKeySequence
 from PyQt5.QtWidgets import (
     QAction,
     QApplication,
@@ -37,7 +41,9 @@ from PyQt5.QtWidgets import (
     QMainWindow,
     QMenu,
     QMessageBox,
+    QProgressDialog,
     QPushButton,
+    QShortcut,
     QStyledItemDelegate,
     QTableView,
     QToolBar,
@@ -152,6 +158,53 @@ PRE_ROLL_SECONDS = 1.0
 
 # Rolle für typgerechtes Sortieren (Zahlen numerisch statt als Text)
 SORT_ROLE = Qt.UserRole
+
+# Play-/Stop-Buttons: Der Button des aktuellen Zustands wird über die
+# dynamische Property "active" farbig hervorgehoben.
+PLAY_TEXT_IDLE = "▶ Abspielen"
+PLAY_TEXT_PLAYING = "▶ Spielt …"
+PLAY_TEXT_LOOP = "▶ Spielt (Loop) …"
+STOP_TEXT_IDLE = "■ Stop"
+STOP_TEXT_STOPPED = "■ Gestoppt"
+
+TRANSPORT_BUTTON_TEXTS = (
+    PLAY_TEXT_IDLE, PLAY_TEXT_PLAYING, PLAY_TEXT_LOOP,
+    STOP_TEXT_IDLE, STOP_TEXT_STOPPED,
+)
+
+TRANSPORT_BUTTON_STYLE = """
+QPushButton {
+    padding: 5px 14px;
+    border: 1px solid palette(mid);
+    border-radius: 6px;
+    background-color: palette(button);
+    color: palette(button-text);
+}
+QPushButton:hover {
+    border-color: palette(dark);
+}
+QPushButton:pressed {
+    background-color: palette(midlight);
+}
+QPushButton#playButton[active="true"] {
+    background-color: #2e7d32;
+    border-color: #1b5e20;
+    color: white;
+    font-weight: bold;
+}
+QPushButton#playButton[active="true"]:pressed {
+    background-color: #1b5e20;
+}
+QPushButton#stopButton[active="true"] {
+    background-color: #546e7a;
+    border-color: #37474f;
+    color: white;
+    font-weight: bold;
+}
+QPushButton#stopButton[active="true"]:pressed {
+    background-color: #37474f;
+}
+"""
 
 
 # ============================================================
@@ -598,7 +651,25 @@ class DetectionFilterProxyModel(QSortFilterProxyModel):
 # Editor für „Korrigierte Art“
 # ============================================================
 
-class SpeciesDelegate(QStyledItemDelegate):
+class EditorDelegate(QStyledItemDelegate):
+    """
+    Zellen-Editor, in dem Enter die Eingabe bestätigt und die Leertaste ein
+    Leerzeichen schreibt – statt das Fenster-Kürzel für die Wiedergabe
+    auszulösen.
+    """
+
+    EDITOR_KEYS = (Qt.Key_Return, Qt.Key_Enter, Qt.Key_Space, Qt.Key_Escape)
+
+    def eventFilter(self, editor, event):
+
+        if event.type() == QEvent.ShortcutOverride and event.key() in self.EDITOR_KEYS:
+            event.accept()
+            return True
+
+        return super().eventFilter(editor, event)
+
+
+class SpeciesDelegate(EditorDelegate):
     """Auswahlliste mit den Arten der CSV; freie Eingabe ist möglich."""
 
     def __init__(self, parent=None):
@@ -630,7 +701,6 @@ class BirdNETTableView(QTableView):
 
     rowActivated = pyqtSignal(int)
     reviewKeyPressed = pyqtSignal(str)
-    playToggleRequested = pyqtSignal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -705,19 +775,6 @@ class BirdNETTableView(QTableView):
             self.move_current(step)
             return
 
-        if key == Qt.Key_Space:
-            self.playToggleRequested.emit()
-            return
-
-        if key in (Qt.Key_Return, Qt.Key_Enter):
-
-            current = self.currentIndex()
-
-            if current.isValid():
-                self.rowActivated.emit(current.row())
-
-            return
-
         super().keyPressEvent(event)
 
 
@@ -725,7 +782,7 @@ class BirdNETTableView(QTableView):
 # Native macOS AudioPlayer
 # ============================================================
 
-class NativeAudioPlayer:
+class NativeAudioPlayer(QObject):
     """
     Spielt einen Ausschnitt einer Audiodatei mit AVAudioPlayer ab.
 
@@ -733,11 +790,17 @@ class NativeAudioPlayer:
     Erkennungen in derselben WAV-Datei, wird sie nicht jedes Mal
     neu geladen.
 
+    Das Signal stateChanged(bool) meldet, ob gerade abgespielt wird –
+    auch wenn die Wiedergabe am Segmentende von selbst stoppt.
+
     Hinweis: Bei PyObjC sind duration und currentTime Methoden,
     also duration() / currentTime() statt duration / currentTime.
     """
 
-    def __init__(self):
+    stateChanged = pyqtSignal(bool)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
 
         self.player = None
         self.filename = None
@@ -747,9 +810,26 @@ class NativeAudioPlayer:
         self.end_offset = 0.0
         self.loop = False
 
-        self.timer = QTimer()
+        self._playing = False
+
+        self.timer = QTimer(self)
         self.timer.setInterval(50)
         self.timer.timeout.connect(self.check_playback)
+
+    def is_playing(self):
+        return self._playing
+
+    def _set_playing(self, playing):
+
+        playing = bool(playing)
+
+        if playing != self._playing:
+            self._playing = playing
+            self.stateChanged.emit(playing)
+
+    def set_loop(self, loop):
+        """Loop auch während einer laufenden Wiedergabe ein-/ausschalten."""
+        self.loop = bool(loop)
 
     def _load(self, filename):
         """Lädt die Datei, falls sie nicht bereits geladen ist."""
@@ -792,15 +872,21 @@ class NativeAudioPlayer:
 
     def play_segment(self, filename, start, end, loop=False):
 
-        self.stop()
+        # Ohne Signal anhalten: Beim Wechsel zur nächsten Zeile soll
+        # die Anzeige nicht kurz auf „gestoppt“ springen.
+        self._halt()
+        self._set_playing(self._start_segment(filename, start, end, loop))
+
+    def _start_segment(self, filename, start, end, loop):
+        """Startet die Wiedergabe; gibt True zurück, wenn sie läuft."""
 
         if not filename:
-            return
+            return False
 
         try:
 
             if not self._load(filename):
-                return
+                return False
 
             start = max(0.0, float(start))
             end = float(end)
@@ -811,7 +897,7 @@ class NativeAudioPlayer:
 
             if end <= start:
                 print("Audio error: Ungültiger Wiedergabebereich.")
-                return
+                return False
 
             self.start_offset = start
             self.end_offset = end
@@ -821,13 +907,15 @@ class NativeAudioPlayer:
 
             if self.player.play() is False:
                 print("Audio error: AVAudioPlayer.play() fehlgeschlagen.")
-                return
+                return False
 
             self.timer.start()
+            return True
 
         except Exception as e:
             print("Audio error:", repr(e))
             self.release()
+            return False
 
     def check_playback(self):
 
@@ -857,12 +945,8 @@ class NativeAudioPlayer:
             print("Playback error:", repr(e))
             self.release()
 
-    def is_playing(self):
-        # Der Timer läuft genau so lange, wie ein Segment abgespielt wird
-        return self.timer.isActive()
-
-    def stop(self):
-        """Stoppt die Wiedergabe, behält die Datei aber geladen."""
+    def _halt(self):
+        """Hält den Player an, ohne den Zustand zu melden."""
 
         self.timer.stop()
 
@@ -871,6 +955,12 @@ class NativeAudioPlayer:
                 self.player.pause()
             except Exception:
                 pass
+
+    def stop(self):
+        """Stoppt die Wiedergabe, behält die Datei aber geladen."""
+
+        self._halt()
+        self._set_playing(False)
 
     def release(self):
         """Stoppt die Wiedergabe und gibt den Player frei."""
@@ -886,6 +976,304 @@ class NativeAudioPlayer:
         self.player = None
         self.filename = None
         self.duration = 0.0
+
+        self._set_playing(False)
+
+
+# ============================================================
+# Artenauswahl (Datensatz-Export)
+# ============================================================
+
+class SpeciesSelectionDialog(QDialog):
+
+    def __init__(
+        self,
+        species,
+        parent=None,
+        title="Arten für Diagramm auswählen",
+        prompt="Bitte wähle die Arten aus, die im Diagramm dargestellt werden:",
+        ok_text="Diagramm erstellen",
+        checked=None,
+    ):
+        super().__init__(parent)
+
+        self.setWindowTitle(title)
+        self.resize(420, 500)
+
+        layout = QVBoxLayout(self)
+
+        layout.addWidget(QLabel(prompt))
+
+        self.list_widget = QListWidget()
+        layout.addWidget(self.list_widget)
+
+        for name in species:
+            item = QListWidgetItem(name)
+            item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
+            is_checked = checked is None or name in checked
+            item.setCheckState(Qt.Checked if is_checked else Qt.Unchecked)
+            self.list_widget.addItem(item)
+
+        # Platz für zusätzliche Optionen in abgeleiteten Dialogen
+        self.extra_layout = QVBoxLayout()
+        layout.addLayout(self.extra_layout)
+
+        select_all = QPushButton("Alle")
+        select_none = QPushButton("Keine")
+        cancel_button = QPushButton("Abbrechen")
+        self.ok_button = QPushButton(ok_text)
+        self.ok_button.setDefault(True)
+
+        select_all.clicked.connect(lambda: self._set_all(Qt.Checked))
+        select_none.clicked.connect(lambda: self._set_all(Qt.Unchecked))
+        cancel_button.clicked.connect(self.reject)
+        self.ok_button.clicked.connect(self.accept)
+
+        button_layout = QHBoxLayout()
+        button_layout.addWidget(select_all)
+        button_layout.addWidget(select_none)
+        button_layout.addStretch()
+        button_layout.addWidget(cancel_button)
+        button_layout.addWidget(self.ok_button)
+
+        layout.addLayout(button_layout)
+
+    def _items(self):
+        return (self.list_widget.item(i) for i in range(self.list_widget.count()))
+
+    def _set_all(self, state):
+        for item in self._items():
+            item.setCheckState(state)
+
+    def selected_species(self):
+        return [
+            item.text()
+            for item in self._items()
+            if item.checkState() == Qt.Checked
+        ]
+
+
+# ============================================================
+# Datensatz-Export (WAV-Dateien kopieren)
+# ============================================================
+
+def safe_folder_name(name):
+    """Macht aus einem Artnamen einen gültigen Ordnernamen."""
+
+    name = re.sub(r'[\\/:*?"<>|]+', "_", str(name)).strip(" .")
+    return name or "Unbekannt"
+
+
+def build_export_plan(dataframe, species, min_confidence, per_species_folders):
+    """
+    Ermittelt, welche Erkennungen exportiert werden und wohin jede
+    WAV-Datei kopiert wird.
+
+    Rückgabe:
+        rows    – Index der exportierten Zeilen (im DataFrame)
+        copies  – Liste von (Quelle, relativer Zielpfad)
+        targets – Series: Zeilenindex -> relativer Zielpfad
+    """
+
+    mask = dataframe["Common name"].isin(species)
+
+    if min_confidence > 0:
+        mask &= dataframe["Confidence"].fillna(0) >= min_confidence
+
+    mask &= dataframe["File"].astype(str) != ""
+
+    subset = dataframe.loc[mask]
+
+    copies = []
+    used_names = set()
+    target_of = {}
+
+    for source, name in subset[["File", "Common name"]].drop_duplicates().itertuples(index=False):
+
+        folder = safe_folder_name(name) if per_species_folders else ""
+        key = (source, folder)
+
+        if key in target_of:
+            continue
+
+        # Gleichnamige Dateien aus unterschiedlichen Ordnern nicht überschreiben.
+        # Präfix statt Suffix, damit die AudioMoth-Zeit am Namensende
+        # erhalten bleibt (…_JJJJMMTT_HHMMSS.WAV).
+        filename = os.path.basename(source)
+        candidate = os.path.join(folder, filename)
+
+        if candidate.lower() in used_names:
+            parent = safe_folder_name(os.path.basename(os.path.dirname(source)))
+            prefix = parent + "_"
+            counter = 2
+            candidate = os.path.join(folder, prefix + filename)
+
+            while candidate.lower() in used_names:
+                candidate = os.path.join(folder, f"{prefix}{counter}_{filename}")
+                counter += 1
+
+        used_names.add(candidate.lower())
+        target_of[key] = candidate
+        copies.append((source, candidate))
+
+    targets = pd.Series(
+        [
+            target_of[(f, safe_folder_name(n) if per_species_folders else "")]
+            for f, n in subset[["File", "Common name"]].itertuples(index=False)
+        ],
+        index=subset.index,
+        dtype=object,
+    )
+
+    return subset.index, copies, targets
+
+
+class ExportDialog(SpeciesSelectionDialog):
+
+    def __init__(self, dataframe, species, checked, parent=None):
+        super().__init__(
+            species,
+            parent,
+            title="Datensatz exportieren",
+            prompt="Arten auswählen, deren WAV-Dateien in einen neuen Ordner\n"
+                   "kopiert werden (die Originale bleiben unverändert):",
+            ok_text="Zielordner wählen …",
+            checked=checked,
+        )
+
+        self.resize(460, 620)
+        self.dataframe = dataframe
+
+        confidence_layout = QHBoxLayout()
+        confidence_layout.addWidget(QLabel("Mindest-Confidence:"))
+
+        self.confidence_spin = QDoubleSpinBox()
+        self.confidence_spin.setRange(0.0, 1.0)
+        self.confidence_spin.setSingleStep(0.05)
+        self.confidence_spin.setDecimals(2)
+        self.confidence_spin.setValue(0.0)
+        confidence_layout.addWidget(self.confidence_spin)
+        confidence_layout.addStretch()
+        self.extra_layout.addLayout(confidence_layout)
+
+        self.per_species_checkbox = QCheckBox("Unterordner pro Art anlegen")
+        self.extra_layout.addWidget(self.per_species_checkbox)
+
+        self.csv_checkbox = QCheckBox(
+            "CSV der exportierten Erkennungen mit ablegen\n"
+            "(lässt sich direkt wieder im Player öffnen)"
+        )
+        self.csv_checkbox.setChecked(True)
+        self.extra_layout.addWidget(self.csv_checkbox)
+
+        self.summary_label = QLabel()
+        self.extra_layout.addWidget(self.summary_label)
+
+        self.list_widget.itemChanged.connect(self.update_summary)
+        self.confidence_spin.valueChanged.connect(self.update_summary)
+
+        self.update_summary()
+
+    def min_confidence(self):
+        return self.confidence_spin.value()
+
+    def per_species_folders(self):
+        return self.per_species_checkbox.isChecked()
+
+    def write_csv(self):
+        return self.csv_checkbox.isChecked()
+
+    def update_summary(self, *_args):
+
+        df = self.dataframe
+        mask = df["Common name"].isin(self.selected_species())
+
+        if self.min_confidence() > 0:
+            mask &= df["Confidence"].fillna(0) >= self.min_confidence()
+
+        subset = df.loc[mask & (df["File"].astype(str) != ""), "File"]
+
+        files = subset.unique()
+        size = sum(os.path.getsize(f) for f in files if os.path.isfile(f))
+        missing = sum(1 for f in files if not os.path.isfile(f))
+
+        text = (
+            f"{len(subset)} Erkennungen in {len(files)} Dateien "
+            f"({format_size(size)})"
+        )
+
+        if missing:
+            text += f"\n⚠ {missing} Dateien nicht gefunden"
+
+        self.summary_label.setText(text)
+        self.ok_button.setEnabled(len(files) > 0)
+
+
+def format_size(num_bytes):
+
+    size = float(num_bytes)
+
+    for unit in ("B", "KB", "MB", "GB"):
+        if size < 1024 or unit == "GB":
+            return f"{size:.0f} {unit}" if unit == "B" else f"{size:.1f} {unit}"
+        size /= 1024
+
+    return f"{size:.1f} TB"
+
+
+class CopyWorker(QThread):
+    """Kopiert die Dateien im Hintergrund, damit die Oberfläche reagiert."""
+
+    progress = pyqtSignal(int, str)
+    done = pyqtSignal(int, int, list)  # kopiert, übersprungen, Fehler
+
+    def __init__(self, copies, target_directory, parent=None):
+        super().__init__(parent)
+
+        self.copies = copies
+        self.target_directory = target_directory
+        self._cancelled = False
+
+    def cancel(self):
+        self._cancelled = True
+
+    def run(self):
+
+        copied = 0
+        skipped = 0
+        errors = []
+
+        for i, (source, relative_target) in enumerate(self.copies):
+
+            if self._cancelled:
+                break
+
+            self.progress.emit(i, os.path.basename(source))
+            target = os.path.join(self.target_directory, relative_target)
+
+            try:
+
+                if not os.path.isfile(source):
+                    raise FileNotFoundError("Datei nicht gefunden")
+
+                # Bereits vorhandene, identische Datei nicht erneut kopieren
+                if (
+                    os.path.isfile(target)
+                    and os.path.getsize(target) == os.path.getsize(source)
+                ):
+                    skipped += 1
+                    continue
+
+                os.makedirs(os.path.dirname(target), exist_ok=True)
+                shutil.copy2(source, target)
+                copied += 1
+
+            except Exception as e:
+                errors.append(f"{source}: {e}")
+
+        self.progress.emit(len(self.copies), "")
+        self.done.emit(copied, skipped, errors)
+
 
 
 # ============================================================
@@ -1470,7 +1858,9 @@ class BirdNETPlayer(QMainWindow):
         self.resize(1500, 850)
 
         self.df = pd.DataFrame()
+        self.raw_df = pd.DataFrame()
         self.csv_path = None
+        self.copy_worker = None
         self.current_file_path = None
         self.chart_window = None
 
@@ -1481,7 +1871,7 @@ class BirdNETPlayer(QMainWindow):
         self.review_save_failed = False
         self.review_save_error_shown = False
 
-        self.audio = NativeAudioPlayer()
+        self.audio = NativeAudioPlayer(self)
 
         self.settings = QSettings("birdnet_qt_player", "BirdNETPlayer")
 
@@ -1489,6 +1879,7 @@ class BirdNETPlayer(QMainWindow):
         self.proxy_model.setSortRole(SORT_ROLE)
 
         self.species_delegate = SpeciesDelegate(self)
+        self.note_delegate = EditorDelegate(self)
 
         self.init_ui()
 
@@ -1537,6 +1928,12 @@ class BirdNETPlayer(QMainWindow):
         chart_button = QPushButton("📊 Diagramm")
         chart_button.clicked.connect(lambda: self.open_chart_settings())
 
+        export_button = QPushButton("📁 Exportieren …")
+        export_button.setToolTip(
+            "WAV-Dateien ausgewählter Arten in einen neuen Ordner kopieren"
+        )
+        export_button.clicked.connect(self.export_dataset)
+
         top_layout.addWidget(open_button)
         top_layout.addWidget(wav_folder_button)
         top_layout.addWidget(QLabel("Common name:"))
@@ -1544,6 +1941,7 @@ class BirdNETPlayer(QMainWindow):
         top_layout.addWidget(QLabel("Prüfung:"))
         top_layout.addWidget(self.review_filter)
         top_layout.addWidget(chart_button)
+        top_layout.addWidget(export_button)
         top_layout.addStretch()
         main_layout.addLayout(top_layout)
 
@@ -1552,7 +1950,6 @@ class BirdNETPlayer(QMainWindow):
         self.table.setModel(self.proxy_model)
         self.table.rowActivated.connect(self.play_proxy_row)
         self.table.reviewKeyPressed.connect(self.set_review_status)
-        self.table.playToggleRequested.connect(self.toggle_playback)
         self.table.clicked.connect(lambda index: self.play_proxy_row(index.row()))
         main_layout.addWidget(self.table)
 
@@ -1610,8 +2007,8 @@ class BirdNETPlayer(QMainWindow):
         keys_hint.setToolTip(
             "Linke Hand auf der Grundreihe:\n"
             "A  zurück · S  bestätigt · D  unsicher · F  falsch · G  weiter\n"
-            "Leertaste  abspielen/stoppen · ⌫  Prüfstatus entfernen\n"
-            "Pfeiltasten ↑ ↓ und Enter funktionieren weiterhin."
+            "Leertaste oder Enter  abspielen/stoppen · ⌫  Prüfstatus entfernen\n"
+            "Pfeiltasten ↑ ↓ funktionieren weiterhin."
         )
         review_layout.addStretch()
 
@@ -1623,27 +2020,53 @@ class BirdNETPlayer(QMainWindow):
         # Audio-Steuerung
         audio_layout = QHBoxLayout()
 
-        play_button = QPushButton("▶ Abspielen")
-        play_button.setToolTip("Leertaste: abspielen / stoppen")
-        play_button.clicked.connect(self.play_current)
+        self.play_button = QPushButton()
+        self.play_button.setObjectName("playButton")
+        self.play_button.clicked.connect(self.play_current)
 
-        stop_button = QPushButton("■ Stop")
-        stop_button.setToolTip("Leertaste: abspielen / stoppen")
-        stop_button.clicked.connect(self.audio.stop)
+        self.stop_button = QPushButton()
+        self.stop_button.setObjectName("stopButton")
+        self.stop_button.clicked.connect(self.audio.stop)
+
+        # Breite fest an der längsten (fetten) Beschriftung ausrichten,
+        # damit die Buttons beim Zustandswechsel nicht springen.
+        bold_font = QFont(self.play_button.font())
+        bold_font.setBold(True)
+        metrics = QFontMetrics(bold_font)
+        button_width = max(
+            metrics.horizontalAdvance(text) for text in TRANSPORT_BUTTON_TEXTS
+        ) + 40
+
+        for button in (self.play_button, self.stop_button):
+            button.setStyleSheet(TRANSPORT_BUTTON_STYLE)
+            button.setMinimumWidth(button_width)
+
+        # Leertaste / Enter: Wiedergabe der aktuellen Zeile starten bzw. stoppen.
+        # Im Filterfeld bleibt die Leertaste normale Texteingabe; in den
+        # Zellen-Editoren bestätigt Enter die Eingabe (siehe EditorDelegate).
+        for key in (Qt.Key_Space, Qt.Key_Return, Qt.Key_Enter):
+            shortcut = QShortcut(QKeySequence(key), self)
+            shortcut.setContext(Qt.WindowShortcut)
+            shortcut.setAutoRepeat(False)
+            shortcut.activated.connect(self.toggle_playback)
 
         self.loop_checkbox = QCheckBox("Playback Loop")
+        self.loop_checkbox.toggled.connect(self.loop_toggled)
 
         # Fokus bleibt in der Tabelle, damit die Tastenkürzel weiter greifen
-        for widget in (play_button, stop_button, self.loop_checkbox):
+        for widget in (self.play_button, self.stop_button, self.loop_checkbox):
             widget.setFocusPolicy(Qt.NoFocus)
 
-        audio_layout.addWidget(play_button)
-        audio_layout.addWidget(stop_button)
+        audio_layout.addWidget(self.play_button)
+        audio_layout.addWidget(self.stop_button)
         audio_layout.addWidget(self.loop_checkbox)
         audio_layout.addSpacing(16)
         audio_layout.addWidget(keys_hint)
         audio_layout.addStretch()
         main_layout.addLayout(audio_layout)
+
+        self.audio.stateChanged.connect(self.update_transport_buttons)
+        self.update_transport_buttons(self.audio.is_playing())
 
         # Aktuelle Datei
         main_layout.addWidget(QLabel("Aktuelle WAV-Datei:"))
@@ -1725,6 +2148,7 @@ class BirdNETPlayer(QMainWindow):
         self.relocate_missing_wavs(df, os.path.dirname(os.path.abspath(filename)))
 
         self.df = df
+        self.raw_df = raw.reset_index(drop=True)
         self.csv_path = filename
         self.review_keys = keys
         self.review_path = review_path if review_ok else None
@@ -2148,6 +2572,9 @@ class BirdNETPlayer(QMainWindow):
         self.table.setItemDelegateForColumn(
             columns.get_loc(CORRECTED_COLUMN), self.species_delegate
         )
+        self.table.setItemDelegateForColumn(
+            columns.get_loc(NOTE_COLUMN), self.note_delegate
+        )
 
         # Sortierung zurücksetzen (ursprüngliche CSV-Reihenfolge)
         self.proxy_model.sort(-1)
@@ -2177,13 +2604,6 @@ class BirdNETPlayer(QMainWindow):
         if source_index.isValid():
             self.play_dataframe_row(source_index.row())
 
-    def toggle_playback(self):
-
-        if self.audio.is_playing():
-            self.audio.stop()
-        else:
-            self.play_current()
-
     def play_current(self):
 
         current = self.table.currentIndex()
@@ -2195,6 +2615,30 @@ class BirdNETPlayer(QMainWindow):
                 "Bitte zuerst eine Zeile auswählen.",
             )
             return
+
+        self.play_proxy_row(current.row())
+
+    def toggle_playback(self):
+        """Leertaste/Enter: laufende Wiedergabe stoppen, sonst aktuelle Zeile abspielen."""
+
+        if self.audio.is_playing():
+            self.audio.stop()
+            return
+
+        current = self.table.currentIndex()
+
+        if not current.isValid():
+
+            # Noch keine Zeile gewählt -> mit der ersten sichtbaren beginnen
+            if self.proxy_model.rowCount() == 0:
+                return
+
+            current = self.proxy_model.index(0, 0)
+            self.table.selectionModel().setCurrentIndex(
+                current,
+                QItemSelectionModel.ClearAndSelect | QItemSelectionModel.Rows,
+            )
+            self.table.scrollTo(current, QTableView.PositionAtCenter)
 
         self.play_proxy_row(current.row())
 
@@ -2270,6 +2714,45 @@ class BirdNETPlayer(QMainWindow):
             end,
             self.loop_checkbox.isChecked(),
         )
+
+    def loop_toggled(self, checked):
+
+        self.audio.set_loop(checked)
+        self.update_transport_buttons(self.audio.is_playing())
+
+    def update_transport_buttons(self, playing):
+        """Hebt den Button des aktuellen Zustands (spielt / gestoppt) hervor."""
+
+        if playing:
+            play_text = PLAY_TEXT_LOOP if self.audio.loop else PLAY_TEXT_PLAYING
+            stop_text = STOP_TEXT_IDLE
+        else:
+            play_text = PLAY_TEXT_IDLE
+            stop_text = STOP_TEXT_STOPPED
+
+        self.play_button.setText(play_text)
+        self.stop_button.setText(stop_text)
+
+        shortcut_hint = "\nLeertaste oder Enter: Wiedergabe starten/stoppen"
+
+        self.play_button.setToolTip(
+            ("Wiedergabe läuft – klicken, um die ausgewählte Zeile neu abzuspielen"
+             if playing else "Ausgewählte Zeile abspielen")
+            + shortcut_hint
+        )
+        self.stop_button.setToolTip(
+            ("Wiedergabe stoppen" if playing else "Keine Wiedergabe aktiv")
+            + shortcut_hint
+        )
+
+        for button, active in (
+            (self.play_button, playing),
+            (self.stop_button, not playing),
+        ):
+            button.setProperty("active", active)
+            # Dynamische Property -> Stylesheet neu anwenden
+            button.style().unpolish(button)
+            button.style().polish(button)
 
     # --------------------------------------------------------
     # Finder-Link
@@ -2379,10 +2862,204 @@ class BirdNETPlayer(QMainWindow):
         self.chart_window = None
 
     # --------------------------------------------------------
+    # Datensatz exportieren
+    # --------------------------------------------------------
+
+    def export_dataset(self):
+
+        if self.df.empty:
+            QMessageBox.information(
+                self, "Exportieren", "Bitte zuerst eine CSV-Datei öffnen."
+            )
+            return
+
+        if self.copy_worker is not None:
+            QMessageBox.information(
+                self, "Exportieren", "Es läuft bereits ein Export."
+            )
+            return
+
+        species = sorted(self.df["Common name"].dropna().astype(str).unique())
+
+        # Arten, die zum aktuellen Filter passen, vorauswählen
+        filter_text = self.filter_edit.text().strip().lower()
+        checked = {s for s in species if filter_text and filter_text in s.lower()}
+
+        dialog = ExportDialog(self.df, species, checked, self)
+
+        if dialog.exec_() != QDialog.Accepted:
+            return
+
+        selected_species = dialog.selected_species()
+        per_species = dialog.per_species_folders()
+
+        rows, copies, targets = build_export_plan(
+            self.df, selected_species, dialog.min_confidence(), per_species
+        )
+
+        if not copies:
+            QMessageBox.information(
+                self, "Exportieren", "Keine passenden Dateien gefunden."
+            )
+            return
+
+        target_directory = QFileDialog.getExistingDirectory(
+            self,
+            "Zielordner für den Export wählen",
+            os.path.dirname(self.csv_path) if self.csv_path else "",
+        )
+
+        if not target_directory:
+            return
+
+        # Nicht in einen Ordner kopieren, aus dem die Originale stammen
+        target_abs = os.path.abspath(target_directory)
+        sources = {os.path.abspath(os.path.dirname(src)) for src, _ in copies}
+
+        if not per_species and target_abs in sources:
+            QMessageBox.warning(
+                self,
+                "Exportieren",
+                "Der Zielordner enthält bereits Originaldateien.\n"
+                "Bitte einen neuen, leeren Ordner wählen.",
+            )
+            return
+
+        # Speicherplatz prüfen
+        needed = sum(
+            os.path.getsize(src) for src, _ in copies if os.path.isfile(src)
+        )
+
+        try:
+            free = shutil.disk_usage(target_directory).free
+        except OSError:
+            free = None
+
+        if free is not None and needed > free:
+            QMessageBox.critical(
+                self,
+                "Zu wenig Speicherplatz",
+                f"Benötigt: {format_size(needed)}\n"
+                f"Frei: {format_size(free)}",
+            )
+            return
+
+        # CSV schreiben (Pfade relativ zum Zielordner)
+        csv_written = None
+
+        if dialog.write_csv():
+
+            export_df = self.raw_df.loc[rows].copy()
+            export_df["File"] = targets.loc[rows].values
+
+            csv_name = self.export_csv_name(selected_species)
+            csv_written = os.path.join(target_directory, csv_name)
+
+            try:
+                export_df.to_csv(csv_written, index=False)
+            except Exception as e:
+                QMessageBox.critical(
+                    self,
+                    "Fehler",
+                    "Die CSV-Datei konnte nicht geschrieben werden:\n\n" + str(e),
+                )
+                return
+
+        self.start_copy(copies, target_directory, len(rows), csv_written)
+
+    @staticmethod
+    def export_csv_name(species):
+
+        if len(species) == 1:
+            label = safe_folder_name(species[0]).replace(" ", "_")
+        else:
+            label = f"{len(species)}_Arten"
+
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        return f"BirdNET_Export_{label}_{stamp}.csv"
+
+    def start_copy(self, copies, target_directory, detection_count, csv_written):
+
+        progress = QProgressDialog(
+            "Dateien werden kopiert …", "Abbrechen", 0, len(copies), self
+        )
+        progress.setWindowTitle("Exportieren")
+        progress.setWindowModality(Qt.WindowModal)
+        progress.setMinimumDuration(0)
+        progress.setValue(0)
+
+        worker = CopyWorker(copies, target_directory, self)
+        self.copy_worker = worker
+
+        def on_progress(i, name):
+            progress.setValue(i)
+            if name:
+                progress.setLabelText(f"Kopiere {i + 1}/{len(copies)}:\n{name}")
+
+        def on_done(copied, skipped, errors):
+
+            cancelled = worker._cancelled
+            worker.wait()
+            progress.close()
+            worker.deleteLater()
+            self.copy_worker = None
+
+            lines = [
+                f"{detection_count} Erkennungen, {len(copies)} Dateien",
+                f"Kopiert: {copied}",
+            ]
+
+            if skipped:
+                lines.append(f"Bereits vorhanden: {skipped}")
+
+            if csv_written:
+                lines.append(f"CSV: {os.path.basename(csv_written)}")
+
+            lines.append("")
+            lines.append("Zielordner:\n" + target_directory)
+
+            if cancelled:
+                lines.insert(0, "Export abgebrochen.\n")
+
+            if errors:
+                lines.append(f"\n{len(errors)} Fehler:")
+                lines.extend(errors[:10])
+                if len(errors) > 10:
+                    lines.append("…")
+
+            box = QMessageBox(self)
+            box.setWindowTitle("Export")
+            box.setIcon(QMessageBox.Warning if errors or cancelled else QMessageBox.Information)
+            box.setText("\n".join(lines))
+            finder_button = box.addButton("Im Finder zeigen", QMessageBox.ActionRole)
+            box.addButton(QMessageBox.Ok)
+            box.exec_()
+
+            if box.clickedButton() == finder_button:
+                try:
+                    subprocess.Popen(["open", target_directory])
+                except Exception as e:
+                    QMessageBox.warning(self, "Finder konnte nicht geöffnet werden", str(e))
+
+            self.status_label.setText(
+                f"Export: {copied} Dateien nach {target_directory} kopiert."
+            )
+
+        worker.progress.connect(on_progress)
+        worker.done.connect(on_done)
+        progress.canceled.connect(worker.cancel)
+
+        worker.start()
+
+    # --------------------------------------------------------
     # Beim Schließen Audio stoppen
     # --------------------------------------------------------
 
     def closeEvent(self, event):
+
+        if self.copy_worker is not None:
+            self.copy_worker.cancel()
+            self.copy_worker.wait()
 
         self.audio.release()
         self.close_chart_window()
