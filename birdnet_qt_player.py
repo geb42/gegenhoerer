@@ -21,7 +21,7 @@ from PyQt5.QtCore import (
     QTimer,
     pyqtSignal,
 )
-from PyQt5.QtGui import QFont, QFontMetrics
+from PyQt5.QtGui import QFont, QFontMetrics, QKeySequence
 from PyQt5.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -38,6 +38,7 @@ from PyQt5.QtWidgets import (
     QMessageBox,
     QProgressDialog,
     QPushButton,
+    QShortcut,
     QTableView,
     QVBoxLayout,
     QWidget,
@@ -360,15 +361,6 @@ class BirdNETTableView(QTableView):
             )
             self.scrollTo(index, QTableView.PositionAtCenter)
             self.rowActivated.emit(row)
-            return
-
-        if key in (Qt.Key_Return, Qt.Key_Enter):
-
-            current = self.currentIndex()
-
-            if current.isValid():
-                self.rowActivated.emit(current.row())
-
             return
 
         super().keyPressEvent(event)
@@ -1109,6 +1101,14 @@ class BirdNETPlayer(QMainWindow):
             button.setStyleSheet(TRANSPORT_BUTTON_STYLE)
             button.setMinimumWidth(button_width)
 
+        # Leertaste / Enter: Wiedergabe der aktuellen Zeile starten bzw. stoppen.
+        # Im Filterfeld bleibt die Leertaste normale Texteingabe.
+        for key in (Qt.Key_Space, Qt.Key_Return, Qt.Key_Enter):
+            shortcut = QShortcut(QKeySequence(key), self)
+            shortcut.setContext(Qt.WindowShortcut)
+            shortcut.setAutoRepeat(False)
+            shortcut.activated.connect(self.toggle_playback)
+
         self.loop_checkbox = QCheckBox("Playback Loop")
         self.loop_checkbox.toggled.connect(self.loop_toggled)
 
@@ -1432,6 +1432,30 @@ class BirdNETPlayer(QMainWindow):
 
         self.play_proxy_row(current.row())
 
+    def toggle_playback(self):
+        """Leertaste/Enter: laufende Wiedergabe stoppen, sonst aktuelle Zeile abspielen."""
+
+        if self.audio.is_playing():
+            self.audio.stop()
+            return
+
+        current = self.table.currentIndex()
+
+        if not current.isValid():
+
+            # Noch keine Zeile gewählt -> mit der ersten sichtbaren beginnen
+            if self.proxy_model.rowCount() == 0:
+                return
+
+            current = self.proxy_model.index(0, 0)
+            self.table.selectionModel().setCurrentIndex(
+                current,
+                QItemSelectionModel.ClearAndSelect | QItemSelectionModel.Rows,
+            )
+            self.table.scrollTo(current, QTableView.PositionAtCenter)
+
+        self.play_proxy_row(current.row())
+
     def play_dataframe_row(self, row):
 
         if not 0 <= row < len(self.df):
@@ -1523,12 +1547,16 @@ class BirdNETPlayer(QMainWindow):
         self.play_button.setText(play_text)
         self.stop_button.setText(stop_text)
 
+        shortcut_hint = "\nLeertaste oder Enter: Wiedergabe starten/stoppen"
+
         self.play_button.setToolTip(
-            "Wiedergabe läuft – klicken, um die ausgewählte Zeile neu abzuspielen"
-            if playing else "Ausgewählte Zeile abspielen"
+            ("Wiedergabe läuft – klicken, um die ausgewählte Zeile neu abzuspielen"
+             if playing else "Ausgewählte Zeile abspielen")
+            + shortcut_hint
         )
         self.stop_button.setToolTip(
-            "Wiedergabe stoppen" if playing else "Keine Wiedergabe aktiv"
+            ("Wiedergabe stoppen" if playing else "Keine Wiedergabe aktiv")
+            + shortcut_hint
         )
 
         for button, active in (
