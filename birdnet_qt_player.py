@@ -306,6 +306,44 @@ BTO_SEGMENT_CHOICES = (3.0, 4.0)
 BTO_DEFAULT_SEGMENT_SECONDS = 4.0
 
 
+# Deutsche Artnamen (wissenschaftlicher Name -> deutscher Name) für Exporte,
+# die nur englische Namen enthalten. Liegt neben diesem Skript und lässt sich
+# um weitere Arten ergänzen; Zeilen mit "#" sind Kommentare.
+GERMAN_NAMES_FILE = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "artnamen_de.csv"
+)
+
+_german_names = None
+
+
+def species_key(scientific_name):
+    return " ".join(str(scientific_name).split()).casefold()
+
+
+def german_names():
+    """Tabelle der deutschen Artnamen (einmal gelesen; leer, falls sie fehlt)."""
+
+    global _german_names
+
+    if _german_names is None:
+        try:
+            table = pd.read_csv(
+                GERMAN_NAMES_FILE,
+                dtype=str,
+                comment="#",
+                skip_blank_lines=True,
+                encoding="utf-8-sig",
+            ).dropna()
+            _german_names = {
+                species_key(scientific): german.strip()
+                for scientific, german in table.iloc[:, :2].itertuples(index=False)
+            }
+        except (OSError, ValueError, pd.errors.ParserError):
+            _german_names = {}
+
+    return _german_names
+
+
 def is_bto_export(df):
     columns = {str(c).strip().upper() for c in df.columns}
     return all(c in columns for c in BTO_REQUIRED_COLUMNS)
@@ -335,7 +373,10 @@ def convert_bto_export(raw):
     Der BTO-Export nennt statt des Segments die Uhrzeit der Erkennung
     (ACTUAL DATE + TIME). Der Segmentbeginn ergibt sich als Abstand zur
     Startzeit im AudioMoth-Dateinamen. Die BTO-Spalten bleiben erhalten.
-    Rückgabe: (DataFrame, Segmentlänge, Anzahl Zeilen ohne Startzeit).
+    Der deutsche Artname kommt aus artnamen_de.csv; fehlt die Art dort,
+    bleibt der englische Name stehen.
+    Rückgabe: (DataFrame, Segmentlänge, Anzahl Zeilen ohne Startzeit,
+    Arten ohne deutschen Namen).
     """
 
     df = raw.copy()
@@ -360,12 +401,21 @@ def convert_bto_export(raw):
     # Ohne Dateistart (kein AudioMoth-Name) ab Dateibeginn abspielen
     start = offsets.fillna(0.0)
 
+    # Deutscher Name, sonst englischer Name
+    names = german_names()
+    scientific = text("SCIENTIFIC NAME")
+    german = scientific.map(lambda name: names.get(species_key(name), ""))
+    english = text("ENGLISH NAME")
+    common = german.where(german != "", english)
+
+    untranslated = sorted(set(english[(german == "") & (english != "")]))
+
     result = pd.DataFrame(
         {
             "Start (s)": start,
             "End (s)": start + segment,
-            "Scientific name": df["SCIENTIFIC NAME"],
-            "Common name": df["ENGLISH NAME"],
+            "Scientific name": scientific,
+            "Common name": common,
             "Confidence": pd.to_numeric(df["SCORE"], errors="coerce"),
             "File": df["ORIGINAL FILE NAME"],
         }
@@ -376,7 +426,7 @@ def convert_bto_export(raw):
         if column not in result.columns:
             result[column] = raw[column].values
 
-    return result, segment, without_start
+    return result, segment, without_start, untranslated
 
 
 def is_missing(value):
@@ -2950,8 +3000,14 @@ class BirdNETPlayer(QMainWindow):
 
         if all(c not in raw.columns for c in REQUIRED_COLUMNS) and is_bto_export(raw):
 
-            raw, segment, without_start = convert_bto_export(raw)
+            raw, segment, without_start, untranslated = convert_bto_export(raw)
             bto_note = f" BTO-Export, Segmentlänge {de_number(segment)} s."
+
+            if untranslated:
+                bto_note += (
+                    " Ohne deutschen Namen (artnamen_de.csv): "
+                    + ", ".join(untranslated) + "."
+                )
 
             if without_start:
                 bto_note += (

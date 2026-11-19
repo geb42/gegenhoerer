@@ -28,9 +28,16 @@ Das Format wird an den Spalten erkannt (`ORIGINAL FILE NAME`, `SCIENTIFIC NAME`,
 |-----------------------------|----------------------------------------------------|
 | `ORIGINAL FILE NAME`        | File (nur Dateiname, WAV wird gesucht, s. u.)      |
 | `SCIENTIFIC NAME`           | Scientific name                                    |
-| `ENGLISH NAME`              | Common name (englisch, BTO liefert keine deutschen Namen) |
+| `SCIENTIFIC NAME`           | Common name: deutscher Name aus `artnamen_de.csv`, sonst `ENGLISH NAME` |
 | `SCORE`                     | Confidence                                         |
 | `ACTUAL DATE` + `TIME`      | Start (s) = Uhrzeit der Erkennung − Startzeit im AudioMoth-Dateinamen |
+
+Der BTO-Export enthält nur englische Artnamen. Deutsche Namen kommen aus
+`artnamen_de.csv` (neben dem Skript; europäische Vögel, dazu häufige
+Säugetiere, Amphibien und Heuschrecken, inkl. älterer wissenschaftlicher
+Synonyme wie *Parus caeruleus*). Fehlt eine Art, bleibt der englische Name
+stehen und die Statuszeile nennt sie – dann einfach eine Zeile
+`Wissenschaftlicher Name,Deutscher Name` ergänzen.
 
 Die BTO Pipeline bewertet je nach Klassifikator 3- oder 4-Sekunden-Abschnitte.
 Der Player leitet die Länge aus den Startzeiten ab (alle auf einem 3- oder
