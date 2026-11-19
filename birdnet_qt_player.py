@@ -2,14 +2,16 @@ import sys
 import os
 import re
 import html
+import math
 import subprocess
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import pandas as pd
 
 from PyQt5.QtCore import (
     Qt,
     QAbstractTableModel,
+    QItemSelectionModel,
     QModelIndex,
     QSortFilterProxyModel,
     QTimer,
@@ -26,12 +28,12 @@ from PyQt5.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QMainWindow,
+    QMenu,
     QMessageBox,
     QPushButton,
     QTableView,
     QVBoxLayout,
     QWidget,
-    QMenu,
 )
 
 from Foundation import NSURL
@@ -40,57 +42,73 @@ from AVFoundation import AVAudioPlayer
 import matplotlib
 matplotlib.use("Qt5Agg")
 
-import matplotlib.pyplot as plt
 import matplotlib.dates as mdates
+from matplotlib.figure import Figure
+from matplotlib.backends.backend_qt5agg import FigureCanvasQTAgg as FigureCanvas
 
-from matplotlib.backends.backend_qt5agg import (
-    FigureCanvasQTAgg as FigureCanvas
-)
+
+REQUIRED_COLUMNS = [
+    "Start (s)",
+    "End (s)",
+    "Scientific name",
+    "Common name",
+    "Confidence",
+    "File",
+]
+
+NUMERIC_COLUMNS = ["Start (s)", "End (s)", "Confidence"]
+
+# Spaltenreihenfolge in der Tabelle
+DISPLAY_COLUMNS = REQUIRED_COLUMNS + ["File datetime"]
+
+# Sekunden, die vor dem BirdNET-Segment mit abgespielt werden
+PRE_ROLL_SECONDS = 1.0
+
+# Rolle für typgerechtes Sortieren (Zahlen numerisch statt als Text)
+SORT_ROLE = Qt.UserRole
 
 
 # ============================================================
 # AudioMoth-Zeit aus Dateinamen lesen
 # ============================================================
 
+# Beispiel: 24E1440163FA459B_20260302_052900.WAV -> 02.03.2026 05:29:00
+# Die Zeit im AudioMoth-Dateinamen bezeichnet den Beginn der WAV-Datei.
+AUDIOMOTH_PATTERN = r"_(\d{8})_(\d{6})\.wav$"
+AUDIOMOTH_REGEX = re.compile(AUDIOMOTH_PATTERN, re.IGNORECASE)
+
+
 def extract_audiomoth_datetime(filename):
-    """
-    Beispiel:
-
-    24E1440163FA459B_20260302_052900.WAV
-
-    -> 02.03.2026 05:29:00
-
-    Die Zeit im AudioMoth-Dateinamen bezeichnet
-    den Beginn der WAV-Datei.
-    """
+    """Startzeit einer AudioMoth-WAV-Datei aus dem Dateinamen (oder None)."""
 
     if not filename:
         return None
 
-    basename = os.path.basename(str(filename))
-
-    pattern = r"_(\d{8})_(\d{6})\.wav$"
-
-    match = re.search(
-        pattern,
-        basename,
-        re.IGNORECASE
-    )
+    match = AUDIOMOTH_REGEX.search(os.path.basename(str(filename)))
 
     if not match:
         return None
 
-    date_string = match.group(1)
-    time_string = match.group(2)
-
     try:
-        return datetime.strptime(
-            date_string + time_string,
-            "%Y%m%d%H%M%S"
-        )
-
+        return datetime.strptime(match.group(1) + match.group(2), "%Y%m%d%H%M%S")
     except ValueError:
         return None
+
+
+def extract_audiomoth_datetimes(files):
+    """Vektorisierte Variante für eine ganze Spalte -> datetime64-Series (NaT bei Fehlern)."""
+
+    parts = files.astype(str).str.extract(AUDIOMOTH_REGEX)
+
+    return pd.to_datetime(
+        parts[0] + parts[1],
+        format="%Y%m%d%H%M%S",
+        errors="coerce",
+    )
+
+
+def is_missing(value):
+    return value is None or (isinstance(value, float) and math.isnan(value))
 
 
 # ============================================================
@@ -98,114 +116,55 @@ def extract_audiomoth_datetime(filename):
 # ============================================================
 
 class PandasModel(QAbstractTableModel):
+    """
+    Schlankes, schreibgeschütztes Modell.
 
-    def __init__(self, dataframe):
-        super().__init__()
+    Die Werte werden einmalig spaltenweise als Python-Listen abgelegt,
+    statt bei jedem Zeichnen einer Zelle DataFrame.iloc aufzurufen.
+    Sortiert wird über den QSortFilterProxyModel mit SORT_ROLE.
+    """
 
-        self._dataframe = dataframe
+    def __init__(self, dataframe, parent=None):
+        super().__init__(parent)
+
+        self._headers = [str(c) for c in dataframe.columns]
+        self._columns = [dataframe[c].tolist() for c in dataframe.columns]
+        self._row_count = len(dataframe)
 
     def rowCount(self, parent=QModelIndex()):
-
-        if parent.isValid():
-            return 0
-
-        return len(self._dataframe)
+        return 0 if parent.isValid() else self._row_count
 
     def columnCount(self, parent=QModelIndex()):
+        return 0 if parent.isValid() else len(self._columns)
 
-        if parent.isValid():
-            return 0
-
-        return len(self._dataframe.columns)
-
-    def data(
-        self,
-        index,
-        role=Qt.DisplayRole
-    ):
+    def data(self, index, role=Qt.DisplayRole):
 
         if not index.isValid():
             return None
 
         if role == Qt.DisplayRole:
+            value = self._columns[index.column()][index.row()]
+            return "" if is_missing(value) else str(value)
 
-            value = self._dataframe.iloc[
-                index.row(),
-                index.column()
-            ]
-
-            if pd.isna(value):
-                return ""
-
-            return str(value)
+        if role == SORT_ROLE:
+            value = self._columns[index.column()][index.row()]
+            # None landet beim Sortieren immer am Ende
+            return None if is_missing(value) else value
 
         if role == Qt.TextAlignmentRole:
-
-            return (
-                Qt.AlignLeft |
-                Qt.AlignVCenter
-            )
+            return Qt.AlignLeft | Qt.AlignVCenter
 
         return None
 
-    def headerData(
-        self,
-        section,
-        orientation,
-        role=Qt.DisplayRole
-    ):
+    def headerData(self, section, orientation, role=Qt.DisplayRole):
 
         if role != Qt.DisplayRole:
             return None
 
         if orientation == Qt.Horizontal:
-
-            return str(
-                self._dataframe.columns[section]
-            )
+            return self._headers[section]
 
         return str(section + 1)
-
-    def sort(
-        self,
-        column,
-        order
-    ):
-
-        if column < 0:
-            return
-
-        column_name = (
-            self._dataframe.columns[column]
-        )
-
-        self.layoutAboutToBeChanged.emit()
-
-        try:
-
-            self._dataframe.sort_values(
-                by=column_name,
-                ascending=(
-                    order == Qt.AscendingOrder
-                ),
-                inplace=True,
-                kind="mergesort",
-                na_position="last"
-            )
-
-            self._dataframe.reset_index(
-                drop=True,
-                inplace=True
-            )
-
-        except Exception as e:
-
-            print(
-                "Sortierfehler:",
-                repr(e)
-            )
-
-        self.layoutChanged.emit()
 
 
 # ============================================================
@@ -217,97 +176,56 @@ class BirdNETTableView(QTableView):
     rowActivated = pyqtSignal(int)
 
     def __init__(self, parent=None):
-
         super().__init__(parent)
 
-        self.setSelectionBehavior(
-            QTableView.SelectRows
-        )
-
-        self.setSelectionMode(
-            QTableView.SingleSelection
-        )
-
+        self.setSelectionBehavior(QTableView.SelectRows)
+        self.setSelectionMode(QTableView.SingleSelection)
         self.setSortingEnabled(True)
-
         self.verticalHeader().setVisible(True)
-
         self.setAlternatingRowColors(True)
-
         self.setWordWrap(False)
-
-        self.setTextElideMode(
-            Qt.ElideMiddle
-        )
+        self.setTextElideMode(Qt.ElideMiddle)
 
     def keyPressEvent(self, event):
 
-        if event.key() in (
-            Qt.Key_Up,
-            Qt.Key_Down
-        ):
+        key = event.key()
+        model = self.model()
+
+        if key in (Qt.Key_Up, Qt.Key_Down):
 
             current = self.currentIndex()
 
-            if not current.isValid():
-
+            if model is None or not current.isValid():
                 super().keyPressEvent(event)
-
                 return
 
-            row_count = self.model().rowCount()
+            row_count = model.rowCount()
 
             if row_count == 0:
                 return
 
-            if event.key() == Qt.Key_Up:
+            step = -1 if key == Qt.Key_Up else 1
+            row = min(max(current.row() + step, 0), row_count - 1)
 
-                row = max(
-                    0,
-                    current.row() - 1
-                )
+            if row == current.row():
+                return
 
-            else:
+            index = model.index(row, 0)
 
-                row = min(
-                    row_count - 1,
-                    current.row() + 1
-                )
-
-            index = self.model().index(
-                row,
-                0
-            )
-
-            self.setCurrentIndex(index)
-
-            self.selectionModel().select(
+            self.selectionModel().setCurrentIndex(
                 index,
-                self.selectionModel().ClearAndSelect |
-                self.selectionModel().Rows
+                QItemSelectionModel.ClearAndSelect | QItemSelectionModel.Rows,
             )
-
-            self.scrollTo(
-                index,
-                QTableView.PositionAtCenter
-            )
-
+            self.scrollTo(index, QTableView.PositionAtCenter)
             self.rowActivated.emit(row)
-
             return
 
-        if event.key() in (
-            Qt.Key_Return,
-            Qt.Key_Enter
-        ):
+        if key in (Qt.Key_Return, Qt.Key_Enter):
 
             current = self.currentIndex()
 
             if current.isValid():
-
-                self.rowActivated.emit(
-                    current.row()
-                )
+                self.rowActivated.emit(current.row())
 
             return
 
@@ -319,252 +237,162 @@ class BirdNETTableView(QTableView):
 # ============================================================
 
 class NativeAudioPlayer:
+    """
+    Spielt einen Ausschnitt einer Audiodatei mit AVAudioPlayer ab.
+
+    Der Player wird pro Datei zwischengespeichert: Liegen mehrere
+    Erkennungen in derselben WAV-Datei, wird sie nicht jedes Mal
+    neu geladen.
+
+    Hinweis: Bei PyObjC sind duration und currentTime Methoden,
+    also duration() / currentTime() statt duration / currentTime.
+    """
 
     def __init__(self):
 
         self.player = None
+        self.filename = None
+        self.duration = 0.0
 
         self.start_offset = 0.0
-
         self.end_offset = 0.0
-
         self.loop = False
 
         self.timer = QTimer()
-
         self.timer.setInterval(50)
+        self.timer.timeout.connect(self.check_playback)
 
-        self.timer.timeout.connect(
-            self.check_playback
-        )
+    def _load(self, filename):
+        """Lädt die Datei, falls sie nicht bereits geladen ist."""
 
-    def play_segment(
-        self,
-        filename,
-        start,
-        end,
-        loop=False
-    ):
+        if self.player is not None and self.filename == filename:
+            return True
+
+        self.release()
+
+        if not os.path.exists(filename):
+            print("Audio file not found:", filename)
+            return False
+
+        url = NSURL.fileURLWithPath_(filename)
+        result = AVAudioPlayer.alloc().initWithContentsOfURL_error_(url, None)
+
+        # PyObjC liefert normalerweise (player, error)
+        if isinstance(result, tuple):
+            player = result[0]
+            error = result[1] if len(result) > 1 else None
+        else:
+            player, error = result, None
+
+        if error is not None or player is None:
+            print("Audio error:", error or "AVAudioPlayer konnte nicht erstellt werden.")
+            return False
+
+        player.prepareToPlay()
+
+        try:
+            duration = float(player.duration())
+        except Exception:
+            duration = 0.0
+
+        self.player = player
+        self.filename = filename
+        self.duration = duration
+
+        return True
+
+    def play_segment(self, filename, start, end, loop=False):
 
         self.stop()
 
         if not filename:
             return
 
-        if not os.path.exists(filename):
-
-            print(
-                "Audio file not found:",
-                filename
-            )
-
-            return
-
         try:
 
-            url = NSURL.fileURLWithPath_(
-                filename
-            )
-
-            result = (
-                AVAudioPlayer
-                .alloc()
-                .initWithContentsOfURL_error_(
-                    url,
-                    None
-                )
-            )
-
-            # PyObjC liefert normalerweise:
-            #
-            # (player, error)
-            #
-
-            if isinstance(result, tuple):
-
-                player = result[0]
-
-                error = (
-                    result[1]
-                    if len(result) > 1
-                    else None
-                )
-
-            else:
-
-                player = result
-
-                error = None
-
-            if error is not None:
-
-                print(
-                    "Audio error:",
-                    error
-                )
-
-                self.player = None
-
+            if not self._load(filename):
                 return
 
-            if player is None:
+            start = max(0.0, float(start))
+            end = float(end)
 
-                print(
-                    "Audio error: "
-                    "AVAudioPlayer konnte nicht "
-                    "erstellt werden."
-                )
+            if self.duration > 0:
+                start = min(start, self.duration)
+                end = min(end, self.duration)
 
-                self.player = None
-
+            if end <= start:
+                print("Audio error: Ungültiger Wiedergabebereich.")
                 return
 
-            self.player = player
-
-            self.player.prepareToPlay()
-
-            self.start_offset = max(
-                0.0,
-                float(start)
-            )
-
-            self.end_offset = float(end)
-
+            self.start_offset = start
+            self.end_offset = end
             self.loop = bool(loop)
 
-            # ------------------------------------------------
-            # WICHTIG:
-            #
-            # Bei PyObjC sind duration und currentTime
-            # Methoden.
-            #
-            # Deshalb:
-            #
-            # duration()
-            # currentTime()
-            #
-            # und nicht:
-            #
-            # duration
-            # currentTime
-            # ------------------------------------------------
+            self.player.setCurrentTime_(start)
 
-            try:
-
-                duration = float(
-                    self.player.duration()
-                )
-
-            except Exception:
-
-                duration = 0.0
-
-            if duration > 0:
-
-                self.end_offset = min(
-                    self.end_offset,
-                    duration
-                )
-
-                self.start_offset = min(
-                    self.start_offset,
-                    duration
-                )
-
-            if self.end_offset <= self.start_offset:
-
-                print(
-                    "Audio error: "
-                    "Ungültiger Wiedergabebereich."
-                )
-
-                self.stop()
-
-                return
-
-            self.player.setCurrentTime_(
-                self.start_offset
-            )
-
-            success = self.player.play()
-
-            if success is False:
-
-                print(
-                    "Audio error: "
-                    "AVAudioPlayer.play() "
-                    "fehlgeschlagen."
-                )
-
-                self.stop()
-
+            if self.player.play() is False:
+                print("Audio error: AVAudioPlayer.play() fehlgeschlagen.")
                 return
 
             self.timer.start()
 
         except Exception as e:
-
-            print(
-                "Audio error:",
-                repr(e)
-            )
-
-            self.timer.stop()
-
-            self.player = None
+            print("Audio error:", repr(e))
+            self.release()
 
     def check_playback(self):
 
         if self.player is None:
-
             self.timer.stop()
-
             return
 
         try:
 
-            current_time = float(
-                self.player.currentTime()
+            # Segmentende erreicht – oder der Player hat am Dateiende
+            # selbst gestoppt (dann springt currentTime auf 0 zurück).
+            finished = (
+                not self.player.isPlaying()
+                or float(self.player.currentTime()) >= self.end_offset
             )
 
-            if current_time >= self.end_offset:
+            if not finished:
+                return
 
-                if self.loop:
-
-                    self.player.setCurrentTime_(
-                        self.start_offset
-                    )
-
-                    self.player.play()
-
-                else:
-
-                    self.stop()
+            if self.loop:
+                self.player.setCurrentTime_(self.start_offset)
+                self.player.play()
+            else:
+                self.stop()
 
         except Exception as e:
-
-            print(
-                "Playback error:",
-                repr(e)
-            )
-
-            self.stop()
+            print("Playback error:", repr(e))
+            self.release()
 
     def stop(self):
+        """Stoppt die Wiedergabe, behält die Datei aber geladen."""
 
         self.timer.stop()
 
         if self.player is not None:
-
             try:
-
-                self.player.stop()
-
+                self.player.pause()
             except Exception:
+                pass
 
+    def release(self):
+        """Stoppt die Wiedergabe und gibt den Player frei."""
+
+        self.timer.stop()
+
+        if self.player is not None:
+            try:
+                self.player.stop()
+            except Exception:
                 pass
 
         self.player = None
+        self.filename = None
+        self.duration = 0.0
 
 
 # ============================================================
@@ -573,152 +401,60 @@ class NativeAudioPlayer:
 
 class SpeciesSelectionDialog(QDialog):
 
-    def __init__(
-        self,
-        species,
-        parent=None
-    ):
-
+    def __init__(self, species, parent=None):
         super().__init__(parent)
 
-        self.setWindowTitle(
-            "Arten für Diagramm auswählen"
-        )
+        self.setWindowTitle("Arten für Diagramm auswählen")
+        self.resize(420, 500)
 
-        self.resize(
-            420,
-            500
-        )
+        layout = QVBoxLayout(self)
 
-        layout = QVBoxLayout(
-            self
-        )
-
-        info = QLabel(
-            "Bitte wähle die Arten aus, "
-            "die im Diagramm dargestellt werden:"
-        )
-
-        layout.addWidget(info)
+        layout.addWidget(QLabel(
+            "Bitte wähle die Arten aus, die im Diagramm dargestellt werden:"
+        ))
 
         self.list_widget = QListWidget()
+        layout.addWidget(self.list_widget)
 
-        layout.addWidget(
-            self.list_widget
-        )
+        for name in species:
+            item = QListWidgetItem(name)
+            item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
+            item.setCheckState(Qt.Checked)
+            self.list_widget.addItem(item)
 
-        for item_name in species:
+        select_all = QPushButton("Alle")
+        select_none = QPushButton("Keine")
+        cancel_button = QPushButton("Abbrechen")
+        ok_button = QPushButton("Diagramm erstellen")
+        ok_button.setDefault(True)
 
-            item = QListWidgetItem(
-                item_name
-            )
-
-            item.setFlags(
-                item.flags()
-                | Qt.ItemIsUserCheckable
-            )
-
-            item.setCheckState(
-                Qt.Checked
-            )
-
-            self.list_widget.addItem(
-                item
-            )
+        select_all.clicked.connect(lambda: self._set_all(Qt.Checked))
+        select_none.clicked.connect(lambda: self._set_all(Qt.Unchecked))
+        cancel_button.clicked.connect(self.reject)
+        ok_button.clicked.connect(self.accept)
 
         button_layout = QHBoxLayout()
-
-        select_all = QPushButton(
-            "Alle"
-        )
-
-        select_none = QPushButton(
-            "Keine"
-        )
-
-        cancel_button = QPushButton(
-            "Abbrechen"
-        )
-
-        ok_button = QPushButton(
-            "Diagramm erstellen"
-        )
-
-        select_all.clicked.connect(
-            self.select_all
-        )
-
-        select_none.clicked.connect(
-            self.select_none
-        )
-
-        cancel_button.clicked.connect(
-            self.reject
-        )
-
-        ok_button.clicked.connect(
-            self.accept
-        )
-
-        button_layout.addWidget(
-            select_all
-        )
-
-        button_layout.addWidget(
-            select_none
-        )
-
+        button_layout.addWidget(select_all)
+        button_layout.addWidget(select_none)
         button_layout.addStretch()
+        button_layout.addWidget(cancel_button)
+        button_layout.addWidget(ok_button)
 
-        button_layout.addWidget(
-            cancel_button
-        )
+        layout.addLayout(button_layout)
 
-        button_layout.addWidget(
-            ok_button
-        )
+    def _items(self):
+        return (self.list_widget.item(i) for i in range(self.list_widget.count()))
 
-        layout.addLayout(
-            button_layout
-        )
-
-    def select_all(self):
-
-        for i in range(
-            self.list_widget.count()
-        ):
-
-            self.list_widget.item(i).setCheckState(
-                Qt.Checked
-            )
-
-    def select_none(self):
-
-        for i in range(
-            self.list_widget.count()
-        ):
-
-            self.list_widget.item(i).setCheckState(
-                Qt.Unchecked
-            )
+    def _set_all(self, state):
+        for item in self._items():
+            item.setCheckState(state)
 
     def selected_species(self):
-
-        result = []
-
-        for i in range(
-            self.list_widget.count()
-        ):
-
-            item = self.list_widget.item(i)
-
-            if item.checkState() == Qt.Checked:
-
-                result.append(
-                    item.text()
-                )
-
-        return result
+        return [
+            item.text()
+            for item in self._items()
+            if item.checkState() == Qt.Checked
+        ]
 
 
 # ============================================================
@@ -727,268 +463,102 @@ class SpeciesSelectionDialog(QDialog):
 
 class BirdNETChartWindow(QMainWindow):
 
-    def __init__(
-        self,
-        dataframe,
-        selected_species,
-        parent=None
-    ):
+    def __init__(self, dataframe, selected_species, parent=None):
+        super().__init__(parent, Qt.Window)
 
-        super().__init__(
-            parent,
-            Qt.Window
-        )
+        self.setWindowTitle("BirdNET – Rufaktivität")
+        self.resize(1200, 750)
 
-        self.setWindowTitle(
-            "BirdNET – Rufaktivität"
-        )
+        self.selected_species = list(selected_species)
 
-        self.resize(
-            1200,
-            750
-        )
+        # Nur die benötigten Spalten und Zeilen übernehmen
+        self.dataframe = dataframe.loc[
+            dataframe["Common name"].isin(self.selected_species),
+            ["Common name", "Start (s)", "File datetime"],
+        ]
 
-        self.dataframe = dataframe.copy()
+        self.figure = Figure()
+        self.canvas = FigureCanvas(self.figure)
+        self.setCentralWidget(self.canvas)
 
-        self.selected_species = (
-            selected_species
-        )
-
-        self.figure = plt.Figure()
-
-        self.canvas = FigureCanvas(
-            self.figure
-        )
-
-        self.setCentralWidget(
-            self.canvas
-        )
-
-        self.canvas.setContextMenuPolicy(
-            Qt.CustomContextMenu
-        )
-
-        self.canvas.customContextMenuRequested.connect(
-            self.show_context_menu
-        )
+        self.canvas.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.canvas.customContextMenuRequested.connect(self.show_context_menu)
 
         self.create_chart()
+
+    def _show_message(self, ax, text):
+        ax.text(0.5, 0.5, text, ha="center", va="center", transform=ax.transAxes)
+        self.canvas.draw()
 
     def create_chart(self):
 
         self.figure.clear()
+        ax = self.figure.add_subplot(111)
 
-        ax = self.figure.add_subplot(
-            111
-        )
-
-        df = self.dataframe.copy()
-
-        if "Common name" not in df.columns:
-
-            QMessageBox.warning(
-                self,
-                "Diagramm",
-                "Die Spalte 'Common name' "
-                "wurde nicht gefunden."
-            )
-
-            return
-
-        df = df[
-            df["Common name"].isin(
-                self.selected_species
-            )
-        ].copy()
+        df = self.dataframe
 
         if df.empty:
-
-            ax.text(
-                0.5,
-                0.5,
-                "Keine Daten für die "
-                "ausgewählten Arten.",
-                ha="center",
-                va="center",
-                transform=ax.transAxes
-            )
-
-            self.canvas.draw()
-
+            self._show_message(ax, "Keine Daten für die ausgewählten Arten.")
             return
 
         # ----------------------------------------------------
-        # Tatsächliche Rufzeit berechnen
-        #
-        # AudioMoth-Dateiname:
-        #     Beginn der WAV-Datei
-        #
-        # BirdNET:
-        #     Start (s) innerhalb der WAV-Datei
-        #
-        # Daher:
-        #
-        # Rufzeit =
-        # Dateistart + Start (s)
+        # Tatsächliche Rufzeit:
+        #     Dateistart (AudioMoth-Dateiname) + Start (s) (BirdNET)
         # ----------------------------------------------------
 
-        file_datetimes = []
-
-        for value in df["File"]:
-
-            dt = extract_audiomoth_datetime(
-                value
-            )
-
-            file_datetimes.append(
-                dt
-            )
-
-        df["_file_datetime"] = file_datetimes
-
-        df["_detection_datetime"] = (
-            pd.to_datetime(
-                df["_file_datetime"],
-                errors="coerce"
-            )
-            + pd.to_timedelta(
-                pd.to_numeric(
-                    df["Start (s)"],
-                    errors="coerce"
-                ),
-                unit="s"
-            )
+        detection_times = (
+            pd.to_datetime(df["File datetime"], errors="coerce")
+            + pd.to_timedelta(df["Start (s)"], unit="s")
         )
 
-        df = df[
-            df["_detection_datetime"].notna()
-        ].copy()
+        valid = detection_times.notna()
+        names = df.loc[valid, "Common name"]
+        detection_times = detection_times[valid]
 
-        if df.empty:
-
-            ax.text(
-                0.5,
-                0.5,
-                "Keine gültigen Zeitangaben "
-                "gefunden.",
-                ha="center",
-                va="center",
-                transform=ax.transAxes
-            )
-
-            self.canvas.draw()
-
+        if detection_times.empty:
+            self._show_message(ax, "Keine gültigen Zeitangaben gefunden.")
             return
 
         species = self.selected_species
+        groups = detection_times.groupby(names)
 
-        y_positions = {
-            name: i
-            for i, name in enumerate(species)
-        }
+        for y, name in enumerate(species):
 
-        for name in species:
-
-            species_df = df[
-                df["Common name"] == name
-            ]
-
-            if species_df.empty:
+            if name not in groups.groups:
                 continue
 
-            y = y_positions[name]
+            times = groups.get_group(name)
+            ax.scatter(times, [y] * len(times), s=28, alpha=0.75, label=name)
 
-            ax.scatter(
-                species_df["_detection_datetime"],
-                [y] * len(species_df),
-                s=28,
-                alpha=0.75,
-                label=name
-            )
+        ax.set_yticks(range(len(species)))
+        ax.set_yticklabels(species)
 
-        ax.set_yticks(
-            list(y_positions.values())
-        )
+        ax.set_xlabel("Datum und Uhrzeit des Rufs")
+        ax.set_ylabel("Art")
+        ax.set_title("BirdNET – Rufaktivität")
+        ax.grid(True, axis="x", alpha=0.3)
 
-        ax.set_yticklabels(
-            species
-        )
-
-        ax.set_xlabel(
-            "Datum und Uhrzeit des Rufs"
-        )
-
-        ax.set_ylabel(
-            "Art"
-        )
-
-        ax.set_title(
-            "BirdNET – Rufaktivität"
-        )
-
-        ax.grid(
-            True,
-            axis="x",
-            alpha=0.3
-        )
-
-        # ----------------------------------------------------
         # X-Achse Datum/Uhrzeit
-        # ----------------------------------------------------
-
         locator = mdates.AutoDateLocator()
+        ax.xaxis.set_major_locator(locator)
+        ax.xaxis.set_major_formatter(mdates.ConciseDateFormatter(locator))
 
-        formatter = mdates.ConciseDateFormatter(
-            locator
-        )
-
-        ax.xaxis.set_major_locator(
-            locator
-        )
-
-        ax.xaxis.set_major_formatter(
-            formatter
-        )
-
-        self.figure.autofmt_xdate(
-            rotation=45
-        )
-
+        self.figure.autofmt_xdate(rotation=45)
         self.figure.tight_layout()
-
         self.canvas.draw()
 
-    def show_context_menu(
-        self,
-        position
-    ):
+    def show_context_menu(self, position):
 
-        menu = QMenu(
-            self
-        )
-
-        save_action = menu.addAction(
-            "Als PNG speichern …"
-        )
-
+        menu = QMenu(self)
+        save_action = menu.addAction("Als PNG speichern …")
         menu.addSeparator()
+        close_action = menu.addAction("Fenster schließen")
 
-        close_action = menu.addAction(
-            "Fenster schließen"
-        )
-
-        action = menu.exec_(
-            self.canvas.mapToGlobal(
-                position
-            )
-        )
+        action = menu.exec_(self.canvas.mapToGlobal(position))
 
         if action == save_action:
-
             self.save_png()
-
         elif action == close_action:
-
             self.close()
 
     def save_png(self):
@@ -997,36 +567,27 @@ class BirdNETChartWindow(QMainWindow):
             self,
             "Diagramm als PNG speichern",
             "birdnet_rufaktivitaet.png",
-            "PNG-Dateien (*.png)"
+            "PNG-Dateien (*.png)",
         )
 
         if not filename:
             return
 
         try:
-
-            self.figure.savefig(
-                filename,
-                dpi=300,
-                bbox_inches="tight"
-            )
-
-            QMessageBox.information(
-                self,
-                "Gespeichert",
-                "Das Diagramm wurde gespeichert:\n\n"
-                + filename
-            )
-
+            self.figure.savefig(filename, dpi=300, bbox_inches="tight")
         except Exception as e:
-
             QMessageBox.critical(
                 self,
                 "Fehler",
-                "Das Diagramm konnte nicht "
-                "gespeichert werden:\n\n"
-                + str(e)
+                "Das Diagramm konnte nicht gespeichert werden:\n\n" + str(e),
             )
+            return
+
+        QMessageBox.information(
+            self,
+            "Gespeichert",
+            "Das Diagramm wurde gespeichert:\n\n" + filename,
+        )
 
 
 # ============================================================
@@ -1036,27 +597,21 @@ class BirdNETChartWindow(QMainWindow):
 class BirdNETPlayer(QMainWindow):
 
     def __init__(self):
-
         super().__init__()
 
-        self.setWindowTitle(
-            "BirdNET CSV Player"
-        )
-
-        self.resize(
-            1500,
-            850
-        )
+        self.setWindowTitle("BirdNET CSV Player")
+        self.resize(1500, 850)
 
         self.df = pd.DataFrame()
-
         self.csv_path = None
-
         self.current_file_path = None
-
         self.chart_window = None
 
         self.audio = NativeAudioPlayer()
+
+        self.proxy_model = QSortFilterProxyModel(self)
+        self.proxy_model.setFilterCaseSensitivity(Qt.CaseInsensitive)
+        self.proxy_model.setSortRole(SORT_ROLE)
 
         self.init_ui()
 
@@ -1067,178 +622,67 @@ class BirdNETPlayer(QMainWindow):
     def init_ui(self):
 
         central = QWidget()
+        self.setCentralWidget(central)
+        main_layout = QVBoxLayout(central)
 
-        self.setCentralWidget(
-            central
-        )
-
-        main_layout = QVBoxLayout(
-            central
-        )
-
-        # ----------------------------------------------------
         # Obere Zeile
-        # ----------------------------------------------------
-
         top_layout = QHBoxLayout()
 
-        open_button = QPushButton(
-            "CSV öffnen …"
-        )
-
-        open_button.clicked.connect(
-            self.open_csv
-        )
-
-        top_layout.addWidget(
-            open_button
-        )
-
-        top_layout.addWidget(
-            QLabel("Common name:")
-        )
+        open_button = QPushButton("CSV öffnen …")
+        open_button.clicked.connect(self.open_csv)
 
         self.filter_edit = QLineEdit()
+        self.filter_edit.setPlaceholderText("Art filtern …")
+        self.filter_edit.setClearButtonEnabled(True)
+        self.filter_edit.textChanged.connect(self.proxy_model.setFilterFixedString)
 
-        self.filter_edit.setPlaceholderText(
-            "Art filtern …"
-        )
+        chart_button = QPushButton("📊 Diagramm")
+        chart_button.clicked.connect(self.create_chart)
 
-        self.filter_edit.textChanged.connect(
-            self.filter_changed
-        )
-
-        top_layout.addWidget(
-            self.filter_edit
-        )
-
-        chart_button = QPushButton(
-            "📊 Diagramm"
-        )
-
-        chart_button.clicked.connect(
-            self.create_chart
-        )
-
-        top_layout.addWidget(
-            chart_button
-        )
-
+        top_layout.addWidget(open_button)
+        top_layout.addWidget(QLabel("Common name:"))
+        top_layout.addWidget(self.filter_edit)
+        top_layout.addWidget(chart_button)
         top_layout.addStretch()
+        main_layout.addLayout(top_layout)
 
-        main_layout.addLayout(
-            top_layout
-        )
-
-        # ----------------------------------------------------
         # Tabelle
-        # ----------------------------------------------------
-
         self.table = BirdNETTableView()
+        self.table.setModel(self.proxy_model)
+        self.table.rowActivated.connect(self.play_proxy_row)
+        self.table.clicked.connect(lambda index: self.play_proxy_row(index.row()))
+        main_layout.addWidget(self.table)
 
-        self.table.rowActivated.connect(
-            self.play_proxy_row
-        )
-
-        self.table.clicked.connect(
-            self.table_clicked
-        )
-
-        main_layout.addWidget(
-            self.table
-        )
-
-        # ----------------------------------------------------
         # Audio-Steuerung
-        # ----------------------------------------------------
-
         audio_layout = QHBoxLayout()
 
-        play_button = QPushButton(
-            "▶ Abspielen"
-        )
+        play_button = QPushButton("▶ Abspielen")
+        play_button.clicked.connect(self.play_current)
 
-        play_button.clicked.connect(
-            self.play_current
-        )
+        stop_button = QPushButton("■ Stop")
+        stop_button.clicked.connect(self.audio.stop)
 
-        stop_button = QPushButton(
-            "■ Stop"
-        )
+        self.loop_checkbox = QCheckBox("Playback Loop")
 
-        stop_button.clicked.connect(
-            self.stop_audio
-        )
-
-        self.loop_checkbox = QCheckBox(
-            "Playback Loop"
-        )
-
-        audio_layout.addWidget(
-            play_button
-        )
-
-        audio_layout.addWidget(
-            stop_button
-        )
-
-        audio_layout.addWidget(
-            self.loop_checkbox
-        )
-
+        audio_layout.addWidget(play_button)
+        audio_layout.addWidget(stop_button)
+        audio_layout.addWidget(self.loop_checkbox)
         audio_layout.addStretch()
+        main_layout.addLayout(audio_layout)
 
-        main_layout.addLayout(
-            audio_layout
-        )
-
-        # ----------------------------------------------------
         # Aktuelle Datei
-        # ----------------------------------------------------
+        main_layout.addWidget(QLabel("Aktuelle WAV-Datei:"))
 
-        file_title = QLabel(
-            "Aktuelle WAV-Datei:"
-        )
+        self.current_file_label = QLabel("—")
+        self.current_file_label.setTextInteractionFlags(Qt.TextBrowserInteraction)
+        self.current_file_label.setOpenExternalLinks(False)
+        self.current_file_label.linkActivated.connect(self.file_link_clicked)
+        self.current_file_label.setToolTip("Klicken, um die Datei im Finder anzuzeigen")
+        main_layout.addWidget(self.current_file_label)
 
-        main_layout.addWidget(
-            file_title
-        )
-
-        self.current_file_label = QLabel(
-            "—"
-        )
-
-        self.current_file_label.setTextInteractionFlags(
-            Qt.TextBrowserInteraction
-        )
-
-        self.current_file_label.setOpenExternalLinks(
-            False
-        )
-
-        self.current_file_label.linkActivated.connect(
-            self.file_link_clicked
-        )
-
-        self.current_file_label.setToolTip(
-            "Klicken, um die Datei im Finder anzuzeigen"
-        )
-
-        main_layout.addWidget(
-            self.current_file_label
-        )
-
-        # ----------------------------------------------------
         # Status
-        # ----------------------------------------------------
-
-        self.status_label = QLabel(
-            "Keine Datei geladen."
-        )
-
-        main_layout.addWidget(
-            self.status_label
-        )
+        self.status_label = QLabel("Keine Datei geladen.")
+        main_layout.addWidget(self.status_label)
 
     # --------------------------------------------------------
     # CSV öffnen
@@ -1250,177 +694,69 @@ class BirdNETPlayer(QMainWindow):
             self,
             "BirdNET CSV öffnen",
             "",
-            "CSV-Dateien (*.csv);;Alle Dateien (*)"
+            "CSV-Dateien (*.csv);;Alle Dateien (*)",
         )
 
         if not filename:
             return
 
         try:
-
-            df = pd.read_csv(
-                filename
-            )
-
+            df = pd.read_csv(filename)
         except Exception as e:
-
             QMessageBox.critical(
                 self,
                 "Fehler beim Öffnen",
-                "Die CSV-Datei konnte nicht "
-                "geöffnet werden:\n\n"
-                + str(e)
+                "Die CSV-Datei konnte nicht geöffnet werden:\n\n" + str(e),
             )
-
             return
 
-        required_columns = [
-            "Start (s)",
-            "End (s)",
-            "Scientific name",
-            "Common name",
-            "Confidence",
-            "File"
-        ]
-
-        missing = [
-            column
-            for column in required_columns
-            if column not in df.columns
-        ]
+        missing = [c for c in REQUIRED_COLUMNS if c not in df.columns]
 
         if missing:
-
             QMessageBox.critical(
                 self,
                 "Fehlende Spalten",
-                "Folgende Spalten fehlen:\n\n"
-                + "\n".join(missing)
+                "Folgende Spalten fehlen:\n\n" + "\n".join(missing),
             )
-
             return
 
-        # ----------------------------------------------------
-        # Relative Dateipfade auflösen
-        # ----------------------------------------------------
-
-        csv_directory = os.path.dirname(
-            os.path.abspath(filename)
-        )
-
-        resolved_files = []
-
-        for file_value in df["File"]:
-
-            if pd.isna(file_value):
-
-                resolved_files.append("")
-
-                continue
-
-            file_value = str(
-                file_value
-            )
-
-            if os.path.isabs(file_value):
-
-                resolved_files.append(
-                    file_value
-                )
-
-            else:
-
-                resolved_files.append(
-                    os.path.normpath(
-                        os.path.join(
-                            csv_directory,
-                            file_value
-                        )
-                    )
-                )
-
-        df["File"] = resolved_files
-
-        # ----------------------------------------------------
-        # AudioMoth-Dateizeit
-        # ----------------------------------------------------
-
-        file_datetimes = []
-
-        for file in df["File"]:
-
-            dt = extract_audiomoth_datetime(
-                file
-            )
-
-            if dt is not None:
-
-                file_datetimes.append(
-                    dt.strftime(
-                        "%Y-%m-%d %H:%M:%S"
-                    )
-                )
-
-            else:
-
-                file_datetimes.append(
-                    ""
-                )
-
-        df["File datetime"] = (
-            file_datetimes
-        )
-
-        # ----------------------------------------------------
-        # Numerische Spalten absichern
-        # ----------------------------------------------------
-
-        df["Start (s)"] = pd.to_numeric(
-            df["Start (s)"],
-            errors="coerce"
-        )
-
-        df["End (s)"] = pd.to_numeric(
-            df["End (s)"],
-            errors="coerce"
-        )
-
-        df["Confidence"] = pd.to_numeric(
-            df["Confidence"],
-            errors="coerce"
-        )
-
-        # ----------------------------------------------------
-        # Spaltenreihenfolge
-        # ----------------------------------------------------
-
-        columns = [
-            "Start (s)",
-            "End (s)",
-            "Scientific name",
-            "Common name",
-            "Confidence",
-            "File",
-            "File datetime"
-        ]
-
-        df = df[
-            [
-                column
-                for column in columns
-                if column in df.columns
-            ]
-        ].copy()
-
-        self.df = df
-
+        self.df = self.prepare_dataframe(df, filename)
         self.csv_path = filename
 
         self.load_table()
 
-        self.status_label.setText(
-            f"{len(df)} Erkennungen geladen."
+        self.status_label.setText(f"{len(self.df)} Erkennungen geladen.")
+
+    @staticmethod
+    def prepare_dataframe(df, csv_filename):
+
+        df = df[REQUIRED_COLUMNS].copy()
+
+        # Relative Dateipfade relativ zur CSV-Datei auflösen
+        csv_directory = os.path.dirname(os.path.abspath(csv_filename))
+
+        def resolve(value):
+            if pd.isna(value):
+                return ""
+            value = str(value)
+            if os.path.isabs(value):
+                return value
+            return os.path.normpath(os.path.join(csv_directory, value))
+
+        df["File"] = df["File"].map(resolve)
+
+        # AudioMoth-Dateizeit (ISO-Format -> auch als Text korrekt sortierbar)
+        df["File datetime"] = (
+            extract_audiomoth_datetimes(df["File"])
+            .dt.strftime("%Y-%m-%d %H:%M:%S")
+            .fillna("")
         )
+
+        # Numerische Spalten absichern
+        for column in NUMERIC_COLUMNS:
+            df[column] = pd.to_numeric(df[column], errors="coerce")
+
+        return df[DISPLAY_COLUMNS].reset_index(drop=True)
 
     # --------------------------------------------------------
     # Tabelle laden
@@ -1428,391 +764,136 @@ class BirdNETPlayer(QMainWindow):
 
     def load_table(self):
 
-        model = PandasModel(
-            self.df
-        )
+        old_model = self.proxy_model.sourceModel()
 
-        self.proxy_model = (
-            QSortFilterProxyModel(
-                self
-            )
-        )
+        self.proxy_model.setSourceModel(PandasModel(self.df, self))
+        self.proxy_model.setFilterKeyColumn(self.df.columns.get_loc("Common name"))
 
-        self.proxy_model.setSourceModel(
-            model
-        )
+        if old_model is not None:
+            old_model.deleteLater()
 
-        self.proxy_model.setFilterCaseSensitivity(
-            Qt.CaseInsensitive
-        )
-
-        self.proxy_model.setFilterKeyColumn(
-            self.df.columns.get_loc(
-                "Common name"
-            )
-        )
-
-        self.table.setModel(
-            self.proxy_model
-        )
+        # Sortierung zurücksetzen (ursprüngliche CSV-Reihenfolge)
+        self.proxy_model.sort(-1)
+        self.table.horizontalHeader().setSortIndicator(-1, Qt.AscendingOrder)
 
         # Spaltenbreiten
-
         self.table.resizeColumnsToContents()
-
-        # File-Spalte begrenzen
-
-        try:
-
-            file_column = self.df.columns.get_loc(
-                "File"
-            )
-
-            self.table.setColumnWidth(
-                file_column,
-                450
-            )
-
-        except Exception:
-            pass
-
-        # Common name etwas breiter
-
-        try:
-
-            common_column = self.df.columns.get_loc(
-                "Common name"
-            )
-
-            self.table.setColumnWidth(
-                common_column,
-                180
-            )
-
-        except Exception:
-            pass
+        self.table.setColumnWidth(self.df.columns.get_loc("File"), 450)
+        self.table.setColumnWidth(self.df.columns.get_loc("Common name"), 180)
 
     # --------------------------------------------------------
-    # Filter
+    # Wiedergabe
     # --------------------------------------------------------
 
-    def filter_changed(self, text):
+    def play_proxy_row(self, proxy_row):
 
-        if not hasattr(
-            self,
-            "proxy_model"
-        ):
-
-            return
-
-        self.proxy_model.setFilterFixedString(
-            text
-        )
-
-    # --------------------------------------------------------
-    # Tabellenklick
-    # --------------------------------------------------------
-
-    def table_clicked(
-        self,
-        index
-    ):
-
-        if not index.isValid():
-            return
-
-        self.play_proxy_row(
-            index.row()
-        )
-
-    # --------------------------------------------------------
-    # Proxy-Zeile abspielen
-    # --------------------------------------------------------
-
-    def play_proxy_row(
-        self,
-        proxy_row
-    ):
-
-        if not hasattr(
-            self,
-            "proxy_model"
-        ):
-
-            return
-
-        proxy_index = (
-            self.proxy_model.index(
-                proxy_row,
-                0
-            )
-        )
+        proxy_index = self.proxy_model.index(proxy_row, 0)
 
         if not proxy_index.isValid():
             return
 
-        source_index = (
-            self.proxy_model.mapToSource(
-                proxy_index
-            )
-        )
+        source_index = self.proxy_model.mapToSource(proxy_index)
 
-        if not source_index.isValid():
-            return
-
-        self.play_dataframe_row(
-            source_index.row()
-        )
-
-    # --------------------------------------------------------
-    # Aktuelle Zeile
-    # --------------------------------------------------------
+        if source_index.isValid():
+            self.play_dataframe_row(source_index.row())
 
     def play_current(self):
 
         current = self.table.currentIndex()
 
         if not current.isValid():
-
             QMessageBox.information(
                 self,
                 "Keine Auswahl",
-                "Bitte zuerst eine Zeile auswählen."
+                "Bitte zuerst eine Zeile auswählen.",
             )
-
             return
 
-        self.play_proxy_row(
-            current.row()
-        )
+        self.play_proxy_row(current.row())
 
-    # --------------------------------------------------------
-    # DataFrame-Zeile abspielen
-    # --------------------------------------------------------
+    def play_dataframe_row(self, row):
 
-    def play_dataframe_row(
-        self,
-        row
-    ):
-
-        if self.df.empty:
-            return
-
-        if row < 0 or row >= len(self.df):
+        if not 0 <= row < len(self.df):
             return
 
         data = self.df.iloc[row]
 
-        filename = str(
-            data["File"]
-        )
+        filename = str(data["File"])
+        start = data["Start (s)"]
+        end = data["End (s)"]
 
-        try:
-
-            start = float(
-                data["Start (s)"]
-            )
-
-            end = float(
-                data["End (s)"]
-            )
-
-        except Exception:
-
-            QMessageBox.warning(
-                self,
-                "Fehler",
-                "Start- oder Endzeit "
-                "ist ungültig."
-            )
-
+        if pd.isna(start) or pd.isna(end):
+            QMessageBox.warning(self, "Fehler", "Start- oder Endzeit ist ungültig.")
             return
 
-        # ----------------------------------------------------
-        # Eine Sekunde vor dem BirdNET-Segment starten
-        # ----------------------------------------------------
+        start = float(start)
+        end = float(end)
 
-        playback_start = max(
-            0.0,
-            start - 1.0
-        )
-
-        # ----------------------------------------------------
         # Anzeige der Datei
-        # ----------------------------------------------------
-
-        self.current_file_path = (
-            filename
-        )
-
-        safe_filename = html.escape(
-            filename,
-            quote=True
-        )
-
+        self.current_file_path = filename
         self.current_file_label.setText(
-            '<a href="file">'
-            + safe_filename
-            + '</a>'
+            '<a href="file">' + html.escape(filename, quote=True) + "</a>"
         )
 
-        # ----------------------------------------------------
-        # Art
-        # ----------------------------------------------------
-
-        species = str(
-            data["Common name"]
-        )
-
-        scientific = str(
-            data["Scientific name"]
-        )
-
-        confidence = data[
-            "Confidence"
-        ]
-
-        # ----------------------------------------------------
-        # AudioMoth-Dateistart
-        # ----------------------------------------------------
-
-        file_dt = extract_audiomoth_datetime(
-            filename
-        )
+        # AudioMoth-Dateistart und tatsächliche Rufzeit
+        file_dt = extract_audiomoth_datetime(filename)
 
         if file_dt is not None:
+            file_time_text = file_dt.strftime("%d.%m.%Y %H:%M:%S")
 
-            file_time_text = (
-                file_dt.strftime(
-                    "%d.%m.%Y %H:%M:%S"
-                )
-            )
-
-        else:
-
-            file_time_text = (
-                "Zeit nicht aus "
-                "Dateinamen lesbar"
-            )
-
-        # ----------------------------------------------------
-        # Tatsächliche Rufzeit
-        # ----------------------------------------------------
-
-        if file_dt is not None:
-
-            try:
-
-                detection_dt = (
-                    file_dt
-                    + pd.to_timedelta(
-                        start,
-                        unit="s"
-                    ).to_pytimedelta()
-                )
-
-                detection_time_text = (
-                    detection_dt.strftime(
-                        "%d.%m.%Y %H:%M:%S"
-                    )
-                    + f".{int(detection_dt.microsecond / 100000):01d}"
-                )
-
-            except Exception:
-
-                detection_time_text = (
-                    "nicht berechenbar"
-                )
-
-        else:
-
+            detection_dt = file_dt + timedelta(seconds=start)
             detection_time_text = (
-                "nicht berechenbar"
+                detection_dt.strftime("%d.%m.%Y %H:%M:%S")
+                + f".{detection_dt.microsecond // 100000}"
             )
+        else:
+            file_time_text = "Zeit nicht aus Dateinamen lesbar"
+            detection_time_text = "nicht berechenbar"
 
-        # ----------------------------------------------------
-        # Status
-        # ----------------------------------------------------
+        confidence = data["Confidence"]
+        confidence_text = "–" if pd.isna(confidence) else f"{confidence:g}"
 
         self.status_label.setText(
-            f"{species} "
-            f"({scientific}) | "
-            f"Confidence: {confidence} | "
+            f"{data['Common name']} ({data['Scientific name']}) | "
+            f"Confidence: {confidence_text} | "
             f"Datei: {file_time_text} | "
             f"Ruf: {detection_time_text}"
         )
 
-        # ----------------------------------------------------
-        # Audio
-        # ----------------------------------------------------
-
+        # Etwas vor dem BirdNET-Segment starten
         self.audio.play_segment(
             filename,
-            playback_start,
+            max(0.0, start - PRE_ROLL_SECONDS),
             end,
-            self.loop_checkbox.isChecked()
+            self.loop_checkbox.isChecked(),
         )
-
-    # --------------------------------------------------------
-    # Audio stoppen
-    # --------------------------------------------------------
-
-    def stop_audio(self):
-
-        self.audio.stop()
 
     # --------------------------------------------------------
     # Finder-Link
     # --------------------------------------------------------
 
-    def file_link_clicked(
-        self,
-        link
-    ):
+    def file_link_clicked(self, _link):
 
-        if not self.current_file_path:
-            return
+        if self.current_file_path:
+            self.open_file_in_finder(self.current_file_path)
 
-        self.open_file_in_finder(
-            self.current_file_path
-        )
-
-    def open_file_in_finder(
-        self,
-        filename
-    ):
+    def open_file_in_finder(self, filename):
 
         if not filename:
             return
 
         if not os.path.exists(filename):
-
             QMessageBox.warning(
                 self,
                 "Datei nicht gefunden",
-                "Die Datei existiert nicht mehr:\n\n"
-                + filename
+                "Die Datei existiert nicht mehr:\n\n" + filename,
             )
-
             return
 
         try:
-
-            subprocess.Popen(
-                [
-                    "open",
-                    "-R",
-                    filename
-                ]
-            )
-
+            subprocess.Popen(["open", "-R", filename])
         except Exception as e:
-
-            QMessageBox.warning(
-                self,
-                "Finder konnte nicht geöffnet werden",
-                str(e)
-            )
+            QMessageBox.warning(self, "Finder konnte nicht geöffnet werden", str(e))
 
     # --------------------------------------------------------
     # Diagramm erstellen
@@ -1821,125 +902,62 @@ class BirdNETPlayer(QMainWindow):
     def create_chart(self):
 
         if self.df.empty:
-
             QMessageBox.information(
-                self,
-                "Diagramm",
-                "Bitte zuerst eine CSV-Datei öffnen."
+                self, "Diagramm", "Bitte zuerst eine CSV-Datei öffnen."
             )
-
             return
 
-        species = sorted(
-            self.df[
-                "Common name"
-            ]
-            .dropna()
-            .astype(str)
-            .unique()
-            .tolist()
-        )
+        species = sorted(self.df["Common name"].dropna().astype(str).unique())
 
         if not species:
-
-            QMessageBox.information(
-                self,
-                "Diagramm",
-                "Keine Arten gefunden."
-            )
-
+            QMessageBox.information(self, "Diagramm", "Keine Arten gefunden.")
             return
 
-        dialog = SpeciesSelectionDialog(
-            species,
-            self
-        )
+        dialog = SpeciesSelectionDialog(species, self)
 
         if dialog.exec_() != QDialog.Accepted:
             return
 
-        selected_species = (
-            dialog.selected_species()
-        )
+        selected_species = dialog.selected_species()
 
         if not selected_species:
-
             QMessageBox.information(
-                self,
-                "Diagramm",
-                "Bitte mindestens eine Art auswählen."
+                self, "Diagramm", "Bitte mindestens eine Art auswählen."
             )
-
             return
 
-        # ----------------------------------------------------
         # Vorhandenes Diagramm schließen
-        # ----------------------------------------------------
+        self.close_chart_window()
 
-        if self.chart_window is not None:
-
-            try:
-
-                self.chart_window.close()
-
-            except Exception:
-                pass
-
-            self.chart_window = None
-
-        # ----------------------------------------------------
         # Neues Diagramm
-        # ----------------------------------------------------
-
-        self.chart_window = (
-            BirdNETChartWindow(
-                self.df,
-                selected_species,
-                self
-            )
-        )
-
-        self.chart_window.setAttribute(
-            Qt.WA_DeleteOnClose,
-            True
-        )
-
-        self.chart_window.destroyed.connect(
-            self.chart_window_destroyed
-        )
-
+        self.chart_window = BirdNETChartWindow(self.df, selected_species, self)
+        self.chart_window.setAttribute(Qt.WA_DeleteOnClose, True)
+        self.chart_window.destroyed.connect(self.chart_window_destroyed)
         self.chart_window.show()
-
         self.chart_window.raise_()
-
         self.chart_window.activateWindow()
 
-    def chart_window_destroyed(
-        self
-    ):
+    def close_chart_window(self):
 
+        if self.chart_window is not None:
+            try:
+                self.chart_window.close()
+            except RuntimeError:
+                # C++-Objekt wurde bereits gelöscht
+                pass
+            self.chart_window = None
+
+    def chart_window_destroyed(self, _obj=None):
         self.chart_window = None
 
     # --------------------------------------------------------
     # Beim Schließen Audio stoppen
     # --------------------------------------------------------
 
-    def closeEvent(
-        self,
-        event
-    ):
+    def closeEvent(self, event):
 
-        self.audio.stop()
-
-        if self.chart_window is not None:
-
-            try:
-
-                self.chart_window.close()
-
-            except Exception:
-                pass
-
+        self.audio.release()
+        self.close_chart_window()
         event.accept()
 
 
@@ -1949,19 +967,11 @@ class BirdNETPlayer(QMainWindow):
 
 def main():
 
-    app = QApplication(
-        sys.argv
-    )
-
+    app = QApplication(sys.argv)
     window = BirdNETPlayer()
-
     window.show()
-
-    sys.exit(
-        app.exec_()
-    )
+    sys.exit(app.exec_())
 
 
 if __name__ == "__main__":
-
     main()
