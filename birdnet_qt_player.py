@@ -3,6 +3,7 @@ import os
 import re
 import html
 import math
+import shutil
 import subprocess
 from datetime import datetime, timedelta
 
@@ -15,6 +16,7 @@ from PyQt5.QtCore import (
     QModelIndex,
     QSettings,
     QSortFilterProxyModel,
+    QThread,
     QTimer,
     pyqtSignal,
 )
@@ -22,6 +24,7 @@ from PyQt5.QtWidgets import (
     QApplication,
     QCheckBox,
     QDialog,
+    QDoubleSpinBox,
     QFileDialog,
     QHBoxLayout,
     QLabel,
@@ -31,6 +34,7 @@ from PyQt5.QtWidgets import (
     QMainWindow,
     QMenu,
     QMessageBox,
+    QProgressDialog,
     QPushButton,
     QTableView,
     QVBoxLayout,
@@ -490,17 +494,23 @@ class NativeAudioPlayer:
 
 class SpeciesSelectionDialog(QDialog):
 
-    def __init__(self, species, parent=None):
+    def __init__(
+        self,
+        species,
+        parent=None,
+        title="Arten für Diagramm auswählen",
+        prompt="Bitte wähle die Arten aus, die im Diagramm dargestellt werden:",
+        ok_text="Diagramm erstellen",
+        checked=None,
+    ):
         super().__init__(parent)
 
-        self.setWindowTitle("Arten für Diagramm auswählen")
+        self.setWindowTitle(title)
         self.resize(420, 500)
 
         layout = QVBoxLayout(self)
 
-        layout.addWidget(QLabel(
-            "Bitte wähle die Arten aus, die im Diagramm dargestellt werden:"
-        ))
+        layout.addWidget(QLabel(prompt))
 
         self.list_widget = QListWidget()
         layout.addWidget(self.list_widget)
@@ -508,26 +518,31 @@ class SpeciesSelectionDialog(QDialog):
         for name in species:
             item = QListWidgetItem(name)
             item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
-            item.setCheckState(Qt.Checked)
+            is_checked = checked is None or name in checked
+            item.setCheckState(Qt.Checked if is_checked else Qt.Unchecked)
             self.list_widget.addItem(item)
+
+        # Platz für zusätzliche Optionen in abgeleiteten Dialogen
+        self.extra_layout = QVBoxLayout()
+        layout.addLayout(self.extra_layout)
 
         select_all = QPushButton("Alle")
         select_none = QPushButton("Keine")
         cancel_button = QPushButton("Abbrechen")
-        ok_button = QPushButton("Diagramm erstellen")
-        ok_button.setDefault(True)
+        self.ok_button = QPushButton(ok_text)
+        self.ok_button.setDefault(True)
 
         select_all.clicked.connect(lambda: self._set_all(Qt.Checked))
         select_none.clicked.connect(lambda: self._set_all(Qt.Unchecked))
         cancel_button.clicked.connect(self.reject)
-        ok_button.clicked.connect(self.accept)
+        self.ok_button.clicked.connect(self.accept)
 
         button_layout = QHBoxLayout()
         button_layout.addWidget(select_all)
         button_layout.addWidget(select_none)
         button_layout.addStretch()
         button_layout.addWidget(cancel_button)
-        button_layout.addWidget(ok_button)
+        button_layout.addWidget(self.ok_button)
 
         layout.addLayout(button_layout)
 
@@ -544,6 +559,228 @@ class SpeciesSelectionDialog(QDialog):
             for item in self._items()
             if item.checkState() == Qt.Checked
         ]
+
+
+# ============================================================
+# Datensatz-Export (WAV-Dateien kopieren)
+# ============================================================
+
+def safe_folder_name(name):
+    """Macht aus einem Artnamen einen gültigen Ordnernamen."""
+
+    name = re.sub(r'[\\/:*?"<>|]+', "_", str(name)).strip(" .")
+    return name or "Unbekannt"
+
+
+def build_export_plan(dataframe, species, min_confidence, per_species_folders):
+    """
+    Ermittelt, welche Erkennungen exportiert werden und wohin jede
+    WAV-Datei kopiert wird.
+
+    Rückgabe:
+        rows    – Index der exportierten Zeilen (im DataFrame)
+        copies  – Liste von (Quelle, relativer Zielpfad)
+        targets – Series: Zeilenindex -> relativer Zielpfad
+    """
+
+    mask = dataframe["Common name"].isin(species)
+
+    if min_confidence > 0:
+        mask &= dataframe["Confidence"].fillna(0) >= min_confidence
+
+    mask &= dataframe["File"].astype(str) != ""
+
+    subset = dataframe.loc[mask]
+
+    copies = []
+    used_names = set()
+    target_of = {}
+
+    for source, name in subset[["File", "Common name"]].drop_duplicates().itertuples(index=False):
+
+        folder = safe_folder_name(name) if per_species_folders else ""
+        key = (source, folder)
+
+        if key in target_of:
+            continue
+
+        # Gleichnamige Dateien aus unterschiedlichen Ordnern nicht überschreiben.
+        # Präfix statt Suffix, damit die AudioMoth-Zeit am Namensende
+        # erhalten bleibt (…_JJJJMMTT_HHMMSS.WAV).
+        filename = os.path.basename(source)
+        candidate = os.path.join(folder, filename)
+
+        if candidate.lower() in used_names:
+            parent = safe_folder_name(os.path.basename(os.path.dirname(source)))
+            prefix = parent + "_"
+            counter = 2
+            candidate = os.path.join(folder, prefix + filename)
+
+            while candidate.lower() in used_names:
+                candidate = os.path.join(folder, f"{prefix}{counter}_{filename}")
+                counter += 1
+
+        used_names.add(candidate.lower())
+        target_of[key] = candidate
+        copies.append((source, candidate))
+
+    targets = pd.Series(
+        [
+            target_of[(f, safe_folder_name(n) if per_species_folders else "")]
+            for f, n in subset[["File", "Common name"]].itertuples(index=False)
+        ],
+        index=subset.index,
+        dtype=object,
+    )
+
+    return subset.index, copies, targets
+
+
+class ExportDialog(SpeciesSelectionDialog):
+
+    def __init__(self, dataframe, species, checked, parent=None):
+        super().__init__(
+            species,
+            parent,
+            title="Datensatz exportieren",
+            prompt="Arten auswählen, deren WAV-Dateien in einen neuen Ordner\n"
+                   "kopiert werden (die Originale bleiben unverändert):",
+            ok_text="Zielordner wählen …",
+            checked=checked,
+        )
+
+        self.resize(460, 620)
+        self.dataframe = dataframe
+
+        confidence_layout = QHBoxLayout()
+        confidence_layout.addWidget(QLabel("Mindest-Confidence:"))
+
+        self.confidence_spin = QDoubleSpinBox()
+        self.confidence_spin.setRange(0.0, 1.0)
+        self.confidence_spin.setSingleStep(0.05)
+        self.confidence_spin.setDecimals(2)
+        self.confidence_spin.setValue(0.0)
+        confidence_layout.addWidget(self.confidence_spin)
+        confidence_layout.addStretch()
+        self.extra_layout.addLayout(confidence_layout)
+
+        self.per_species_checkbox = QCheckBox("Unterordner pro Art anlegen")
+        self.extra_layout.addWidget(self.per_species_checkbox)
+
+        self.csv_checkbox = QCheckBox(
+            "CSV der exportierten Erkennungen mit ablegen\n"
+            "(lässt sich direkt wieder im Player öffnen)"
+        )
+        self.csv_checkbox.setChecked(True)
+        self.extra_layout.addWidget(self.csv_checkbox)
+
+        self.summary_label = QLabel()
+        self.extra_layout.addWidget(self.summary_label)
+
+        self.list_widget.itemChanged.connect(self.update_summary)
+        self.confidence_spin.valueChanged.connect(self.update_summary)
+
+        self.update_summary()
+
+    def min_confidence(self):
+        return self.confidence_spin.value()
+
+    def per_species_folders(self):
+        return self.per_species_checkbox.isChecked()
+
+    def write_csv(self):
+        return self.csv_checkbox.isChecked()
+
+    def update_summary(self, *_args):
+
+        df = self.dataframe
+        mask = df["Common name"].isin(self.selected_species())
+
+        if self.min_confidence() > 0:
+            mask &= df["Confidence"].fillna(0) >= self.min_confidence()
+
+        subset = df.loc[mask & (df["File"].astype(str) != ""), "File"]
+
+        files = subset.unique()
+        size = sum(os.path.getsize(f) for f in files if os.path.isfile(f))
+        missing = sum(1 for f in files if not os.path.isfile(f))
+
+        text = (
+            f"{len(subset)} Erkennungen in {len(files)} Dateien "
+            f"({format_size(size)})"
+        )
+
+        if missing:
+            text += f"\n⚠ {missing} Dateien nicht gefunden"
+
+        self.summary_label.setText(text)
+        self.ok_button.setEnabled(len(files) > 0)
+
+
+def format_size(num_bytes):
+
+    size = float(num_bytes)
+
+    for unit in ("B", "KB", "MB", "GB"):
+        if size < 1024 or unit == "GB":
+            return f"{size:.0f} {unit}" if unit == "B" else f"{size:.1f} {unit}"
+        size /= 1024
+
+    return f"{size:.1f} TB"
+
+
+class CopyWorker(QThread):
+    """Kopiert die Dateien im Hintergrund, damit die Oberfläche reagiert."""
+
+    progress = pyqtSignal(int, str)
+    done = pyqtSignal(int, int, list)  # kopiert, übersprungen, Fehler
+
+    def __init__(self, copies, target_directory, parent=None):
+        super().__init__(parent)
+
+        self.copies = copies
+        self.target_directory = target_directory
+        self._cancelled = False
+
+    def cancel(self):
+        self._cancelled = True
+
+    def run(self):
+
+        copied = 0
+        skipped = 0
+        errors = []
+
+        for i, (source, relative_target) in enumerate(self.copies):
+
+            if self._cancelled:
+                break
+
+            self.progress.emit(i, os.path.basename(source))
+            target = os.path.join(self.target_directory, relative_target)
+
+            try:
+
+                if not os.path.isfile(source):
+                    raise FileNotFoundError("Datei nicht gefunden")
+
+                # Bereits vorhandene, identische Datei nicht erneut kopieren
+                if (
+                    os.path.isfile(target)
+                    and os.path.getsize(target) == os.path.getsize(source)
+                ):
+                    skipped += 1
+                    continue
+
+                os.makedirs(os.path.dirname(target), exist_ok=True)
+                shutil.copy2(source, target)
+                copied += 1
+
+            except Exception as e:
+                errors.append(f"{source}: {e}")
+
+        self.progress.emit(len(self.copies), "")
+        self.done.emit(copied, skipped, errors)
 
 
 # ============================================================
@@ -692,7 +929,9 @@ class BirdNETPlayer(QMainWindow):
         self.resize(1500, 850)
 
         self.df = pd.DataFrame()
+        self.raw_df = pd.DataFrame()
         self.csv_path = None
+        self.copy_worker = None
         self.current_file_path = None
         self.chart_window = None
 
@@ -736,11 +975,18 @@ class BirdNETPlayer(QMainWindow):
         chart_button = QPushButton("📊 Diagramm")
         chart_button.clicked.connect(self.create_chart)
 
+        export_button = QPushButton("📁 Exportieren …")
+        export_button.setToolTip(
+            "WAV-Dateien ausgewählter Arten in einen neuen Ordner kopieren"
+        )
+        export_button.clicked.connect(self.export_dataset)
+
         top_layout.addWidget(open_button)
         top_layout.addWidget(wav_folder_button)
         top_layout.addWidget(QLabel("Common name:"))
         top_layout.addWidget(self.filter_edit)
         top_layout.addWidget(chart_button)
+        top_layout.addWidget(export_button)
         top_layout.addStretch()
         main_layout.addLayout(top_layout)
 
@@ -818,12 +1064,14 @@ class BirdNETPlayer(QMainWindow):
             )
             return
 
+        raw_df = df.reset_index(drop=True)
         df = self.prepare_dataframe(df, filename)
 
         # Fehlende WAV-Dateien suchen bzw. nach dem Speicherort fragen
         self.relocate_missing_wavs(df, os.path.dirname(os.path.abspath(filename)))
 
         self.df = df
+        self.raw_df = raw_df
         self.csv_path = filename
 
         self.load_table()
@@ -1233,10 +1481,204 @@ class BirdNETPlayer(QMainWindow):
         self.chart_window = None
 
     # --------------------------------------------------------
+    # Datensatz exportieren
+    # --------------------------------------------------------
+
+    def export_dataset(self):
+
+        if self.df.empty:
+            QMessageBox.information(
+                self, "Exportieren", "Bitte zuerst eine CSV-Datei öffnen."
+            )
+            return
+
+        if self.copy_worker is not None:
+            QMessageBox.information(
+                self, "Exportieren", "Es läuft bereits ein Export."
+            )
+            return
+
+        species = sorted(self.df["Common name"].dropna().astype(str).unique())
+
+        # Arten, die zum aktuellen Filter passen, vorauswählen
+        filter_text = self.filter_edit.text().strip().lower()
+        checked = {s for s in species if filter_text and filter_text in s.lower()}
+
+        dialog = ExportDialog(self.df, species, checked, self)
+
+        if dialog.exec_() != QDialog.Accepted:
+            return
+
+        selected_species = dialog.selected_species()
+        per_species = dialog.per_species_folders()
+
+        rows, copies, targets = build_export_plan(
+            self.df, selected_species, dialog.min_confidence(), per_species
+        )
+
+        if not copies:
+            QMessageBox.information(
+                self, "Exportieren", "Keine passenden Dateien gefunden."
+            )
+            return
+
+        target_directory = QFileDialog.getExistingDirectory(
+            self,
+            "Zielordner für den Export wählen",
+            os.path.dirname(self.csv_path) if self.csv_path else "",
+        )
+
+        if not target_directory:
+            return
+
+        # Nicht in einen Ordner kopieren, aus dem die Originale stammen
+        target_abs = os.path.abspath(target_directory)
+        sources = {os.path.abspath(os.path.dirname(src)) for src, _ in copies}
+
+        if not per_species and target_abs in sources:
+            QMessageBox.warning(
+                self,
+                "Exportieren",
+                "Der Zielordner enthält bereits Originaldateien.\n"
+                "Bitte einen neuen, leeren Ordner wählen.",
+            )
+            return
+
+        # Speicherplatz prüfen
+        needed = sum(
+            os.path.getsize(src) for src, _ in copies if os.path.isfile(src)
+        )
+
+        try:
+            free = shutil.disk_usage(target_directory).free
+        except OSError:
+            free = None
+
+        if free is not None and needed > free:
+            QMessageBox.critical(
+                self,
+                "Zu wenig Speicherplatz",
+                f"Benötigt: {format_size(needed)}\n"
+                f"Frei: {format_size(free)}",
+            )
+            return
+
+        # CSV schreiben (Pfade relativ zum Zielordner)
+        csv_written = None
+
+        if dialog.write_csv():
+
+            export_df = self.raw_df.loc[rows].copy()
+            export_df["File"] = targets.loc[rows].values
+
+            csv_name = self.export_csv_name(selected_species)
+            csv_written = os.path.join(target_directory, csv_name)
+
+            try:
+                export_df.to_csv(csv_written, index=False)
+            except Exception as e:
+                QMessageBox.critical(
+                    self,
+                    "Fehler",
+                    "Die CSV-Datei konnte nicht geschrieben werden:\n\n" + str(e),
+                )
+                return
+
+        self.start_copy(copies, target_directory, len(rows), csv_written)
+
+    @staticmethod
+    def export_csv_name(species):
+
+        if len(species) == 1:
+            label = safe_folder_name(species[0]).replace(" ", "_")
+        else:
+            label = f"{len(species)}_Arten"
+
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        return f"BirdNET_Export_{label}_{stamp}.csv"
+
+    def start_copy(self, copies, target_directory, detection_count, csv_written):
+
+        progress = QProgressDialog(
+            "Dateien werden kopiert …", "Abbrechen", 0, len(copies), self
+        )
+        progress.setWindowTitle("Exportieren")
+        progress.setWindowModality(Qt.WindowModal)
+        progress.setMinimumDuration(0)
+        progress.setValue(0)
+
+        worker = CopyWorker(copies, target_directory, self)
+        self.copy_worker = worker
+
+        def on_progress(i, name):
+            progress.setValue(i)
+            if name:
+                progress.setLabelText(f"Kopiere {i + 1}/{len(copies)}:\n{name}")
+
+        def on_done(copied, skipped, errors):
+
+            cancelled = worker._cancelled
+            worker.wait()
+            progress.close()
+            worker.deleteLater()
+            self.copy_worker = None
+
+            lines = [
+                f"{detection_count} Erkennungen, {len(copies)} Dateien",
+                f"Kopiert: {copied}",
+            ]
+
+            if skipped:
+                lines.append(f"Bereits vorhanden: {skipped}")
+
+            if csv_written:
+                lines.append(f"CSV: {os.path.basename(csv_written)}")
+
+            lines.append("")
+            lines.append("Zielordner:\n" + target_directory)
+
+            if cancelled:
+                lines.insert(0, "Export abgebrochen.\n")
+
+            if errors:
+                lines.append(f"\n{len(errors)} Fehler:")
+                lines.extend(errors[:10])
+                if len(errors) > 10:
+                    lines.append("…")
+
+            box = QMessageBox(self)
+            box.setWindowTitle("Export")
+            box.setIcon(QMessageBox.Warning if errors or cancelled else QMessageBox.Information)
+            box.setText("\n".join(lines))
+            finder_button = box.addButton("Im Finder zeigen", QMessageBox.ActionRole)
+            box.addButton(QMessageBox.Ok)
+            box.exec_()
+
+            if box.clickedButton() == finder_button:
+                try:
+                    subprocess.Popen(["open", target_directory])
+                except Exception as e:
+                    QMessageBox.warning(self, "Finder konnte nicht geöffnet werden", str(e))
+
+            self.status_label.setText(
+                f"Export: {copied} Dateien nach {target_directory} kopiert."
+            )
+
+        worker.progress.connect(on_progress)
+        worker.done.connect(on_done)
+        progress.canceled.connect(worker.cancel)
+
+        worker.start()
+
+    # --------------------------------------------------------
     # Beim Schließen Audio stoppen
     # --------------------------------------------------------
 
     def closeEvent(self, event):
+
+        if self.copy_worker is not None:
+            self.copy_worker.cancel()
+            self.copy_worker.wait()
 
         self.audio.release()
         self.close_chart_window()
