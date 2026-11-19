@@ -117,6 +117,14 @@ REVIEW_COLORS = {
     STATUS_UNCERTAIN: "#e69500",
 }
 
+# Reihenfolge und Bezeichnung der Prüfstatus in den Dialogen (Diagramm, Export)
+STATUS_LABELS = {
+    STATUS_CONFIRMED: "bestätigt",
+    STATUS_UNCERTAIN: "unsicher",
+    STATUS_NONE: "ungeprüft",
+    STATUS_REJECTED: "falsch",
+}
+
 # Sortierung: ungeprüft – bestätigt – unsicher – falsch
 REVIEW_SORT_ORDER = {
     STATUS_NONE: 0,
@@ -252,6 +260,11 @@ SPECTROGRAM_MAX_FREQUENCIES = [
     ("alles", 0),
 ]
 SPECTROGRAM_DEFAULT_MAX_FREQUENCY = 8000
+
+# Rauschen ausgleichen: Rauschteppich je Frequenz abziehen (Standard: an).
+# Gleichmäßiges Rauschen (Wind, Verkehr, Elektronik) wird dadurch überall
+# gleich hell, auch wenn es im tiefen Bereich lauter ist als ein Eulenruf.
+SPECTROGRAM_DEFAULT_DENOISE = True
 
 # Kontrast: Spanne zwischen leisester und lautester Farbe in dB
 SPECTROGRAM_MIN_RANGE_DB = 30.0
@@ -763,13 +776,19 @@ def apply_reviews(df, keys, review):
     return matched, unmatched.reset_index(drop=True)
 
 
-def build_review_table(df, keys, unmatched):
-    """Alle geprüften oder kommentierten Erkennungen als Tabelle für die Prüfdatei."""
+def build_review_table(df, files, unmatched=None):
+    """
+    Alle geprüften oder kommentierten Erkennungen als Tabelle für die Prüfdatei.
+
+    files: Dateipfad je Zeile von df, so wie er in der zugehörigen CSV steht
+    (beim Datensatz-Export also der neue, relative Pfad).
+    """
 
     rows = df.loc[(df[REVIEW_COLUMNS] != "").any(axis=1)]
+    positions = df.index.get_indexer(rows.index)
 
     table = pd.DataFrame({
-        "File": [keys[row][0] for row in rows.index],
+        "File": [files[position] for position in positions],
         "Start (s)": rows["Start (s)"].to_numpy(),
         "End (s)": rows["End (s)"].to_numpy(),
         "Scientific name": rows["Scientific name"].to_numpy(),
@@ -792,6 +811,65 @@ def write_review_file(path, table):
     temporary = path + ".tmp"
     table.to_csv(temporary, index=False, encoding="utf-8-sig")
     os.replace(temporary, path)
+
+
+# ============================================================
+# Auswahl nach Prüfung (Diagramm und Datensatz-Export)
+# ============================================================
+
+# Standard: alles außer „falsch“
+DEFAULT_STATUSES = frozenset({STATUS_CONFIRMED, STATUS_UNCERTAIN, STATUS_NONE})
+
+
+def statuses_to_text(statuses):
+    """Prüfstatus für QSettings, z. B. "bestätigt,unsicher,ungeprüft"."""
+    return ",".join(STATUS_LABELS[s] for s in STATUS_LABELS if s in statuses)
+
+
+def statuses_from_text(text):
+    """Gegenstück zu statuses_to_text; None, wenn nichts Gültiges drinsteht."""
+
+    labels = {label: status for status, label in STATUS_LABELS.items()}
+    parsed = {labels[t] for t in str(text or "").split(",") if t in labels}
+
+    return parsed or None
+
+
+def effective_detections(df, use_corrected):
+    """
+    Art und Prüfstatus, für die eine Erkennung zählt.
+
+    Mit use_corrected zählt eine Erkennung mit korrigierter Art für die
+    korrigierte Art; eine als „falsch“ markierte Erkennung mit korrigierter
+    Art gilt dabei als bestätigt (die tatsächliche Art wurde ja bestimmt).
+
+    Rückgabe: (Art, Prüfstatus) als Series.
+    """
+
+    species = df["Common name"].fillna("").astype(str)
+    status = df[REVIEW_COLUMN]
+
+    if use_corrected:
+        corrected = df[CORRECTED_COLUMN]
+        has_corrected = corrected != ""
+        species = species.where(~has_corrected, corrected)
+        status = status.where(
+            ~(has_corrected & (status == STATUS_REJECTED)), STATUS_CONFIRMED
+        )
+
+    return species, status
+
+
+def review_mask(df, status, statuses, min_confidence):
+    """
+    Erkennungen mit einem der gewählten Prüfstatus und mindestens der
+    Mindest-Confidence. Die Mindest-Confidence gilt nicht für bestätigte
+    Erkennungen.
+    """
+
+    confident = df["Confidence"].fillna(0) >= min_confidence
+
+    return status.isin(statuses) & (confident | (status == STATUS_CONFIRMED))
 
 
 # ============================================================
@@ -1470,6 +1548,21 @@ def compute_spectrogram(samples, rate, max_frequency=0):
     return 10.0 * np.log10(power + 1e-12), hop / rate, freqs
 
 
+def noise_floor(db):
+    """Rauschteppich: Median des Pegels je Frequenz über die Zeit [1 × Frequenzen]."""
+    return np.median(db, axis=0, keepdims=True)
+
+
+def subtract_noise_floor(db, floor=None):
+    """
+    Pegel relativ zum Rauschteppich derselben Frequenz (Rauschen ausgleichen).
+    Ein Ruf hebt sich dann von gleichmäßigem Rauschen ab, auch wenn dieses in
+    seinem Frequenzbereich lauter ist als anderswo – z. B. ein Waldkauz bei
+    0,8 kHz über Verkehrsrauschen unter 2 kHz.
+    """
+    return db - (noise_floor(db) if floor is None else floor)
+
+
 def color_limits(db):
     """
     Farbskala am Rauschteppich verankert: Median = weiß, lautester Punkt =
@@ -1496,7 +1589,7 @@ def new_figure(**kwargs):
 # Berechnetes Spektrogramm eines Ausschnitts (Zeiten in s, Frequenzen in Hz)
 SpectrogramData = namedtuple(
     "SpectrogramData",
-    "db frame_step freqs rate excerpt_start excerpt_end start end top",
+    "db frame_step freqs rate excerpt_start excerpt_end start end top denoised",
 )
 
 
@@ -1571,8 +1664,10 @@ def build_export_figure(data, header, footer_lines):
     figure = Figure(figsize=(width, height), dpi=300)
 
     # Ränder in Zoll: links Achsenbeschriftung, oben Kopf-, unten Fußzeile
+    # (Achsenbeschriftung plus 0,17 Zoll je Fußzeile; drei Zeilen = 0,95 Zoll)
     margin = 0.08
-    left, right, top, bottom = 0.45, 0.12, 0.52, 0.95
+    left, right, top = 0.45, 0.12, 0.52
+    bottom = 0.44 + 0.17 * len(footer_lines)
 
     ax = figure.add_axes([
         left / width,
@@ -1632,6 +1727,7 @@ class SpectrogramWidget(QWidget):
         self.view_start = 0.0
         self.view_end = 0.0
         self.max_frequency = SPECTROGRAM_DEFAULT_MAX_FREQUENCY
+        self.denoise = SPECTROGRAM_DEFAULT_DENOISE
         self.header_provider = None
         self.data = None          # SpectrogramData des gezeichneten Ausschnitts
 
@@ -1696,6 +1792,11 @@ class SpectrogramWidget(QWidget):
 
     def set_max_frequency(self, frequency):
         self.max_frequency = frequency or 0
+        self._invalidate()
+
+    def set_denoise(self, enabled):
+        """Rauschteppich je Frequenz abziehen (Spektrogramm und Referenz)."""
+        self.denoise = bool(enabled)
         self._invalidate()
 
     def set_reference_enabled(self, enabled):
@@ -1888,6 +1989,9 @@ class SpectrogramWidget(QWidget):
 
         db, frame_step, freqs = result
 
+        if self.denoise:
+            db = subtract_noise_floor(db)
+
         self.data = SpectrogramData(
             db=db,
             frame_step=frame_step,
@@ -1898,6 +2002,7 @@ class SpectrogramWidget(QWidget):
             start=start,
             end=end,
             top=min(self.max_frequency or rate / 2, rate / 2),
+            denoised=self.denoise,
         )
         self.view_start, self.view_end = self.data.excerpt_start, self.data.excerpt_end
 
@@ -1961,6 +2066,9 @@ class SpectrogramWidget(QWidget):
         db = reference.db[:, band]
         freqs = reference.freqs[band]
         step = reference.frame_step
+
+        if self.denoise:
+            db = subtract_noise_floor(db, reference.floor[:, band])
         start, end = self.reference_window()
 
         # Farbskala am gezeigten Ausschnitt verankern (wie beim Spektrogramm)
@@ -2221,7 +2329,15 @@ class SpectrogramWidget(QWidget):
             f"Frequenzauflösung {de_number(data.rate / nfft, 0)} Hz"
         )
 
-        return [source, segment, technique]
+        lines = [source, segment, technique]
+
+        if data.denoised:
+            lines.append(
+                "Rauschen ausgeglichen: Pegel relativ zum Rauschteppich "
+                "(Median je Frequenz im gezeigten Ausschnitt)"
+            )
+
+        return lines
 
     def save_png(self):
         """Bericht-Abbildung in fester Größe mit Kopf- und Fußzeile speichern."""
@@ -2758,7 +2874,7 @@ def fetch_reference(request, api_key, cache_directory, api_url=XENO_CANTO_API_UR
 # Ausgewertete Referenzaufnahme (Zeiten in s ab Aufnahmebeginn)
 ReferenceData = namedtuple(
     "ReferenceData",
-    "db excess frame_step freqs rate duration best_start candidate wav",
+    "db floor excess frame_step freqs rate duration best_start candidate wav",
 )
 
 
@@ -2793,14 +2909,14 @@ def box_smooth(values, frames=7, bins=3):
     return out
 
 
-def noise_excess(db):
+def noise_excess(db, floor=None):
     """
     Pegel über dem Rauschteppich in dB, geglättet. Der Rauschteppich ist der
     Median je Frequenz – gleichmäßiges Rauschen (Wind, Verkehr) fällt so
     heraus, auch wenn es lauter ist als der Ruf.
     """
 
-    excess = np.maximum(db - np.median(db, axis=0, keepdims=True), 0.0)
+    excess = np.maximum(subtract_noise_floor(db, floor), 0.0)
     return box_smooth(excess)
 
 
@@ -2834,12 +2950,14 @@ def load_reference_data(wav, candidate):
         raise ValueError("Die Referenzaufnahme ist zu kurz.")
 
     db, frame_step, freqs = result
-    excess = noise_excess(db)
+    floor = noise_floor(db)
+    excess = noise_excess(db, floor)
     duration = len(samples) / rate
     window = min(REFERENCE_EXCERPT_SECONDS, duration)
 
     return ReferenceData(
         db=db,
+        floor=floor,
         excess=excess,
         frame_step=frame_step,
         freqs=freqs,
@@ -2987,10 +3105,39 @@ def safe_folder_name(name):
     return name or "Unbekannt"
 
 
-def build_export_plan(dataframe, species, min_confidence, per_species_folders):
+def export_selection(
+    dataframe, species, min_confidence, statuses=None, use_corrected=False
+):
+    """
+    Erkennungen für den Datensatz-Export – nach denselben Regeln wie das
+    Diagramm (siehe effective_detections und review_mask).
+
+    statuses: Prüfstatus, die exportiert werden (None = alle).
+    Rückgabe: (Maske, Art je Erkennung).
+    """
+
+    names, status = effective_detections(dataframe, use_corrected)
+
+    if statuses is None:
+        statuses = set(STATUS_LABELS)
+
+    mask = (
+        names.isin(species)
+        & review_mask(dataframe, status, statuses, min_confidence)
+        & (dataframe["File"].astype(str) != "")
+    )
+
+    return mask, names
+
+
+def build_export_plan(
+    dataframe, species, min_confidence, per_species_folders,
+    statuses=None, use_corrected=False,
+):
     """
     Ermittelt, welche Erkennungen exportiert werden und wohin jede
-    WAV-Datei kopiert wird.
+    WAV-Datei kopiert wird. Unterordner pro Art richten sich nach der Art,
+    für die die Erkennung zählt (mit use_corrected also der korrigierten).
 
     Rückgabe:
         rows    – Index der exportierten Zeilen (im DataFrame)
@@ -2998,20 +3145,20 @@ def build_export_plan(dataframe, species, min_confidence, per_species_folders):
         targets – Series: Zeilenindex -> relativer Zielpfad
     """
 
-    mask = dataframe["Common name"].isin(species)
+    mask, names = export_selection(
+        dataframe, species, min_confidence, statuses, use_corrected
+    )
 
-    if min_confidence > 0:
-        mask &= dataframe["Confidence"].fillna(0) >= min_confidence
-
-    mask &= dataframe["File"].astype(str) != ""
-
-    subset = dataframe.loc[mask]
+    subset = pd.DataFrame({
+        "File": dataframe.loc[mask, "File"],
+        "Common name": names[mask],
+    })
 
     copies = []
     used_names = set()
     target_of = {}
 
-    for source, name in subset[["File", "Common name"]].drop_duplicates().itertuples(index=False):
+    for source, name in subset.drop_duplicates().itertuples(index=False):
 
         folder = safe_folder_name(name) if per_species_folders else ""
         key = (source, folder)
@@ -3042,7 +3189,7 @@ def build_export_plan(dataframe, species, min_confidence, per_species_folders):
     targets = pd.Series(
         [
             target_of[(f, safe_folder_name(n) if per_species_folders else "")]
-            for f, n in subset[["File", "Common name"]].itertuples(index=False)
+            for f, n in subset.itertuples(index=False)
         ],
         index=subset.index,
         dtype=object,
@@ -3051,9 +3198,37 @@ def build_export_plan(dataframe, species, min_confidence, per_species_folders):
     return subset.index, copies, targets
 
 
+def write_export_csv(raw_df, df, rows, targets, csv_path):
+    """
+    CSV der exportierten Erkennungen schreiben, Dateipfade relativ zum
+    Zielordner. Die Prüfungen dieser Erkennungen kommen in eine eigene
+    Prüfdatei daneben, zugeordnet über die neuen Pfade – so bleiben sie
+    erhalten, wenn der exportierte Datensatz im Player geöffnet wird.
+
+    Rückgabe: Pfad der Prüfdatei oder None, wenn nichts geprüft war.
+    """
+
+    export_df = raw_df.loc[rows].copy()
+    export_df["File"] = targets.loc[rows].values
+    export_df.to_csv(csv_path, index=False)
+
+    table = build_review_table(df.loc[rows], list(targets.loc[rows]))
+
+    if table.empty:
+        return None
+
+    review_path = review_file_path(csv_path)
+    write_review_file(review_path, table)
+
+    return review_path
+
+
 class ExportDialog(SpeciesSelectionDialog):
 
-    def __init__(self, dataframe, species, checked, parent=None):
+    def __init__(
+        self, dataframe, species, checked, parent=None,
+        statuses=DEFAULT_STATUSES, use_corrected=True,
+    ):
         super().__init__(
             species,
             parent,
@@ -3064,8 +3239,33 @@ class ExportDialog(SpeciesSelectionDialog):
             checked=checked,
         )
 
-        self.resize(460, 620)
+        self.resize(460, 700)
         self.dataframe = dataframe
+
+        # Prüfung – wie im Diagramm, Standard: alles außer „falsch“
+        self.extra_layout.addWidget(QLabel("Prüfung:"))
+
+        self.status_checkboxes = {}
+        status_layout = QHBoxLayout()
+
+        for status, label in STATUS_LABELS.items():
+            checkbox = QCheckBox(REVIEW_DISPLAY.get(status, label))
+            checkbox.setChecked(status in statuses)
+            checkbox.toggled.connect(self.update_summary)
+            self.status_checkboxes[status] = checkbox
+            status_layout.addWidget(checkbox)
+
+        status_layout.addStretch()
+        self.extra_layout.addLayout(status_layout)
+
+        self.corrected_checkbox = QCheckBox("Korrigierte Art übernehmen")
+        self.corrected_checkbox.setToolTip(
+            "Erkennungen mit korrigierter Art zählen für die korrigierte Art,\n"
+            "„falsch“ mit korrigierter Art zählt dabei als bestätigt."
+        )
+        self.corrected_checkbox.setChecked(use_corrected)
+        self.corrected_checkbox.toggled.connect(self.update_summary)
+        self.extra_layout.addWidget(self.corrected_checkbox)
 
         confidence_layout = QHBoxLayout()
         confidence_layout.addWidget(QLabel("Mindest-Confidence:"))
@@ -3076,6 +3276,7 @@ class ExportDialog(SpeciesSelectionDialog):
         self.confidence_spin.setDecimals(2)
         self.confidence_spin.setValue(0.0)
         confidence_layout.addWidget(self.confidence_spin)
+        confidence_layout.addWidget(QLabel("(gilt nicht für bestätigte)"))
         confidence_layout.addStretch()
         self.extra_layout.addLayout(confidence_layout)
 
@@ -3084,7 +3285,8 @@ class ExportDialog(SpeciesSelectionDialog):
 
         self.csv_checkbox = QCheckBox(
             "CSV der exportierten Erkennungen mit ablegen\n"
-            "(lässt sich direkt wieder im Player öffnen)"
+            "(lässt sich direkt wieder im Player öffnen,\n"
+            "die Prüfungen kommen in eine Prüfdatei daneben)"
         )
         self.csv_checkbox.setChecked(True)
         self.extra_layout.addWidget(self.csv_checkbox)
@@ -3100,6 +3302,14 @@ class ExportDialog(SpeciesSelectionDialog):
     def min_confidence(self):
         return self.confidence_spin.value()
 
+    def statuses(self):
+        return {
+            status for status, c in self.status_checkboxes.items() if c.isChecked()
+        }
+
+    def use_corrected(self):
+        return self.corrected_checkbox.isChecked()
+
     def per_species_folders(self):
         return self.per_species_checkbox.isChecked()
 
@@ -3109,12 +3319,15 @@ class ExportDialog(SpeciesSelectionDialog):
     def update_summary(self, *_args):
 
         df = self.dataframe
-        mask = df["Common name"].isin(self.selected_species())
+        mask, _names = export_selection(
+            df,
+            self.selected_species(),
+            self.min_confidence(),
+            self.statuses(),
+            self.use_corrected(),
+        )
 
-        if self.min_confidence() > 0:
-            mask &= df["Confidence"].fillna(0) >= self.min_confidence()
-
-        subset = df.loc[mask & (df["File"].astype(str) != ""), "File"]
+        subset = df.loc[mask, "File"]
 
         files = subset.unique()
         size = sum(os.path.getsize(f) for f in files if os.path.isfile(f))
@@ -3211,14 +3424,6 @@ def german_sort_key(text):
     return str(text).casefold().translate(_GERMAN_SORT)
 
 
-# Reihenfolge und Bezeichnung der Prüfstatus im Dialog
-STATUS_LABELS = {
-    STATUS_CONFIRMED: "bestätigt",
-    STATUS_UNCERTAIN: "unsicher",
-    STATUS_NONE: "ungeprüft",
-    STATUS_REJECTED: "falsch",
-}
-
 CHART_COLUMNS = [
     "Common name",
     "Scientific name",
@@ -3247,7 +3452,7 @@ class ChartSettings:
     }
 
     def __init__(self):
-        self.statuses = {STATUS_CONFIRMED, STATUS_UNCERTAIN, STATUS_NONE}
+        self.statuses = set(DEFAULT_STATUSES)
         self.use_corrected = True
         self.min_confidence = 0.0
         self.time_axis = "datetime"
@@ -3271,13 +3476,10 @@ class ChartSettings:
             except TypeError:
                 return None
 
-        labels = {label: status for status, label in STATUS_LABELS.items()}
-        statuses = get("statuses", str)
+        statuses = statuses_from_text(get("statuses", str))
 
-        if statuses is not None:
-            parsed = {labels[t] for t in statuses.split(",") if t in labels}
-            if parsed:
-                settings.statuses = parsed
+        if statuses:
+            settings.statuses = statuses
 
         for attribute, kind in (
             ("use_corrected", bool),
@@ -3305,10 +3507,7 @@ class ChartSettings:
 
     def save(self, qsettings):
 
-        qsettings.setValue(
-            "chart/statuses",
-            ",".join(STATUS_LABELS[s] for s in STATUS_LABELS if s in self.statuses),
-        )
+        qsettings.setValue("chart/statuses", statuses_to_text(self.statuses))
         qsettings.setValue("chart/use_corrected", self.use_corrected)
         qsettings.setValue("chart/min_confidence", float(self.min_confidence))
         qsettings.setValue("chart/time_axis", self.time_axis)
@@ -3332,29 +3531,17 @@ def chart_detections(df, settings):
     Rückgabe: DataFrame mit den Spalten "species" und "time".
     """
 
-    species = df["Common name"].fillna("").astype(str)
-    status = df[REVIEW_COLUMN]
-
-    if settings.use_corrected:
-        corrected = df[CORRECTED_COLUMN]
-        has_corrected = corrected != ""
-        species = species.where(~has_corrected, corrected)
-        status = status.where(
-            ~(has_corrected & (status == STATUS_REJECTED)), STATUS_CONFIRMED
-        )
+    species, status = effective_detections(df, settings.use_corrected)
 
     times = (
         pd.to_datetime(df["File datetime"], errors="coerce")
         + pd.to_timedelta(df["Start (s)"], unit="s")
     )
 
-    confident = df["Confidence"].fillna(0) >= settings.min_confidence
-
     mask = (
-        status.isin(settings.statuses)
+        review_mask(df, status, settings.statuses, settings.min_confidence)
         & ~species.isin(settings.excluded_species)
         & (species != "")
-        & (confident | (status == STATUS_CONFIRMED))
         & times.notna()
     )
 
@@ -4042,6 +4229,14 @@ class BirdNETPlayer(QMainWindow):
             self.max_frequency_combo.addItem(label, frequency)
         self.max_frequency_combo.currentIndexChanged.connect(self.max_frequency_changed)
 
+        self.denoise_checkbox = QCheckBox("Rauschen ausgleichen")
+        self.denoise_checkbox.setToolTip(
+            "Rauschteppich je Frequenz abziehen: Gleichmäßiges Rauschen (Wind,\n"
+            "Verkehr) wird überall gleich hell, leise Rufe – z. B. Eulen im\n"
+            "tiefen Bereich – heben sich deutlicher ab. Gilt auch für den\n"
+            "PNG-Export und die Referenz."
+        )
+
         # Fokus bleibt in der Tabelle, damit die Tastenkürzel weiter greifen
         for widget in (
             self.play_button,
@@ -4049,6 +4244,7 @@ class BirdNETPlayer(QMainWindow):
             self.loop_checkbox,
             self.spectrogram_checkbox,
             self.max_frequency_combo,
+            self.denoise_checkbox,
         ):
             widget.setFocusPolicy(Qt.NoFocus)
 
@@ -4061,6 +4257,7 @@ class BirdNETPlayer(QMainWindow):
         audio_layout.addWidget(self.spectrogram_checkbox)
         audio_layout.addWidget(QLabel("bis"))
         audio_layout.addWidget(self.max_frequency_combo)
+        audio_layout.addWidget(self.denoise_checkbox)
         audio_layout.addStretch()
         main_layout.addLayout(audio_layout)
 
@@ -4144,6 +4341,13 @@ class BirdNETPlayer(QMainWindow):
         )
         self.max_frequency_combo.setCurrentIndex(max(index, 0))
         self.max_frequency_changed()
+
+        denoise = self.settings.value(
+            "spectrogram_denoise", SPECTROGRAM_DEFAULT_DENOISE, type=bool
+        )
+        self.denoise_checkbox.setChecked(denoise)
+        self.spectrogram.set_denoise(denoise)
+        self.denoise_checkbox.toggled.connect(self.denoise_toggled)
 
         visible = self.settings.value("spectrogram_visible", True, type=bool)
         self.spectrogram_checkbox.setChecked(visible)
@@ -4381,7 +4585,9 @@ class BirdNETPlayer(QMainWindow):
         if not self.review_path or self.df.empty:
             return
 
-        table = build_review_table(self.df, self.review_keys, self.unmatched_reviews)
+        table = build_review_table(
+            self.df, [key[0] for key in self.review_keys], self.unmatched_reviews
+        )
 
         # Noch nichts geprüft -> keine leere Datei anlegen
         if table.empty and not os.path.exists(self.review_path):
@@ -4978,7 +5184,12 @@ class BirdNETPlayer(QMainWindow):
 
         self.spectrogram.setVisible(visible)
         self.max_frequency_combo.setEnabled(visible)
+        self.denoise_checkbox.setEnabled(visible)
         self.settings.setValue("spectrogram_visible", visible)
+
+    def denoise_toggled(self, checked):
+        self.spectrogram.set_denoise(checked)
+        self.settings.setValue("spectrogram_denoise", checked)
 
     def max_frequency_changed(self, _index=None):
 
@@ -5385,22 +5596,47 @@ class BirdNETPlayer(QMainWindow):
             )
             return
 
-        species = sorted(self.df["Common name"].dropna().astype(str).unique())
+        # BirdNET-Arten und korrigierte Arten
+        species = sorted(
+            (
+                set(self.df["Common name"].dropna().astype(str))
+                | set(self.df[CORRECTED_COLUMN])
+            )
+            - {""},
+            key=german_sort_key,
+        )
 
         # Arten, die zum aktuellen Filter passen, vorauswählen
         filter_text = self.filter_edit.text().strip().lower()
         checked = {s for s in species if filter_text and filter_text in s.lower()}
 
-        dialog = ExportDialog(self.df, species, checked, self)
+        dialog = ExportDialog(
+            self.df,
+            species,
+            checked,
+            self,
+            statuses=statuses_from_text(
+                self.settings.value("export/statuses", "", type=str)
+            ) or DEFAULT_STATUSES,
+            use_corrected=self.settings.value("export/use_corrected", True, type=bool),
+        )
 
         if dialog.exec_() != QDialog.Accepted:
             return
+
+        self.settings.setValue("export/statuses", statuses_to_text(dialog.statuses()))
+        self.settings.setValue("export/use_corrected", dialog.use_corrected())
 
         selected_species = dialog.selected_species()
         per_species = dialog.per_species_folders()
 
         rows, copies, targets = build_export_plan(
-            self.df, selected_species, dialog.min_confidence(), per_species
+            self.df,
+            selected_species,
+            dialog.min_confidence(),
+            per_species,
+            dialog.statuses(),
+            dialog.use_corrected(),
         )
 
         if not copies:
@@ -5450,19 +5686,18 @@ class BirdNETPlayer(QMainWindow):
             )
             return
 
-        # CSV schreiben (Pfade relativ zum Zielordner)
-        csv_written = None
+        # CSV schreiben (Pfade relativ zum Zielordner), Prüfungen daneben
+        csv_written = review_written = None
 
         if dialog.write_csv():
-
-            export_df = self.raw_df.loc[rows].copy()
-            export_df["File"] = targets.loc[rows].values
 
             csv_name = self.export_csv_name(selected_species)
             csv_written = os.path.join(target_directory, csv_name)
 
             try:
-                export_df.to_csv(csv_written, index=False)
+                review_written = write_export_csv(
+                    self.raw_df, self.df, rows, targets, csv_written
+                )
             except Exception as e:
                 QMessageBox.critical(
                     self,
@@ -5471,7 +5706,9 @@ class BirdNETPlayer(QMainWindow):
                 )
                 return
 
-        self.start_copy(copies, target_directory, len(rows), csv_written)
+        self.start_copy(
+            copies, target_directory, len(rows), csv_written, review_written
+        )
 
     @staticmethod
     def export_csv_name(species):
@@ -5484,7 +5721,10 @@ class BirdNETPlayer(QMainWindow):
         stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         return f"BirdNET_Export_{label}_{stamp}.csv"
 
-    def start_copy(self, copies, target_directory, detection_count, csv_written):
+    def start_copy(
+        self, copies, target_directory, detection_count, csv_written,
+        review_written=None,
+    ):
 
         progress = QProgressDialog(
             "Dateien werden kopiert …", "Abbrechen", 0, len(copies), self
@@ -5520,6 +5760,9 @@ class BirdNETPlayer(QMainWindow):
 
             if csv_written:
                 lines.append(f"CSV: {os.path.basename(csv_written)}")
+
+            if review_written:
+                lines.append(f"Prüfungen: {os.path.basename(review_written)}")
 
             lines.append("")
             lines.append("Zielordner:\n" + target_directory)

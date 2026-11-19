@@ -1,0 +1,260 @@
+"""
+Oberflächen-Tests mit den Beispiel-CSVs und den WAV-Dateien in testdata/:
+Laden, WAV-Suche, Spektrogramm, Prüfung per Taste, PNG-Export,
+Datensatz-Export und BTO-Import.
+"""
+
+import glob
+import os
+import time
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from PyQt5.QtCore import Qt
+from PyQt5.QtGui import QImage
+from PyQt5.QtTest import QTest
+from PyQt5.QtWidgets import QDialog
+
+from conftest import MOTTE1_CSV
+
+
+def wait_until(condition, timeout=5.0):
+    deadline = time.monotonic() + timeout
+    while not condition():
+        if time.monotonic() > deadline:
+            raise AssertionError("Zeitüberschreitung")
+        QTest.qWait(20)
+
+
+def load_motte1(player, examples):
+    csv = str(examples / MOTTE1_CSV)
+    player.load_csv(csv)
+    return csv
+
+
+def rows_with_wav(bp, player, species):
+    mask = (player.df["Common name"] == species) & ~player.df["File"].map(bp.file_missing)
+    return list(player.df.index[mask])
+
+
+def show_row(player, row):
+    """Zeile auswählen und abspielen, warten bis das Spektrogramm steht."""
+
+    model = player.proxy_model.sourceModel()
+    proxy_row = player.proxy_model.mapFromSource(model.index(row, 0)).row()
+
+    player.table.select_row(proxy_row)
+    player.play_proxy_row(proxy_row)
+    wait_for_spectrogram(player)
+
+    return proxy_row
+
+
+def wait_for_spectrogram(player):
+    """Bild berechnet und einmal gezeichnet (erst dann gibt es die Abspiellinie)."""
+    spectrogram = player.spectrogram
+    wait_until(lambda: spectrogram.is_ready() and spectrogram._background is not None)
+
+
+def test_wav_search_uses_testdata(bp, player, examples, messages):
+    load_motte1(player, examples)
+
+    assert len(player.df) == 3733
+    assert len(player.df) - player.count_missing_files(player.df) == 61
+
+    # Für die übrigen Dateien wurde nach dem WAV-Ordner gefragt
+    assert any(kind == "question" for kind, *_ in messages)
+
+
+def test_spectrogram_and_playback(bp, player, examples):
+    load_motte1(player, examples)
+    row = rows_with_wav(bp, player, "Waldkauz")[0]
+    show_row(player, row)
+
+    data = player.spectrogram.data
+    assert data.rate == 96000
+    assert data.top == 8000
+    assert (data.start, data.end) == (27.0, 30.0)
+
+    # Wiedergabe mit 1 s Vorlauf bis zum Segmentende
+    assert player.audio.is_playing()
+    assert (player.audio.start_offset, player.audio.end_offset) == (26.0, 30.0)
+
+    # Abspiellinie folgt der Position
+    player.audio.player.setCurrentTime_(28.5)
+    player.audio.check_playback()
+    assert player.spectrogram.position_line.get_visible()
+
+    # Am Segmentende stoppt die Wiedergabe
+    player.audio.player.setCurrentTime_(30.0)
+    player.audio.check_playback()
+    assert not player.audio.is_playing()
+
+    # Klick ins Spektrogramm: ab dort bis zum Ende des Ausschnitts
+    player.play_from_position(28.0)
+    assert (player.audio.start_offset, player.audio.end_offset) == (28.0, data.excerpt_end)
+
+
+@pytest.mark.parametrize("frequency, expected_top", [(4000, 4000), (24000, 24000), (0, 48000)])
+def test_max_frequency(bp, player, examples, frequency, expected_top):
+    load_motte1(player, examples)
+    show_row(player, rows_with_wav(bp, player, "Waldkauz")[0])
+
+    combo = player.max_frequency_combo
+    combo.setCurrentIndex(combo.findData(frequency))
+    wait_for_spectrogram(player)
+
+    assert player.spectrogram.data.top == expected_top
+
+
+def test_denoise_toggle(bp, player, examples):
+    load_motte1(player, examples)
+    show_row(player, rows_with_wav(bp, player, "Waldkauz")[0])
+
+    # Standard: Rauschen ausgeglichen, Median je Frequenz = 0
+    assert player.denoise_checkbox.isChecked()
+    data = player.spectrogram.data
+    assert data.denoised
+    assert np.allclose(np.median(data.db, axis=0), 0.0, atol=1e-4)
+    assert player.spectrogram.export_footer()[-1].startswith("Rauschen ausgeglichen")
+
+    player.denoise_checkbox.setChecked(False)
+    wait_for_spectrogram(player)
+
+    data = player.spectrogram.data
+    assert not data.denoised
+    assert not np.allclose(np.median(data.db, axis=0), 0.0, atol=1.0)
+    assert len(player.spectrogram.export_footer()) == 3
+    assert player.settings.value("spectrogram_denoise", type=bool) is False
+
+
+def test_review_key_saves_and_reloads(bp, player, examples):
+    csv = load_motte1(player, examples)
+    row = rows_with_wav(bp, player, "Waldkauz")[0]
+    proxy_row = show_row(player, row)
+
+    player.table.setFocus()
+    QTest.keyClick(player.table, Qt.Key_S)
+
+    assert player.df.at[row, bp.REVIEW_COLUMN] == bp.STATUS_CONFIRMED
+    # Danach geht es mit der nächsten Erkennung weiter
+    assert player.table.currentIndex().row() == proxy_row + 1
+
+    review = bp.read_review_file(bp.review_file_path(csv))
+    assert review[bp.REVIEW_COLUMN].tolist() == [bp.STATUS_CONFIRMED]
+
+    # Nach erneutem Öffnen ist die Prüfung wieder da
+    player.load_csv(csv)
+    assert player.df.at[row, bp.REVIEW_COLUMN] == bp.STATUS_CONFIRMED
+
+
+def test_png_export(bp, player, examples, tmp_path):
+    load_motte1(player, examples)
+    row = rows_with_wav(bp, player, "Waldkauz")[0]
+    show_row(player, row)
+    player.df.at[row, bp.REVIEW_COLUMN] = bp.STATUS_CONFIRMED
+
+    header = player.spectrogram_header()
+    assert header["species"] == "Waldkauz (Strix aluco)"
+    assert header["time"] == "27.02.2026, 19:01:27 Uhr (UTC+1)"
+    assert header["details"].endswith("Prüfung: bestätigt")
+
+    player.spectrogram.save_png()
+
+    files = glob.glob(str(tmp_path / "Spektrogramm_Waldkauz_*.png"))
+    assert len(files) == 1
+
+    # 16 × 8 cm bei 300 dpi
+    image = QImage(files[0])
+    assert abs(image.width() - 1890) <= 1
+    assert abs(image.height() - 945) <= 1
+
+
+def test_export_dataset_respects_review_and_keeps_reviews(bp, player, examples, tmp_path, monkeypatch):
+    load_motte1(player, examples)
+    confirmed, rejected, unreviewed = rows_with_wav(bp, player, "Waldkauz")[:3]
+
+    player.df.at[confirmed, bp.REVIEW_COLUMN] = bp.STATUS_CONFIRMED
+    player.df.at[rejected, bp.REVIEW_COLUMN] = bp.STATUS_REJECTED
+
+    target = tmp_path / "export"
+    target.mkdir()
+
+    # Nur Waldkauz vorauswählen (über das Filterfeld), Dialoge ohne Benutzer
+    player.filter_edit.setText("Waldkauz")
+    monkeypatch.setattr(bp.ExportDialog, "exec_", lambda self: QDialog.Accepted)
+    monkeypatch.setattr(
+        bp.QFileDialog, "getExistingDirectory", staticmethod(lambda *args: str(target))
+    )
+    monkeypatch.setattr(bp.QMessageBox, "exec_", lambda self: 0)
+
+    player.export_dataset()
+    wait_until(lambda: player.copy_worker is None, timeout=30)
+
+    csv_files = [
+        f for f in glob.glob(str(target / "BirdNET_Export_Waldkauz_*.csv"))
+        if not f.endswith(bp.REVIEW_FILE_SUFFIX)
+    ]
+    assert len(csv_files) == 1
+
+    exported = pd.read_csv(csv_files[0])
+    waldkauz = int((player.df["Common name"] == "Waldkauz").sum())
+
+    # Standard: alles außer „falsch“
+    assert len(exported) == waldkauz - 1
+    assert set(exported["Common name"]) == {"Waldkauz"}
+
+    rejected_file = os.path.basename(player.df.at[rejected, "File"])
+    rejected_start = player.df.at[rejected, "Start (s)"]
+    assert not ((exported["File"] == rejected_file) & (exported["Start (s)"] == rejected_start)).any()
+
+    # Kopiert wurden die vorhandenen WAV-Dateien
+    copied = {os.path.basename(f) for f in glob.glob(str(target / "*.WAV"))}
+    assert os.path.basename(player.df.at[confirmed, "File"]) in copied
+    assert os.path.basename(player.df.at[unreviewed, "File"]) in copied
+
+    # Der exportierte Datensatz bringt seine Prüfungen mit
+    review_path = bp.review_file_path(csv_files[0])
+    assert os.path.exists(review_path)
+
+    player.load_csv(csv_files[0])
+    assert (player.df[bp.REVIEW_COLUMN] == bp.STATUS_CONFIRMED).sum() == 1
+    assert (player.df[bp.REVIEW_COLUMN] == bp.STATUS_REJECTED).sum() == 0
+    assert "1 Prüfungen übernommen" in player.status_label.text()
+
+
+def test_bto_export_loads(bp, player, examples):
+    player.load_csv(glob.glob(str(examples / "BTO" / "*.csv"))[0])
+
+    assert player.df["Common name"].tolist() == ["Schleiereule", "Schleiereule"]
+    assert player.df["Start (s)"].tolist() == [40.0, 36.0]
+    assert "BTO-Export, Segmentlänge 4 s" in player.status_label.text()
+
+
+def test_reference_without_api_key_shows_hint(bp, player, examples):
+    load_motte1(player, examples)
+    show_row(player, rows_with_wav(bp, player, "Waldkauz")[0])
+
+    player.reference_checkbox.blockSignals(True)
+    player.reference_checkbox.setChecked(True)
+    player.reference_checkbox.blockSignals(False)
+    player.reference_toggled(True, ask=False)
+
+    assert "API-Schlüssel" in player.spectrogram.reference_message
+
+
+def test_chart_ignores_rejected(bp, player, examples):
+    load_motte1(player, examples)
+    row = rows_with_wav(bp, player, "Waldkauz")[0]
+    player.df.at[row, bp.REVIEW_COLUMN] = bp.STATUS_REJECTED
+
+    data = bp.chart_detections(player.df, bp.ChartSettings())
+    waldkauz = int((player.df["Common name"] == "Waldkauz").sum())
+
+    assert int((data["species"] == "Waldkauz").sum()) == waldkauz - 1
+
+    player.show_chart(bp.ChartSettings())
+    assert player.chart_window is not None
+    player.close_chart_window()

@@ -1,6 +1,21 @@
 # birdnet_qt_player
 Tool to read birdnet csv export, playback the original sounds and perform further data analysis
 
+## Installation
+
+Der Player läuft derzeit nur unter macOS (Wiedergabe über AVFoundation).
+
+```bash
+pip install -r requirements.txt
+```
+
+```bash
+python birdnet_qt_player.py
+```
+
+`requirements.txt` enthält pandas, numpy, matplotlib, PyQt5 und unter macOS
+das PyObjC-Paket für AVFoundation.
+
 ## Beispieldaten
 
 Im Ordner `examples/` liegen zwei BirdNET-Exporte (AudioMoth „Motte 1“ und
@@ -15,7 +30,20 @@ Im Ordner `examples/` liegen zwei BirdNET-Exporte (AudioMoth „Motte 1“ und
 Außerdem liegt in `examples/BTO/` ein Export der BTO Acoustic Pipeline
 (Schleiereule, Februar 2026).
 
-Die WAV-Dateien selbst sind zu groß für das Repository und **nicht** enthalten.
+### Testdaten (WAV)
+
+Die vollständigen Aufnahmen sind zu groß für das Repository. Im Ordner
+`testdata/` liegen 13 der WAV-Dateien (je 55 s, 96 kHz, zusammen etwa
+130 MB) in derselben Ordnerstruktur wie auf der Speicherkarte
+(`MOTTE1/20260227/…WAV`). Zu ihnen gehören 61 Erkennungen von Motte 1 und
+27 von Motte 2, darunter 7 Waldkauz-Erkennungen.
+
+Zum Ausprobieren eine Beispiel-CSV öffnen. Liegen die Originalaufnahmen nicht
+unter den Pfaden aus der CSV, fragt der Player nach dem WAV-Ordner: dann
+`testdata/` wählen. Die übrigen Erkennungen bleiben ohne WAV-Datei.
+Die Tests (siehe unten) verwenden dieselben Dateien.
+
+Die BTO-Beispieldatei verweist auf Aufnahmen, die nicht in `testdata/` liegen.
 
 ## BTO Acoustic Pipeline
 
@@ -138,6 +166,25 @@ Prüfungen. Die Einstellungen werden gespeichert.
   optional mit Anzahl der Erkennungen.
 - **Titel** – leer lassen für ein Diagramm ohne Titel.
 
+## Datensatz exportieren
+
+„📁 Exportieren …“ kopiert die WAV-Dateien ausgewählter Arten in einen neuen
+Ordner; die Originale bleiben unverändert. Die Auswahl folgt denselben Regeln
+wie das Diagramm, die Einstellungen werden gespeichert:
+
+- **Prüfung** – welche Erkennungen exportiert werden; Standard: alles außer
+  „falsch“.
+- **Korrigierte Art übernehmen** – Erkennungen mit korrigierter Art zählen für
+  die korrigierte Art (auch für „Unterordner pro Art“); „falsch“ mit
+  korrigierter Art gilt dabei als bestätigt. Die Artenliste enthält deshalb
+  auch die korrigierten Arten.
+- **Mindest-Confidence** – gilt nicht für bestätigte Erkennungen.
+- **Unterordner pro Art** – sonst landen alle Dateien in einem Ordner.
+- **CSV mit ablegen** – eine BirdNET-CSV der exportierten Erkennungen mit
+  Pfaden relativ zum Zielordner. Die Prüfungen dieser Erkennungen kommen in
+  eine Prüfdatei daneben (`<CSV-Name>.pruefung.csv`). Öffnet man den
+  exportierten Datensatz im Player, sind die Prüfungen also wieder da.
+
 ## Spektrogramm
 
 Unter der Tabelle zeigt der Player das Spektrogramm der gewählten Erkennung:
@@ -149,6 +196,13 @@ das BirdNET-Segment plus je eine Sekunde davor und danach.
 - Ein Klick ins Spektrogramm spielt ab dieser Stelle bis zum Ende des
   Ausschnitts ab.
 - Rechts daneben lässt sich ein Referenzruf einblenden (siehe unten).
+- **„Rauschen ausgleichen“** (Standard: an) zieht je Frequenz den
+  Rauschteppich ab, also den Median des Pegels im gezeigten Ausschnitt.
+  Gleichmäßiges Rauschen wird dadurch überall gleich hell. Leise Rufe im
+  tiefen Bereich, z. B. ein Waldkauz bei 0,8 kHz über Verkehrsrauschen,
+  heben sich so deutlich ab. Die Einstellung gilt auch für die Referenz und
+  den PNG-Export. Ausschalten, wenn ein Ruf den ganzen Ausschnitt füllt: Dann
+  zählt er selbst zum Rauschteppich und wird abgeschwächt.
 - **„bis …“** legt die obere Frequenzgrenze fest (2 / 4 / 8 / 12 / 24 kHz
   oder alles). Für Eulen eignet sich 4 kHz. 24 kHz entspricht dem Bereich, den
   BirdNET auswertet; „alles“ reicht bis zur halben Abtastrate, bei
@@ -179,7 +233,8 @@ Referenzruf (zu den Lizenzen siehe unten).
   „unsicher“, „falsch“, ggf. mit korrigierter Art).
 - **Fußzeile:** Dateiname, Gerät/Standort, BirdNET-Segment mit Erklärung der
   Markierung sowie die Spektrogramm-Einstellungen (Abtastrate, FFT-Länge,
-  Fenster, Überlappung, Frequenzauflösung).
+  Fenster, Überlappung, Frequenzauflösung). Ist „Rauschen ausgleichen“ an,
+  steht das in einer eigenen Zeile darunter.
 
 Die Uhrzeit ist der Dateistart aus dem AudioMoth-Dateinamen plus Segmentbeginn.
 Die Zeitzone (z. B. „UTC+1“) stammt aus dem Kommentar, den AudioMoth in den
@@ -261,3 +316,27 @@ Die Anzeige im Player zum Bestimmen gibt die Aufnahme nicht weiter. Für
 Abbildungen in bezahlten Gutachten oder anderen kommerziellen Veröffentlichungen
 gilt das NC-Verbot dagegen. Laut xeno-canto-FAQ fragt man in diesem Fall
 die aufnehmende Person. Der PNG-Export enthält deshalb keine Referenz.
+
+## Tests
+
+Die Tests laufen ohne Bildschirm und auch ohne macOS: Fehlen die
+PyObjC-Module, setzen sie Platzhalter ein. Abgespielt wird in den Tests nie
+etwas, auch auf dem Mac nicht. Einstellungen und Prüfdateien landen in
+temporären Ordnern, die echten Einstellungen des Players bleiben unberührt.
+
+```bash
+pip install -r requirements-dev.txt
+```
+
+```bash
+python -m pytest
+```
+
+- `tests/test_core.py` – WAV-Zuordnung, Prüfdatei, Auswahl nach Prüfung,
+  Export-Plan, BTO-Import, Spektrogramm-Berechnung.
+- `tests/test_gui.py` – das Hauptfenster mit den Beispiel-CSVs und
+  `testdata/`: WAV-Suche, Spektrogramm, Abspiellinie, Prüfung per Taste,
+  PNG-Export, Datensatz-Export samt Prüfdatei, BTO-Import, Diagramm.
+
+Der xeno-canto-Zugriff wird nicht getestet (dafür bräuchte es einen
+API-Schlüssel und Internet).
