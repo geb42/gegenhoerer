@@ -25,6 +25,7 @@ from PyQt5.QtCore import (
     QTimer,
     pyqtSignal,
 )
+from PyQt5.QtGui import QFont, QFontMetrics, QKeySequence
 from PyQt5.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -42,6 +43,7 @@ from PyQt5.QtWidgets import (
     QMessageBox,
     QProgressDialog,
     QPushButton,
+    QShortcut,
     QSplitter,
     QTableView,
     QVBoxLayout,
@@ -80,6 +82,53 @@ PRE_ROLL_SECONDS = 1.0
 
 # Rolle für typgerechtes Sortieren (Zahlen numerisch statt als Text)
 SORT_ROLE = Qt.UserRole
+
+# Play-/Stop-Buttons: Der Button des aktuellen Zustands wird über die
+# dynamische Property "active" farbig hervorgehoben.
+PLAY_TEXT_IDLE = "▶ Abspielen"
+PLAY_TEXT_PLAYING = "▶ Spielt …"
+PLAY_TEXT_LOOP = "▶ Spielt (Loop) …"
+STOP_TEXT_IDLE = "■ Stop"
+STOP_TEXT_STOPPED = "■ Gestoppt"
+
+TRANSPORT_BUTTON_TEXTS = (
+    PLAY_TEXT_IDLE, PLAY_TEXT_PLAYING, PLAY_TEXT_LOOP,
+    STOP_TEXT_IDLE, STOP_TEXT_STOPPED,
+)
+
+TRANSPORT_BUTTON_STYLE = """
+QPushButton {
+    padding: 5px 14px;
+    border: 1px solid palette(mid);
+    border-radius: 6px;
+    background-color: palette(button);
+    color: palette(button-text);
+}
+QPushButton:hover {
+    border-color: palette(dark);
+}
+QPushButton:pressed {
+    background-color: palette(midlight);
+}
+QPushButton#playButton[active="true"] {
+    background-color: #2e7d32;
+    border-color: #1b5e20;
+    color: white;
+    font-weight: bold;
+}
+QPushButton#playButton[active="true"]:pressed {
+    background-color: #1b5e20;
+}
+QPushButton#stopButton[active="true"] {
+    background-color: #546e7a;
+    border-color: #37474f;
+    color: white;
+    font-weight: bold;
+}
+QPushButton#stopButton[active="true"]:pressed {
+    background-color: #37474f;
+}
+"""
 
 # Spektrogramm: Sekunden Kontext links und rechts vom BirdNET-Segment
 # (mindestens der Vorlauf, damit die Abspiellinie immer im Bild ist)
@@ -444,15 +493,6 @@ class BirdNETTableView(QTableView):
             self.rowActivated.emit(row)
             return
 
-        if key in (Qt.Key_Return, Qt.Key_Enter):
-
-            current = self.currentIndex()
-
-            if current.isValid():
-                self.rowActivated.emit(current.row())
-
-            return
-
         super().keyPressEvent(event)
 
 
@@ -468,9 +508,14 @@ class NativeAudioPlayer(QObject):
     Erkennungen in derselben WAV-Datei, wird sie nicht jedes Mal
     neu geladen.
 
+    Das Signal stateChanged(bool) meldet, ob gerade abgespielt wird –
+    auch wenn die Wiedergabe am Segmentende von selbst stoppt.
+
     Hinweis: Bei PyObjC sind duration und currentTime Methoden,
     also duration() / currentTime() statt duration / currentTime.
     """
+
+    stateChanged = pyqtSignal(bool)
 
     # Abspielposition in Sekunden (Dateizeit), -1 wenn nichts läuft
     positionChanged = pyqtSignal(float)
@@ -486,10 +531,27 @@ class NativeAudioPlayer(QObject):
         self.end_offset = 0.0
         self.loop = False
 
+        self._playing = False
+
         # ~30 Bilder/s für die Abspiellinie im Spektrogramm
         self.timer = QTimer(self)
         self.timer.setInterval(30)
         self.timer.timeout.connect(self.check_playback)
+
+    def is_playing(self):
+        return self._playing
+
+    def _set_playing(self, playing):
+
+        playing = bool(playing)
+
+        if playing != self._playing:
+            self._playing = playing
+            self.stateChanged.emit(playing)
+
+    def set_loop(self, loop):
+        """Loop auch während einer laufenden Wiedergabe ein-/ausschalten."""
+        self.loop = bool(loop)
 
     def _load(self, filename):
         """Lädt die Datei, falls sie nicht bereits geladen ist."""
@@ -532,15 +594,25 @@ class NativeAudioPlayer(QObject):
 
     def play_segment(self, filename, start, end, loop=False):
 
-        self.stop()
+        # Ohne Signal anhalten: Beim Wechsel zur nächsten Zeile soll
+        # die Anzeige nicht kurz auf „gestoppt“ springen.
+        self._halt()
+        playing = self._start_segment(filename, start, end, loop)
+        self._set_playing(playing)
+
+        if not playing:
+            self.positionChanged.emit(-1.0)
+
+    def _start_segment(self, filename, start, end, loop):
+        """Startet die Wiedergabe; gibt True zurück, wenn sie läuft."""
 
         if not filename:
-            return
+            return False
 
         try:
 
             if not self._load(filename):
-                return
+                return False
 
             start = max(0.0, float(start))
             end = float(end)
@@ -551,7 +623,7 @@ class NativeAudioPlayer(QObject):
 
             if end <= start:
                 print("Audio error: Ungültiger Wiedergabebereich.")
-                return
+                return False
 
             self.start_offset = start
             self.end_offset = end
@@ -561,13 +633,15 @@ class NativeAudioPlayer(QObject):
 
             if self.player.play() is False:
                 print("Audio error: AVAudioPlayer.play() fehlgeschlagen.")
-                return
+                return False
 
             self.timer.start()
+            return True
 
         except Exception as e:
             print("Audio error:", repr(e))
             self.release()
+            return False
 
     def check_playback(self):
 
@@ -597,8 +671,8 @@ class NativeAudioPlayer(QObject):
             print("Playback error:", repr(e))
             self.release()
 
-    def stop(self):
-        """Stoppt die Wiedergabe, behält die Datei aber geladen."""
+    def _halt(self):
+        """Hält den Player an, ohne den Zustand zu melden."""
 
         self.timer.stop()
 
@@ -608,6 +682,11 @@ class NativeAudioPlayer(QObject):
             except Exception:
                 pass
 
+    def stop(self):
+        """Stoppt die Wiedergabe, behält die Datei aber geladen."""
+
+        self._halt()
+        self._set_playing(False)
         self.positionChanged.emit(-1.0)
 
     def release(self):
@@ -625,6 +704,7 @@ class NativeAudioPlayer(QObject):
         self.filename = None
         self.duration = 0.0
 
+        self._set_playing(False)
         self.positionChanged.emit(-1.0)
 
 
@@ -1694,13 +1774,37 @@ class BirdNETPlayer(QMainWindow):
         # Audio-Steuerung
         audio_layout = QHBoxLayout()
 
-        play_button = QPushButton("▶ Abspielen")
-        play_button.clicked.connect(self.play_current)
+        self.play_button = QPushButton()
+        self.play_button.setObjectName("playButton")
+        self.play_button.clicked.connect(self.play_current)
 
-        stop_button = QPushButton("■ Stop")
-        stop_button.clicked.connect(self.audio.stop)
+        self.stop_button = QPushButton()
+        self.stop_button.setObjectName("stopButton")
+        self.stop_button.clicked.connect(self.audio.stop)
+
+        # Breite fest an der längsten (fetten) Beschriftung ausrichten,
+        # damit die Buttons beim Zustandswechsel nicht springen.
+        bold_font = QFont(self.play_button.font())
+        bold_font.setBold(True)
+        metrics = QFontMetrics(bold_font)
+        button_width = max(
+            metrics.horizontalAdvance(text) for text in TRANSPORT_BUTTON_TEXTS
+        ) + 40
+
+        for button in (self.play_button, self.stop_button):
+            button.setStyleSheet(TRANSPORT_BUTTON_STYLE)
+            button.setMinimumWidth(button_width)
+
+        # Leertaste / Enter: Wiedergabe der aktuellen Zeile starten bzw. stoppen.
+        # Im Filterfeld bleibt die Leertaste normale Texteingabe.
+        for key in (Qt.Key_Space, Qt.Key_Return, Qt.Key_Enter):
+            shortcut = QShortcut(QKeySequence(key), self)
+            shortcut.setContext(Qt.WindowShortcut)
+            shortcut.setAutoRepeat(False)
+            shortcut.activated.connect(self.toggle_playback)
 
         self.loop_checkbox = QCheckBox("Playback Loop")
+        self.loop_checkbox.toggled.connect(self.loop_toggled)
 
         self.spectrogram_checkbox = QCheckBox("Spektrogramm")
         self.spectrogram_checkbox.toggled.connect(self.toggle_spectrogram)
@@ -1711,8 +1815,8 @@ class BirdNETPlayer(QMainWindow):
             self.max_frequency_combo.addItem(label, frequency)
         self.max_frequency_combo.currentIndexChanged.connect(self.max_frequency_changed)
 
-        audio_layout.addWidget(play_button)
-        audio_layout.addWidget(stop_button)
+        audio_layout.addWidget(self.play_button)
+        audio_layout.addWidget(self.stop_button)
         audio_layout.addWidget(self.loop_checkbox)
         audio_layout.addSpacing(20)
         audio_layout.addWidget(self.spectrogram_checkbox)
@@ -1720,6 +1824,9 @@ class BirdNETPlayer(QMainWindow):
         audio_layout.addWidget(self.max_frequency_combo)
         audio_layout.addStretch()
         main_layout.addLayout(audio_layout)
+
+        self.audio.stateChanged.connect(self.update_transport_buttons)
+        self.update_transport_buttons(self.audio.is_playing())
 
         # Gespeicherte Spektrogramm-Einstellungen
         index = self.max_frequency_combo.findData(
@@ -2048,6 +2155,30 @@ class BirdNETPlayer(QMainWindow):
 
         self.play_proxy_row(current.row())
 
+    def toggle_playback(self):
+        """Leertaste/Enter: laufende Wiedergabe stoppen, sonst aktuelle Zeile abspielen."""
+
+        if self.audio.is_playing():
+            self.audio.stop()
+            return
+
+        current = self.table.currentIndex()
+
+        if not current.isValid():
+
+            # Noch keine Zeile gewählt -> mit der ersten sichtbaren beginnen
+            if self.proxy_model.rowCount() == 0:
+                return
+
+            current = self.proxy_model.index(0, 0)
+            self.table.selectionModel().setCurrentIndex(
+                current,
+                QItemSelectionModel.ClearAndSelect | QItemSelectionModel.Rows,
+            )
+            self.table.scrollTo(current, QTableView.PositionAtCenter)
+
+        self.play_proxy_row(current.row())
+
     def play_dataframe_row(self, row):
 
         if not 0 <= row < len(self.df):
@@ -2130,6 +2261,45 @@ class BirdNETPlayer(QMainWindow):
             end,
             self.loop_checkbox.isChecked(),
         )
+
+    def loop_toggled(self, checked):
+
+        self.audio.set_loop(checked)
+        self.update_transport_buttons(self.audio.is_playing())
+
+    def update_transport_buttons(self, playing):
+        """Hebt den Button des aktuellen Zustands (spielt / gestoppt) hervor."""
+
+        if playing:
+            play_text = PLAY_TEXT_LOOP if self.audio.loop else PLAY_TEXT_PLAYING
+            stop_text = STOP_TEXT_IDLE
+        else:
+            play_text = PLAY_TEXT_IDLE
+            stop_text = STOP_TEXT_STOPPED
+
+        self.play_button.setText(play_text)
+        self.stop_button.setText(stop_text)
+
+        shortcut_hint = "\nLeertaste oder Enter: Wiedergabe starten/stoppen"
+
+        self.play_button.setToolTip(
+            ("Wiedergabe läuft – klicken, um die ausgewählte Zeile neu abzuspielen"
+             if playing else "Ausgewählte Zeile abspielen")
+            + shortcut_hint
+        )
+        self.stop_button.setToolTip(
+            ("Wiedergabe stoppen" if playing else "Keine Wiedergabe aktiv")
+            + shortcut_hint
+        )
+
+        for button, active in (
+            (self.play_button, playing),
+            (self.stop_button, not playing),
+        ):
+            button.setProperty("active", active)
+            # Dynamische Property -> Stylesheet neu anwenden
+            button.style().unpolish(button)
+            button.style().polish(button)
 
     # --------------------------------------------------------
     # Spektrogramm

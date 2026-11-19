@@ -32,6 +32,16 @@ Der gewählte Ordner wird für den nächsten Start gespeichert.
 Über den Button **„WAV-Ordner …“** lässt sich die Suche jederzeit erneut
 starten; beim Abspielen einer fehlenden Datei wird ebenfalls nachgefragt.
 
+## Tastatur
+
+| Taste | Funktion |
+|---|---|
+| Leertaste / Enter | Wiedergabe der aktuellen Zeile starten bzw. stoppen (ohne Auswahl: erste Zeile) |
+| ↑ / ↓ | vorherige / nächste Zeile auswählen und abspielen |
+
+Im Filterfeld bleibt die Leertaste normale Texteingabe; Enter startet/stoppt
+auch dort die Wiedergabe.
+
 ## Spektrogramm
 
 Unter der Tabelle zeigt der Player das Spektrogramm der gewählten Erkennung:
