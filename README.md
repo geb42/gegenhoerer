@@ -20,7 +20,7 @@ Die WAV-Dateien selbst sind zu groß für das Repository und **nicht** enthalten
 ## BTO Acoustic Pipeline
 
 Neben BirdNET-CSVs öffnet der Player auch CSV-Exporte der
-[BTO Acoustic Pipeline](https://www.bto.org/our-science/projects/acoustic-pipeline).
+BTO Acoustic Pipeline.
 Das Format wird an den Spalten erkannt (`ORIGINAL FILE NAME`, `SCIENTIFIC NAME`,
 `ENGLISH NAME`, `SCORE`, `ACTUAL DATE`, `TIME`) und beim Öffnen umgerechnet:
 
