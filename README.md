@@ -96,3 +96,53 @@ Prüfungen. Die Einstellungen werden gespeichert.
 - **Artnamen** – deutsch oder deutsch und wissenschaftlich (kursiv),
   optional mit Anzahl der Erkennungen.
 - **Titel** – leer lassen für ein Diagramm ohne Titel.
+
+## Spektrogramm
+
+Unter der Tabelle zeigt der Player das Spektrogramm der gewählten Erkennung:
+das BirdNET-Segment plus je eine Sekunde davor und danach.
+
+- Das BirdNET-Segment ist durch gestrichelte Linien begrenzt, der Kontext
+  links und rechts ist leicht grau hinterlegt.
+- Die orange Linie zeigt die aktuelle Abspielposition.
+- Ein Klick ins Spektrogramm spielt ab dieser Stelle bis zum Ende des
+  Ausschnitts ab.
+- **„bis …“** legt die obere Frequenzgrenze fest (2 / 4 / 8 / 12 kHz oder
+  alles). Für Eulen eignet sich 4 kHz.
+- Rechtsklick → **„Als PNG speichern …“** exportiert eine Abbildung für
+  Berichte (siehe unten).
+- Über die Checkbox **„Spektrogramm“** lässt es sich ausblenden; die Höhe ist
+  über die Trennlinie zur Tabelle verstellbar.
+
+Die Farbskala ist am Rauschteppich verankert: Rauschen bleibt hell, Rufe
+erscheinen dunkelblau. Ein Ausschnitt ohne Ruf wirkt deshalb fast weiß, statt
+das Rauschen künstlich zu verstärken.
+
+Gelesen wird nur der benötigte Ausschnitt, mit dem `wave`-Modul aus der
+Python-Standardbibliothek. Unterstützt werden unkomprimierte PCM-WAV-Dateien
+(8/16/24/32 Bit, mono oder mehrkanalig) wie die von AudioMoth; für andere
+Formate zeigt das Spektrogramm einen Hinweis, die Wiedergabe funktioniert
+trotzdem.
+
+### PNG-Export für Berichte
+
+Das PNG hat immer dieselbe Größe (16 × 8 cm, Textbreite A4, 300 dpi),
+unabhängig von der Fenstergröße, und enthält keine Abspiellinie.
+
+- **Kopfzeile:** Art (deutsch und wissenschaftlich), Datum und Uhrzeit des
+  Rufs, BirdNET-Confidence und Prüfstatus („ungeprüft“, „bestätigt“,
+  „unsicher“, „falsch“, ggf. mit korrigierter Art).
+- **Fußzeile:** Dateiname, Gerät/Standort, BirdNET-Segment mit Erklärung der
+  Markierung sowie die Spektrogramm-Einstellungen (Abtastrate, FFT-Länge,
+  Fenster, Überlappung, Frequenzauflösung).
+
+Die Uhrzeit ist der Dateistart aus dem AudioMoth-Dateinamen plus Segmentbeginn.
+Die Zeitzone (z. B. „UTC+1“) stammt aus dem Kommentar, den AudioMoth in den
+WAV-Dateikopf schreibt; fehlt er, steht die Uhrzeit ohne Zeitzone da.
+Gerät/Standort ist der Ordnername über den Tagesordnern, z. B. `MOTTE1` aus
+`…/MOTTE1/20260227/…WAV`.
+
+Der Prüfstatus kommt aus den Spalten „Prüfung“ und „Korrigierte Art“ der
+Prüfung der Erkennungen. Er wird erst beim Speichern gelesen, eine eben
+gesetzte Prüfung steht also mit drin. Fehlen die Spalten, steht „ungeprüft“
+im Bild.
