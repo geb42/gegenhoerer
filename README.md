@@ -31,3 +31,32 @@ Der gewählte Ordner wird für den nächsten Start gespeichert.
 
 Über den Button **„WAV-Ordner …“** lässt sich die Suche jederzeit erneut
 starten; beim Abspielen einer fehlenden Datei wird ebenfalls nachgefragt.
+
+## Erkennungen prüfen
+
+Jede Erkennung lässt sich beim Durchhören bewerten, per Taste in der Tabelle
+oder über die Buttons unter der Tabelle:
+
+| Taste | Prüfung      | Bedeutung                                                  |
+|-------|--------------|------------------------------------------------------------|
+| B     | ✔ bestätigt  | Die von BirdNET angegebene Art ist im Ausschnitt zu hören. |
+| F     | ✘ falsch     | Die angegebene Art ist nicht zu hören (Fehlbestimmung).    |
+| U     | ? unsicher   | Nicht eindeutig zuzuordnen.                                |
+| ⌫     | (leer)       | Prüfstatus entfernen.                                      |
+
+Nach dem Bewerten springt der Player zur nächsten Erkennung und spielt sie ab
+(abschaltbar über „Danach nächste Erkennung“).
+
+- **Korrigierte Art** und **Notiz** per Doppelklick bearbeiten. Wird eine
+  andere Art eingetragen, gilt eine noch ungeprüfte Erkennung als „falsch“.
+- Der Filter **Prüfung** zeigt z. B. nur ungeprüfte Erkennungen. Der
+  Artfilter durchsucht BirdNET-Art und korrigierte Art.
+- Die Spalte „Prüfung“ lässt sich sortieren: ungeprüft – bestätigt – unsicher – falsch.
+
+Die Prüfungen werden sofort in einer eigenen Datei neben der CSV gespeichert
+(`<CSV-Name>.pruefung.csv`); die BirdNET-CSV selbst bleibt unverändert. Die
+Zuordnung erfolgt über den Dateipfad, wie er in der CSV steht, Start, Ende und
+wissenschaftlichen Artnamen. Sie bleibt also erhalten, wenn die WAV-Dateien
+verschoben werden. Gespeicherte Prüfungen, die zu keiner Erkennung mehr passen
+(z. B. nach einer neuen BirdNET-Analyse mit anderen Pfaden), bleiben in der
+Prüfdatei erhalten.

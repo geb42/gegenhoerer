@@ -18,9 +18,11 @@ from PyQt5.QtCore import (
     QTimer,
     pyqtSignal,
 )
+from PyQt5.QtGui import QColor
 from PyQt5.QtWidgets import (
     QApplication,
     QCheckBox,
+    QComboBox,
     QDialog,
     QFileDialog,
     QHBoxLayout,
@@ -32,6 +34,7 @@ from PyQt5.QtWidgets import (
     QMenu,
     QMessageBox,
     QPushButton,
+    QStyledItemDelegate,
     QTableView,
     QVBoxLayout,
     QWidget,
@@ -59,8 +62,72 @@ REQUIRED_COLUMNS = [
 
 NUMERIC_COLUMNS = ["Start (s)", "End (s)", "Confidence"]
 
+# ------------------------------------------------------------
+# Prüfung der Erkennungen
+# ------------------------------------------------------------
+
+REVIEW_COLUMN = "Prüfung"
+CORRECTED_COLUMN = "Korrigierte Art"
+NOTE_COLUMN = "Notiz"
+REVIEW_COLUMNS = [REVIEW_COLUMN, CORRECTED_COLUMN, NOTE_COLUMN]
+
+STATUS_NONE = ""  # ungeprüft
+STATUS_CONFIRMED = "bestätigt"
+STATUS_REJECTED = "falsch"
+STATUS_UNCERTAIN = "unsicher"
+
+REVIEW_DISPLAY = {
+    STATUS_CONFIRMED: "✔ bestätigt",
+    STATUS_REJECTED: "✘ falsch",
+    STATUS_UNCERTAIN: "? unsicher",
+}
+
+# Mitteltöne, auf hellem und dunklem Hintergrund lesbar
+REVIEW_COLORS = {
+    STATUS_CONFIRMED: "#2e9d48",
+    STATUS_REJECTED: "#d64541",
+    STATUS_UNCERTAIN: "#e69500",
+}
+
+# Sortierung: ungeprüft – bestätigt – unsicher – falsch
+REVIEW_SORT_ORDER = {
+    STATUS_NONE: 0,
+    STATUS_CONFIRMED: 1,
+    STATUS_UNCERTAIN: 2,
+    STATUS_REJECTED: 3,
+}
+
+# Tastenkürzel in der Tabelle
+REVIEW_KEYS = {
+    Qt.Key_B: STATUS_CONFIRMED,
+    Qt.Key_F: STATUS_REJECTED,
+    Qt.Key_U: STATUS_UNCERTAIN,
+    Qt.Key_Backspace: STATUS_NONE,
+    Qt.Key_Delete: STATUS_NONE,
+}
+
+# Prüfdatei neben der CSV: "<CSV-Name>.pruefung.csv"
+REVIEW_FILE_SUFFIX = ".pruefung.csv"
+
+# Über diese Spalten wird eine gespeicherte Prüfung ihrer Erkennung zugeordnet.
+# "File" ist der Pfad genau so, wie er in der BirdNET-CSV steht – die
+# Zuordnung bleibt also erhalten, wenn die WAV-Dateien verschoben werden.
+REVIEW_KEY_COLUMNS = ["File", "Start (s)", "End (s)", "Scientific name"]
+REVIEW_FILE_COLUMNS = REVIEW_KEY_COLUMNS + ["Common name", "Confidence"] + REVIEW_COLUMNS
+
 # Spaltenreihenfolge in der Tabelle
-DISPLAY_COLUMNS = REQUIRED_COLUMNS + ["File datetime"]
+DISPLAY_COLUMNS = [
+    "Start (s)",
+    "End (s)",
+    "Scientific name",
+    "Common name",
+    "Confidence",
+    REVIEW_COLUMN,
+    CORRECTED_COLUMN,
+    NOTE_COLUMN,
+    "File",
+    "File datetime",
+]
 
 # Sekunden, die vor dem BirdNET-Segment mit abgespielt werden
 PRE_ROLL_SECONDS = 1.0
@@ -190,24 +257,169 @@ def find_in_wav_index(original_path, index):
 
 
 # ============================================================
+# Prüfdatei lesen / schreiben
+# ============================================================
+
+def review_file_path(csv_path):
+    return os.path.splitext(csv_path)[0] + REVIEW_FILE_SUFFIX
+
+
+def _round_time(value):
+    try:
+        value = float(value)
+    except (TypeError, ValueError):
+        return None
+    return None if math.isnan(value) else round(value, 3)
+
+
+def review_key(file, start, end, scientific_name):
+    """Schlüssel einer Erkennung: Pfad wie in der CSV, Segment, Art."""
+
+    return (
+        "" if is_missing(file) else str(file),
+        _round_time(start),
+        _round_time(end),
+        "" if is_missing(scientific_name) else str(scientific_name),
+    )
+
+
+def review_keys_from_dataframe(df):
+    """Schlüssel aller Zeilen einer BirdNET-CSV (vor dem Auflösen der Pfade)."""
+
+    return [
+        review_key(*values)
+        for values in zip(*(df[column] for column in REVIEW_KEY_COLUMNS))
+    ]
+
+
+def read_review_file(path):
+    """Prüfdatei lesen. Alle Werte bleiben Text; fehlende Spalten werden ergänzt."""
+
+    review = pd.read_csv(path, dtype=str, keep_default_na=False, encoding="utf-8-sig")
+
+    missing = [c for c in REVIEW_KEY_COLUMNS + [REVIEW_COLUMN] if c not in review.columns]
+
+    if missing:
+        raise ValueError("Folgende Spalten fehlen: " + ", ".join(missing))
+
+    for column in REVIEW_FILE_COLUMNS:
+        if column not in review.columns:
+            review[column] = ""
+
+    review = review[REVIEW_FILE_COLUMNS].copy()
+
+    for column in REVIEW_COLUMNS:
+        review[column] = review[column].str.strip()
+
+    review[REVIEW_COLUMN] = review[REVIEW_COLUMN].str.lower()
+
+    return review
+
+
+def apply_reviews(df, keys, review):
+    """
+    Gespeicherte Prüfungen in df übernehmen.
+
+    Rückgabe: (Anzahl übernommener Erkennungen, nicht zuordenbare Zeilen der Prüfdatei).
+    Die nicht zuordenbaren Zeilen werden beim Speichern wieder mitgeschrieben,
+    damit nichts verloren geht (z. B. nach einer neuen BirdNET-Analyse).
+    """
+
+    review_keys = review_keys_from_dataframe(review)
+    lookup = dict(zip(review_keys, zip(*(review[c] for c in REVIEW_COLUMNS))))
+
+    matched = 0
+
+    for row, key in enumerate(keys):
+
+        values = lookup.get(key)
+
+        if values is None:
+            continue
+
+        for column, value in zip(REVIEW_COLUMNS, values):
+            df.at[row, column] = value
+
+        matched += 1
+
+    known = set(keys)
+    unmatched = review[[key not in known for key in review_keys]]
+
+    return matched, unmatched.reset_index(drop=True)
+
+
+def build_review_table(df, keys, unmatched):
+    """Alle geprüften oder kommentierten Erkennungen als Tabelle für die Prüfdatei."""
+
+    rows = df.loc[(df[REVIEW_COLUMNS] != "").any(axis=1)]
+
+    table = pd.DataFrame({
+        "File": [keys[row][0] for row in rows.index],
+        "Start (s)": rows["Start (s)"].to_numpy(),
+        "End (s)": rows["End (s)"].to_numpy(),
+        "Scientific name": rows["Scientific name"].to_numpy(),
+        "Common name": rows["Common name"].to_numpy(),
+        "Confidence": rows["Confidence"].to_numpy(),
+        REVIEW_COLUMN: rows[REVIEW_COLUMN].to_numpy(),
+        CORRECTED_COLUMN: rows[CORRECTED_COLUMN].to_numpy(),
+        NOTE_COLUMN: rows[NOTE_COLUMN].to_numpy(),
+    })
+
+    if unmatched is not None and not unmatched.empty:
+        table = pd.concat([table, unmatched[REVIEW_FILE_COLUMNS]], ignore_index=True)
+
+    return table
+
+
+def write_review_file(path, table):
+    """Atomar schreiben: bei einem Fehler bleibt die alte Datei erhalten."""
+
+    temporary = path + ".tmp"
+    table.to_csv(temporary, index=False, encoding="utf-8-sig")
+    os.replace(temporary, path)
+
+
+# ============================================================
 # Pandas Table Model
 # ============================================================
 
 class PandasModel(QAbstractTableModel):
     """
-    Schlankes, schreibgeschütztes Modell.
+    Schlankes Tabellenmodell.
 
     Die Werte werden einmalig spaltenweise als Python-Listen abgelegt,
     statt bei jedem Zeichnen einer Zelle DataFrame.iloc aufzurufen.
     Sortiert wird über den QSortFilterProxyModel mit SORT_ROLE.
+
+    Nur die Prüfspalten sind änderbar; jede Änderung wird über
+    valueChanged(row, column, value) gemeldet.
     """
 
-    def __init__(self, dataframe, parent=None):
+    valueChanged = pyqtSignal(int, int, str)
+
+    def __init__(self, dataframe, parent=None, editable_columns=(), status_column=None):
         super().__init__(parent)
 
         self._headers = [str(c) for c in dataframe.columns]
         self._columns = [dataframe[c].tolist() for c in dataframe.columns]
         self._row_count = len(dataframe)
+
+        # Per Doppelklick bearbeitbar
+        self._editable = {
+            self._headers.index(c) for c in editable_columns if c in self._headers
+        }
+
+        # Prüfstatus: wird über Tasten/Buttons gesetzt, nicht im Editor
+        self._status = (
+            self._headers.index(status_column)
+            if status_column in self._headers
+            else None
+        )
+
+        self._writable = set(self._editable)
+
+        if self._status is not None:
+            self._writable.add(self._status)
 
     def rowCount(self, parent=QModelIndex()):
         return 0 if parent.isValid() else self._row_count
@@ -215,24 +427,72 @@ class PandasModel(QAbstractTableModel):
     def columnCount(self, parent=QModelIndex()):
         return 0 if parent.isValid() else len(self._columns)
 
+    def raw_value(self, row, column):
+        return self._columns[column][row]
+
     def data(self, index, role=Qt.DisplayRole):
 
         if not index.isValid():
             return None
 
+        column = index.column()
+        value = self._columns[column][index.row()]
+
         if role == Qt.DisplayRole:
-            value = self._columns[index.column()][index.row()]
+            if column == self._status:
+                return REVIEW_DISPLAY.get(value, value)
+            return "" if is_missing(value) else str(value)
+
+        if role == Qt.EditRole:
             return "" if is_missing(value) else str(value)
 
         if role == SORT_ROLE:
-            value = self._columns[index.column()][index.row()]
+            if column == self._status:
+                return REVIEW_SORT_ORDER.get(value, len(REVIEW_SORT_ORDER))
             # None landet beim Sortieren immer am Ende
             return None if is_missing(value) else value
+
+        if role == Qt.ForegroundRole and column == self._status:
+            color = REVIEW_COLORS.get(value)
+            return QColor(color) if color else None
+
+        if role == Qt.ToolTipRole and column in self._editable and value:
+            return str(value)
 
         if role == Qt.TextAlignmentRole:
             return Qt.AlignLeft | Qt.AlignVCenter
 
         return None
+
+    def flags(self, index):
+
+        flags = super().flags(index)
+
+        if index.isValid() and index.column() in self._editable:
+            flags |= Qt.ItemIsEditable
+
+        return flags
+
+    def setData(self, index, value, role=Qt.EditRole):
+
+        if (
+            role != Qt.EditRole
+            or not index.isValid()
+            or index.column() not in self._writable
+        ):
+            return False
+
+        row, column = index.row(), index.column()
+        value = "" if value is None else str(value).strip()
+
+        if self._columns[column][row] == value:
+            return True
+
+        self._columns[column][row] = value
+        self.dataChanged.emit(index, index, [Qt.DisplayRole, Qt.EditRole])
+        self.valueChanged.emit(row, column, value)
+
+        return True
 
     def set_column(self, column, values):
         """Werte einer Spalte ersetzen (z. B. neu zugeordnete WAV-Pfade)."""
@@ -247,6 +507,13 @@ class PandasModel(QAbstractTableModel):
 
     def headerData(self, section, orientation, role=Qt.DisplayRole):
 
+        if orientation == Qt.Horizontal and role == Qt.ToolTipRole:
+            if section == self._status:
+                return "B = bestätigt, F = falsch, U = unsicher, ⌫ = zurücksetzen"
+            if section in self._editable:
+                return "Doppelklick zum Bearbeiten"
+            return None
+
         if role != Qt.DisplayRole:
             return None
 
@@ -257,12 +524,94 @@ class PandasModel(QAbstractTableModel):
 
 
 # ============================================================
+# Filter nach Art und Prüfstatus
+# ============================================================
+
+class DetectionFilterProxyModel(QSortFilterProxyModel):
+    """
+    Filtert nach Artname (BirdNET-Art oder korrigierte Art, Teilstring,
+    ohne Groß-/Kleinschreibung) und nach Prüfstatus.
+    """
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+
+        self._species_text = ""
+        self._species_columns = []
+        self._review_status = None  # None = alle
+        self._review_column = None
+
+    def set_columns(self, species_columns, review_column):
+        self._species_columns = list(species_columns)
+        self._review_column = review_column
+        self.invalidateFilter()
+
+    def set_species_text(self, text):
+        self._species_text = text.strip().casefold()
+        self.invalidateFilter()
+
+    def set_review_status(self, status):
+        self._review_status = status
+        self.invalidateFilter()
+
+    def filterAcceptsRow(self, source_row, source_parent):
+
+        model = self.sourceModel()
+
+        if model is None:
+            return True
+
+        if self._review_status is not None and self._review_column is not None:
+            if model.raw_value(source_row, self._review_column) != self._review_status:
+                return False
+
+        if not self._species_text:
+            return True
+
+        for column in self._species_columns:
+            value = model.raw_value(source_row, column)
+            if not is_missing(value) and self._species_text in str(value).casefold():
+                return True
+
+        return False
+
+
+# ============================================================
+# Editor für „Korrigierte Art“
+# ============================================================
+
+class SpeciesDelegate(QStyledItemDelegate):
+    """Auswahlliste mit den Arten der CSV; freie Eingabe ist möglich."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.species = []
+
+    def createEditor(self, parent, option, index):
+
+        editor = QComboBox(parent)
+        editor.setEditable(True)
+        editor.setInsertPolicy(QComboBox.NoInsert)
+        editor.addItem("")
+        editor.addItems(self.species)
+
+        return editor
+
+    def setEditorData(self, editor, index):
+        editor.setEditText(index.data(Qt.EditRole) or "")
+
+    def setModelData(self, editor, model, index):
+        model.setData(index, editor.currentText(), Qt.EditRole)
+
+
+# ============================================================
 # Tabelle mit Pfeiltastensteuerung
 # ============================================================
 
 class BirdNETTableView(QTableView):
 
     rowActivated = pyqtSignal(int)
+    reviewKeyPressed = pyqtSignal(str)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -275,10 +624,32 @@ class BirdNETTableView(QTableView):
         self.setWordWrap(False)
         self.setTextElideMode(Qt.ElideMiddle)
 
+        # Kein Bearbeiten beim Tippen – die Buchstaben sind Tastenkürzel
+        self.setEditTriggers(QTableView.DoubleClicked | QTableView.EditKeyPressed)
+
+    def select_row(self, row):
+
+        index = self.model().index(row, 0)
+
+        self.selectionModel().setCurrentIndex(
+            index,
+            QItemSelectionModel.ClearAndSelect | QItemSelectionModel.Rows,
+        )
+        self.scrollTo(index, QTableView.PositionAtCenter)
+
     def keyPressEvent(self, event):
 
         key = event.key()
         model = self.model()
+
+        status = REVIEW_KEYS.get(key)
+        modifiers = event.modifiers() & (
+            Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier
+        )
+
+        if status is not None and not modifiers:
+            self.reviewKeyPressed.emit(status)
+            return
 
         if key in (Qt.Key_Up, Qt.Key_Down):
 
@@ -299,13 +670,7 @@ class BirdNETTableView(QTableView):
             if row == current.row():
                 return
 
-            index = model.index(row, 0)
-
-            self.selectionModel().setCurrentIndex(
-                index,
-                QItemSelectionModel.ClearAndSelect | QItemSelectionModel.Rows,
-            )
-            self.scrollTo(index, QTableView.PositionAtCenter)
+            self.select_row(row)
             self.rowActivated.emit(row)
             return
 
@@ -696,13 +1061,21 @@ class BirdNETPlayer(QMainWindow):
         self.current_file_path = None
         self.chart_window = None
 
+        # Prüfung: Schlüssel je Zeile, Prüfdatei, nicht zuordenbare Einträge
+        self.review_keys = []
+        self.review_path = None
+        self.unmatched_reviews = None
+        self.review_save_failed = False
+        self.review_save_error_shown = False
+
         self.audio = NativeAudioPlayer()
 
         self.settings = QSettings("birdnet_qt_player", "BirdNETPlayer")
 
-        self.proxy_model = QSortFilterProxyModel(self)
-        self.proxy_model.setFilterCaseSensitivity(Qt.CaseInsensitive)
+        self.proxy_model = DetectionFilterProxyModel(self)
         self.proxy_model.setSortRole(SORT_ROLE)
+
+        self.species_delegate = SpeciesDelegate(self)
 
         self.init_ui()
 
@@ -725,7 +1098,22 @@ class BirdNETPlayer(QMainWindow):
         self.filter_edit = QLineEdit()
         self.filter_edit.setPlaceholderText("Art filtern …")
         self.filter_edit.setClearButtonEnabled(True)
-        self.filter_edit.textChanged.connect(self.proxy_model.setFilterFixedString)
+        self.filter_edit.textChanged.connect(self.proxy_model.set_species_text)
+
+        self.review_filter = QComboBox()
+        for label, status in (
+            ("Alle", None),
+            ("Ungeprüft", STATUS_NONE),
+            ("✔ Bestätigt", STATUS_CONFIRMED),
+            ("✘ Falsch", STATUS_REJECTED),
+            ("? Unsicher", STATUS_UNCERTAIN),
+        ):
+            self.review_filter.addItem(label, status)
+        self.review_filter.currentIndexChanged.connect(
+            lambda _index: self.proxy_model.set_review_status(
+                self.review_filter.currentData()
+            )
+        )
 
         wav_folder_button = QPushButton("WAV-Ordner …")
         wav_folder_button.setToolTip(
@@ -740,6 +1128,8 @@ class BirdNETPlayer(QMainWindow):
         top_layout.addWidget(wav_folder_button)
         top_layout.addWidget(QLabel("Common name:"))
         top_layout.addWidget(self.filter_edit)
+        top_layout.addWidget(QLabel("Prüfung:"))
+        top_layout.addWidget(self.review_filter)
         top_layout.addWidget(chart_button)
         top_layout.addStretch()
         main_layout.addLayout(top_layout)
@@ -748,8 +1138,65 @@ class BirdNETPlayer(QMainWindow):
         self.table = BirdNETTableView()
         self.table.setModel(self.proxy_model)
         self.table.rowActivated.connect(self.play_proxy_row)
+        self.table.reviewKeyPressed.connect(self.set_review_status)
         self.table.clicked.connect(lambda index: self.play_proxy_row(index.row()))
         main_layout.addWidget(self.table)
+
+        # Prüfung
+        review_layout = QHBoxLayout()
+        review_layout.addWidget(QLabel("Prüfung:"))
+
+        for label, status, tooltip in (
+            (
+                "✔ Bestätigt (B)",
+                STATUS_CONFIRMED,
+                "Die von BirdNET angegebene Art ist im Ausschnitt zu hören.",
+            ),
+            (
+                "✘ Falsch (F)",
+                STATUS_REJECTED,
+                "Die angegebene Art ist nicht zu hören (Fehlbestimmung).\n"
+                "Die tatsächliche Art kann unter „Korrigierte Art“ eingetragen werden.",
+            ),
+            (
+                "? Unsicher (U)",
+                STATUS_UNCERTAIN,
+                "Nicht eindeutig zuzuordnen.",
+            ),
+            (
+                "Zurücksetzen (⌫)",
+                STATUS_NONE,
+                "Prüfstatus entfernen. Korrigierte Art und Notiz bleiben erhalten.",
+            ),
+        ):
+            button = QPushButton(label)
+            button.setToolTip(tooltip)
+            # Fokus bleibt in der Tabelle, damit Pfeiltasten weiter funktionieren
+            button.setFocusPolicy(Qt.NoFocus)
+            button.clicked.connect(
+                lambda _checked=False, s=status: self.set_review_status(s)
+            )
+            review_layout.addWidget(button)
+
+        self.advance_checkbox = QCheckBox("Danach nächste Erkennung")
+        self.advance_checkbox.setToolTip(
+            "Nach dem Bewerten zur nächsten Zeile springen und sie abspielen"
+        )
+        self.advance_checkbox.setFocusPolicy(Qt.NoFocus)
+        self.advance_checkbox.setChecked(
+            self.settings.value("review_advance", True, type=bool)
+        )
+        self.advance_checkbox.toggled.connect(
+            lambda checked: self.settings.setValue("review_advance", checked)
+        )
+        review_layout.addWidget(self.advance_checkbox)
+
+        review_layout.addStretch()
+
+        self.review_summary_label = QLabel("")
+        review_layout.addWidget(self.review_summary_label)
+
+        main_layout.addLayout(review_layout)
 
         # Audio-Steuerung
         audio_layout = QHBoxLayout()
@@ -795,11 +1242,29 @@ class BirdNETPlayer(QMainWindow):
             "CSV-Dateien (*.csv);;Alle Dateien (*)",
         )
 
-        if not filename:
-            return
+        if filename:
+            self.load_csv(filename)
+
+    def load_csv(self, filename):
+
+        # Versehentlich die Prüfdatei gewählt -> zugehörige BirdNET-CSV öffnen
+        if filename.lower().endswith(REVIEW_FILE_SUFFIX):
+
+            main_csv = filename[: -len(REVIEW_FILE_SUFFIX)] + ".csv"
+
+            if not os.path.exists(main_csv):
+                QMessageBox.information(
+                    self,
+                    "Prüfdatei gewählt",
+                    "Diese Datei enthält nur die gespeicherten Prüfungen.\n\n"
+                    "Bitte die zugehörige BirdNET-CSV öffnen.",
+                )
+                return
+
+            filename = main_csv
 
         try:
-            df = pd.read_csv(filename)
+            raw = pd.read_csv(filename)
         except Exception as e:
             QMessageBox.critical(
                 self,
@@ -808,7 +1273,7 @@ class BirdNETPlayer(QMainWindow):
             )
             return
 
-        missing = [c for c in REQUIRED_COLUMNS if c not in df.columns]
+        missing = [c for c in REQUIRED_COLUMNS if c not in raw.columns]
 
         if missing:
             QMessageBox.critical(
@@ -818,17 +1283,39 @@ class BirdNETPlayer(QMainWindow):
             )
             return
 
-        df = self.prepare_dataframe(df, filename)
+        # Schlüssel vor dem Auflösen/Umhängen der Pfade bilden
+        keys = review_keys_from_dataframe(raw)
+        df = self.prepare_dataframe(raw, filename)
+
+        # Gespeicherte Prüfungen übernehmen
+        review_path = review_file_path(filename)
+        matched, unmatched, review_ok = self.load_reviews(df, keys, review_path)
 
         # Fehlende WAV-Dateien suchen bzw. nach dem Speicherort fragen
         self.relocate_missing_wavs(df, os.path.dirname(os.path.abspath(filename)))
 
         self.df = df
         self.csv_path = filename
+        self.review_keys = keys
+        self.review_path = review_path if review_ok else None
+        self.unmatched_reviews = unmatched
+        self.review_save_failed = False
+        self.review_save_error_shown = False
 
         self.load_table()
+        self.update_review_summary()
 
         status = f"{len(self.df)} Erkennungen geladen."
+
+        if matched:
+            status += f" {matched} Prüfungen übernommen."
+
+        if len(unmatched):
+            status += (
+                f" {len(unmatched)} gespeicherte Prüfungen passen zu keiner Erkennung "
+                "(bleiben in der Prüfdatei erhalten)."
+            )
+
         missing = self.count_missing_files(self.df)
 
         if missing:
@@ -868,7 +1355,171 @@ class BirdNETPlayer(QMainWindow):
         for column in NUMERIC_COLUMNS:
             df[column] = pd.to_numeric(df[column], errors="coerce")
 
+        # Prüfspalten (leer = ungeprüft)
+        for column in REVIEW_COLUMNS:
+            df[column] = ""
+
         return df[DISPLAY_COLUMNS].reset_index(drop=True)
+
+    # --------------------------------------------------------
+    # Prüfung: laden / speichern
+    # --------------------------------------------------------
+
+    def load_reviews(self, df, keys, path):
+        """
+        Prüfungen aus der Prüfdatei übernehmen.
+        Rückgabe: (Anzahl, nicht zuordenbare Zeilen, Speichern erlaubt).
+        """
+
+        empty = pd.DataFrame(columns=REVIEW_FILE_COLUMNS)
+
+        if not os.path.exists(path):
+            return 0, empty, True
+
+        try:
+            review = read_review_file(path)
+        except Exception as e:
+            QMessageBox.warning(
+                self,
+                "Prüfdatei nicht lesbar",
+                "Die gespeicherten Prüfungen konnten nicht gelesen werden:\n\n"
+                + path + "\n\n" + str(e) + "\n\n"
+                "Neue Prüfungen werden nicht gespeichert, damit die Datei "
+                "nicht überschrieben wird.",
+            )
+            return 0, empty, False
+
+        matched, unmatched = apply_reviews(df, keys, review)
+
+        return matched, unmatched, True
+
+    def save_reviews(self):
+
+        if not self.review_path or self.df.empty:
+            return
+
+        table = build_review_table(self.df, self.review_keys, self.unmatched_reviews)
+
+        # Noch nichts geprüft -> keine leere Datei anlegen
+        if table.empty and not os.path.exists(self.review_path):
+            return
+
+        try:
+            write_review_file(self.review_path, table)
+        except Exception as e:
+            self.review_save_failed = True
+
+            if not self.review_save_error_shown:
+                self.review_save_error_shown = True
+                QMessageBox.warning(
+                    self,
+                    "Prüfung nicht gespeichert",
+                    "Die Prüfungen konnten nicht gespeichert werden:\n\n"
+                    + self.review_path + "\n\n" + str(e),
+                )
+            return
+
+        self.review_save_failed = False
+
+    def update_review_summary(self):
+
+        if self.df.empty:
+            self.review_summary_label.setText("")
+            self.review_summary_label.setToolTip("")
+            return
+
+        status = self.df[REVIEW_COLUMN]
+        counts = status.value_counts()
+
+        text = (
+            f"Geprüft: {int((status != STATUS_NONE).sum())} von {len(status)}"
+            f"   ✔ {counts.get(STATUS_CONFIRMED, 0)}"
+            f"   ✘ {counts.get(STATUS_REJECTED, 0)}"
+            f"   ? {counts.get(STATUS_UNCERTAIN, 0)}"
+        )
+
+        if not self.review_path:
+            text += "   ⚠ wird nicht gespeichert"
+            tooltip = "Die Prüfdatei konnte nicht gelesen werden."
+        elif self.review_save_failed:
+            text += "   ⚠ Speichern fehlgeschlagen"
+            tooltip = "Prüfdatei: " + self.review_path
+        else:
+            tooltip = "Gespeichert in: " + self.review_path
+
+        self.review_summary_label.setText(text)
+        self.review_summary_label.setToolTip(tooltip)
+
+    # --------------------------------------------------------
+    # Prüfung: bewerten
+    # --------------------------------------------------------
+
+    def set_review_status(self, status):
+        """Prüfstatus der aktuellen Zeile setzen, danach ggf. weiter."""
+
+        model = self.proxy_model.sourceModel()
+        current = self.table.currentIndex()
+
+        if model is None or not current.isValid():
+            return
+
+        current_row = current.row()
+        source_row = self.proxy_model.mapToSource(current).row()
+
+        # Nächste Zeile vor der Änderung merken: Filter oder Sortierung nach
+        # Prüfung können die aktuelle Zeile danach verschieben oder ausblenden.
+        next_source_row = None
+
+        if status and self.advance_checkbox.isChecked():
+            next_index = self.proxy_model.index(current_row + 1, 0)
+            if next_index.isValid():
+                next_source_row = self.proxy_model.mapToSource(next_index).row()
+
+        model.setData(
+            model.index(source_row, self.df.columns.get_loc(REVIEW_COLUMN)), status
+        )
+
+        target_row = source_row if next_source_row is None else next_source_row
+        target = self.proxy_model.mapFromSource(model.index(target_row, 0))
+
+        if target.isValid():
+            self.table.select_row(target.row())
+            if target_row != source_row:
+                self.play_proxy_row(target.row())
+        elif self.proxy_model.rowCount():
+            # Zeile wurde ausgeblendet und es gibt keine nächste
+            self.table.select_row(min(current_row, self.proxy_model.rowCount() - 1))
+
+    def review_value_changed(self, row, column, value):
+        """Änderung aus dem Tabellenmodell übernehmen und speichern."""
+
+        self.df.iat[row, column] = value
+
+        self.save_reviews()
+        self.update_review_summary()
+
+        # Korrigierte Art eingetragen -> eine noch ungeprüfte Erkennung ist falsch.
+        # Verzögert, damit der Editor erst sauber geschlossen wird.
+        if (
+            self.df.columns[column] == CORRECTED_COLUMN
+            and value
+            and value.casefold() != str(self.df.at[row, "Common name"]).casefold()
+            and self.df.at[row, REVIEW_COLUMN] == STATUS_NONE
+        ):
+            model = self.proxy_model.sourceModel()
+            QTimer.singleShot(0, lambda: self.mark_rejected_if_unreviewed(model, row))
+
+    def mark_rejected_if_unreviewed(self, model, row):
+
+        # Inzwischen eine andere CSV geladen?
+        if model is not self.proxy_model.sourceModel():
+            return
+
+        if self.df.at[row, REVIEW_COLUMN] == STATUS_NONE:
+            model.setData(
+                model.index(row, self.df.columns.get_loc(REVIEW_COLUMN)),
+                STATUS_REJECTED,
+            )
 
     # --------------------------------------------------------
     # WAV-Dateien suchen / neu zuordnen
@@ -1032,11 +1683,35 @@ class BirdNETPlayer(QMainWindow):
 
         old_model = self.proxy_model.sourceModel()
 
-        self.proxy_model.setSourceModel(PandasModel(self.df, self))
-        self.proxy_model.setFilterKeyColumn(self.df.columns.get_loc("Common name"))
+        model = PandasModel(
+            self.df,
+            self,
+            editable_columns=[CORRECTED_COLUMN, NOTE_COLUMN],
+            status_column=REVIEW_COLUMN,
+        )
+        model.valueChanged.connect(self.review_value_changed)
+
+        columns = self.df.columns
+        self.proxy_model.set_columns(
+            [columns.get_loc("Common name"), columns.get_loc(CORRECTED_COLUMN)],
+            columns.get_loc(REVIEW_COLUMN),
+        )
+        self.proxy_model.setSourceModel(model)
 
         if old_model is not None:
             old_model.deleteLater()
+
+        # Auswahlliste für „Korrigierte Art“
+        self.species_delegate.species = sorted(
+            (
+                set(self.df["Common name"].dropna().astype(str))
+                | set(self.df[CORRECTED_COLUMN])
+            )
+            - {""}
+        )
+        self.table.setItemDelegateForColumn(
+            columns.get_loc(CORRECTED_COLUMN), self.species_delegate
+        )
 
         # Sortierung zurücksetzen (ursprüngliche CSV-Reihenfolge)
         self.proxy_model.sort(-1)
@@ -1046,6 +1721,9 @@ class BirdNETPlayer(QMainWindow):
         self.table.resizeColumnsToContents()
         self.table.setColumnWidth(self.df.columns.get_loc("File"), 450)
         self.table.setColumnWidth(self.df.columns.get_loc("Common name"), 180)
+        self.table.setColumnWidth(self.df.columns.get_loc(REVIEW_COLUMN), 100)
+        self.table.setColumnWidth(self.df.columns.get_loc(CORRECTED_COLUMN), 150)
+        self.table.setColumnWidth(self.df.columns.get_loc(NOTE_COLUMN), 200)
 
     # --------------------------------------------------------
     # Wiedergabe
