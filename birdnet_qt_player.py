@@ -1489,6 +1489,74 @@ def choose_audio_format(device, rate, channels):
     return None
 
 
+class PlaybackClock:
+    """
+    Gleichmäßige Abspielposition aus groben Messwerten.
+
+    QAudioOutput meldet die Position nur in Sprüngen (je nach Treiber alle
+    50 … 200 ms). Zwischen zwei Messungen läuft die Uhr mit der echten Zeit
+    weiter und gleicht sich sanft an die Messung an. Sie läuft nie
+    rückwärts; nur bei großen Abweichungen springt sie.
+    """
+
+    # so lange darf nach der letzten neuen Messung weitergerechnet werden
+    # (danach hält die Uhr an, z. B. wenn die Ausgabe stockt)
+    MAX_EXTRAPOLATION = 0.35
+
+    # Anteil der Abweichung, der je Aufruf ausgeglichen wird
+    CORRECTION = 0.15
+
+    # größere Abweichungen werden sofort übernommen
+    MAX_ERROR = 0.5
+
+    def __init__(self, start=0.0):
+        self.reset(start)
+
+    def reset(self, start=0.0):
+        self.start = float(start)
+        self.value = float(start)
+        self.time = None
+        self.measured = None
+        self.measured_time = None
+
+    def update(self, measured, now):
+        """Neuen Messwert (Sekunden) zur Zeit now (time.monotonic()) einrechnen."""
+
+        measured = float(measured)
+
+        if measured != self.measured:
+            self.measured = measured
+            self.measured_time = now
+
+        # Bis die erste Bewegung gemessen ist (Puffer wird noch gefüllt),
+        # bleibt die Uhr am Start stehen
+        if measured <= self.start:
+            self.value = max(self.value, measured)
+            self.time = now
+            return self.value
+
+        estimate = measured + min(now - self.measured_time, self.MAX_EXTRAPOLATION)
+
+        if self.time is None:
+            predicted = estimate
+        else:
+            predicted = self.value + (now - self.time)
+            error = estimate - predicted
+
+            if abs(error) > self.MAX_ERROR:
+                predicted = estimate
+            else:
+                predicted += error * self.CORRECTION
+
+            # nicht über die Schätzung hinauslaufen (Ausgabe stockt)
+            predicted = min(predicted, estimate)
+
+        self.value = max(self.value, predicted)
+        self.time = now
+
+        return self.value
+
+
 class QtAudioBackend:
     """Wiedergabe über QtMultimedia/QAudioOutput (macOS, Linux, Windows)."""
 
@@ -1530,18 +1598,23 @@ class QtAudioBackend:
 
         self.offset = 0.0
         self.state = "stopped"
+        self.clock = PlaybackClock()
+
+    def measured_position(self):
+        """Position laut QAudioOutput: verarbeitete Daten minus Pufferinhalt."""
+
+        processed = self.output.processedUSecs() / 1e6
+        buffered = max(0, self.output.bufferSize() - self.output.bytesFree())
+        played = max(0.0, processed - buffered / self.bytes_per_second)
+
+        return self.offset + played
 
     def position(self):
 
         if self.state == "stopped":
             return self.offset
 
-        # verarbeitete Daten abzüglich dessen, was noch im Puffer wartet
-        processed = self.output.processedUSecs() / 1e6
-        buffered = max(0, self.output.bufferSize() - self.output.bytesFree())
-        played = max(0.0, processed - buffered / self.bytes_per_second)
-
-        return self.offset + played
+        return self.clock.update(self.measured_position(), time.monotonic())
 
     def seek(self, seconds):
         """Neue Position; eine laufende Wiedergabe hält an (danach play())."""
@@ -1551,12 +1624,14 @@ class QtAudioBackend:
 
         self.offset = min(max(0.0, float(seconds)), self.duration)
         self.stream.seek_seconds(self.offset)
+        self.clock.reset(self.offset)
 
     def play(self):
 
         if self.state == "playing":
             return True
 
+        self.clock.reset(self.offset)
         self.output.start(self.stream)
 
         if self.output.error() != QAudio.NoError or self.output.state() == QAudio.StoppedState:

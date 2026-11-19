@@ -130,3 +130,36 @@ def test_paths_of_all_platforms(bp, path):
 
     assert bp.recorder_name(path) == "MOTTE1"
     assert bp.extract_audiomoth_datetime(path).strftime("%Y%m%d_%H%M%S") == "20260227_190100"
+
+
+def test_playback_clock_runs_smoothly(bp):
+    """Messwerte in 200-ms-Sprüngen -> Position in kleinen, gleichmäßigen Schritten."""
+
+    clock = bp.PlaybackClock(10.0)
+    values = []
+
+    for tick in range(100):
+        now = tick * 0.03
+        measured = 10.0 + 0.2 * int(now / 0.2)  # springt alle 200 ms
+        values.append(clock.update(measured, now))
+
+    steps = np.diff(values)
+
+    assert np.all(steps >= 0)
+    assert steps.max() < 0.08
+    assert abs(values[-1] - (10.0 + 99 * 0.03)) < 0.25
+
+
+def test_playback_clock_waits_and_stops_with_output(bp):
+    clock = bp.PlaybackClock(5.0)
+
+    # Puffer wird noch gefüllt: Uhr bleibt am Start
+    assert clock.update(5.0, 0.0) == 5.0
+    assert clock.update(5.0, 0.5) == 5.0
+
+    # Ausgabe stockt: höchstens MAX_EXTRAPOLATION über die letzte Messung
+    clock.update(5.2, 0.6)
+    for tick in range(1, 40):
+        value = clock.update(5.2, 0.6 + tick * 0.03)
+
+    assert value <= 5.2 + bp.PlaybackClock.MAX_EXTRAPOLATION + 1e-9

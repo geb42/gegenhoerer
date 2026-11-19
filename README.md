@@ -40,6 +40,9 @@ Die Wiedergabe liest die WAV-Dateien selbst (8, 16, 24
 oder 32 Bit). Nimmt das Audiogerät die Abtastrate der Aufnahme nicht an
 (z. B. 96 kHz), wird für die Wiedergabe auf 48 bzw. 44,1 kHz umgetastet;
 Spektrogramm und Export nutzen weiter die Originaldatei.
+QtMultimedia meldet die Abspielposition nur in Sprüngen; die Abspiellinie im
+Spektrogramm läuft dazwischen mit der Uhr weiter und bewegt sich so
+gleichmäßig.
 
 Pfade in den CSV-Dateien dürfen von einem anderen System stammen
 (z. B. `/Users/…` auf dem Mac erstellt, unter Windows geöffnet): Der Player
