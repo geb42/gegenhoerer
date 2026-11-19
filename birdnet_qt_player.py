@@ -303,8 +303,10 @@ REFERENCE_MIN_FREQUENCY = 150.0
 # Abspiellinie ab
 REFERENCE_COLOR = "#c2185b"
 
-# Overlay-Kontur bei diesem Anteil zwischen Rauschteppich und lautestem Punkt
+# Overlay-Kontur: halber Pegel des Rufs über dem Rauschteppich, mindestens
+# REFERENCE_CONTOUR_MIN_DB (sonst würde in ruhigen Aufnahmen Rauschen umrandet)
 REFERENCE_CONTOUR_LEVEL = 0.5
+REFERENCE_CONTOUR_MIN_DB = 10.0
 
 # Ab dieser Mausbewegung (Pixel) ist ein Klick ein Ziehen
 DRAG_THRESHOLD_PIXELS = 4
@@ -1877,10 +1879,11 @@ class SpectrogramWidget(QWidget):
         if high - low < 3 or band.sum() < 3:
             return
 
-        window = reference.db[low:high][:, band]
-        vmin, vmax = color_limits(window)
-        level = vmin + REFERENCE_CONTOUR_LEVEL * (vmax - vmin)
-        values = smooth(window)
+        values = reference.excess[low:high][:, band]
+        level = max(
+            REFERENCE_CONTOUR_MIN_DB,
+            REFERENCE_CONTOUR_LEVEL * float(np.percentile(values, 99.9)),
+        )
 
         if values.max() <= level:
             return
@@ -2209,8 +2212,9 @@ def reference_candidates(recordings):
     """
     Aufnahmen aus der xeno-canto-Antwort -> (Kandidaten, Anzahl gesperrter).
 
-    Sortierung: Qualität, ohne Hintergrundarten zuerst, Deutschland zuerst,
-    dann kürzere Aufnahmen (schneller geladen, Ruf leichter zu finden).
+    Sortierung: Qualität, typische Laute vor untypischen (aberrant,
+    Nachahmung), ohne Hintergrundarten zuerst, 5–90 s lang (schnell geladen,
+    Ruf leicht zu finden), Deutschland zuerst, Länge.
     """
 
     candidates = []
@@ -2254,11 +2258,16 @@ def reference_candidates(recordings):
 
     def sort_key(candidate):
         length = candidate["length"]
+        atypical = any(
+            word in candidate["type"].lower()
+            for word in ("aberrant", "imitation", "mimicry")
+        )
         return (
             REFERENCE_QUALITY_ORDER.get(candidate["q"], 5),
+            1 if atypical else 0,
             1 if candidate["also"] else 0,
+            0 if 5 <= length <= 90 else 1,
             0 if candidate["cnt"] == "Germany" else 1,
-            0 if 0 < length <= 90 else 1,
             length,
         )
 
@@ -2606,10 +2615,46 @@ ReferenceData = namedtuple(
 )
 
 
-def noise_excess(db):
-    """Pegel über dem Rauschteppich (Median je Frequenz), negative Werte = 0."""
+def box_smooth(values, frames=7, bins=3):
+    """
+    Gleitender Mittelwert über frames Zeitschritte (~35 ms) und bins
+    Frequenzstufen – über kumulierte Summen, also auch für lange Aufnahmen
+    schnell.
+    """
 
-    return np.maximum(db - np.median(db, axis=0, keepdims=True), 0.0)
+    out = np.asarray(values, dtype=np.float64)
+
+    for axis, size in ((0, frames), (1, bins)):
+
+        if size <= 1 or out.shape[axis] < size:
+            continue
+
+        pad = [(0, 0), (0, 0)]
+        pad[axis] = (size // 2, size - 1 - size // 2)
+        padded = np.pad(out, pad, mode="edge")
+
+        cumulative = np.cumsum(padded, axis=axis)
+        zero = np.zeros_like(np.take(cumulative, [0], axis=axis))
+        cumulative = np.concatenate([zero, cumulative], axis=axis)
+
+        n = out.shape[axis]
+        out = (
+            np.take(cumulative, np.arange(size, size + n), axis=axis)
+            - np.take(cumulative, np.arange(0, n), axis=axis)
+        ) / size
+
+    return out
+
+
+def noise_excess(db):
+    """
+    Pegel über dem Rauschteppich in dB, geglättet. Der Rauschteppich ist der
+    Median je Frequenz – gleichmäßiges Rauschen (Wind, Verkehr) fällt so
+    heraus, auch wenn es lauter ist als der Ruf.
+    """
+
+    excess = np.maximum(db - np.median(db, axis=0, keepdims=True), 0.0)
+    return box_smooth(excess)
 
 
 def loudest_window(excess, frame_step, freqs, window_seconds):
@@ -2709,19 +2754,6 @@ def best_alignment(target, pattern):
 
     lag = int(np.argmax(correlation))
     return lag, float(max(correlation[lag], 0.0))
-
-
-def smooth(values, size=3):
-    """Gleitender Mittelwert über Zeit und Frequenz (glattere Konturen)."""
-
-    if min(values.shape) < size:
-        return values
-
-    pad = size // 2
-    padded = np.pad(values, pad, mode="edge")
-    windows = np.lib.stride_tricks.sliding_window_view(padded, (size, size))
-
-    return windows.mean(axis=(2, 3))
 
 
 # ============================================================

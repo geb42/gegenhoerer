@@ -180,8 +180,9 @@ Referenzaufnahme der von BirdNET angegebenen Art von
   ist z. B. das „Huhuhu“ des Männchens bei xeno-canto als *song* eingetragen,
   das „Ku-witt“ als *call*.
 - **Aufnahme:** Pro Art stehen bis zu 10 Aufnahmen zur Wahl. Zuerst kommen
-  Qualität A, Aufnahmen ohne Hintergrundarten, Aufnahmen aus Deutschland und
-  kürzere Aufnahmen. Gesucht wird zuerst in Europa, bei zu wenigen Treffern
+  Qualität A, typische Laute (keine „aberrant“-Gesänge oder Nachahmungen),
+  Aufnahmen ohne Hintergrundarten, Aufnahmen von 5 bis 90 Sekunden (laden
+  schnell), Aufnahmen aus Deutschland. Gesucht wird zuerst in Europa, bei zu wenigen Treffern
   weltweit. Die gewählte Aufnahme merkt sich der Player je Art.
 
 Für BirdNET-Klassen ohne Tierart (Motor, Sirene, menschliche Stimme …) gibt
