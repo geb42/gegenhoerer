@@ -13,14 +13,14 @@ pip install -r requirements.txt
 python birdnet_qt_player.py
 ```
 
-`requirements.txt` enthält pandas, numpy, matplotlib, PyQt5 und unter macOS
-das PyObjC-Paket für AVFoundation.
+`requirements.txt` enthält pandas, numpy, matplotlib und PyQt5. Abgespielt
+wird auf allen Systemen über QtMultimedia, das in PyQt5 enthalten ist.
 
-| System  | Wiedergabe                         | Datei anzeigen      | Referenz umwandeln |
-|---------|------------------------------------|---------------------|--------------------|
-| macOS   | AVFoundation (PyObjC)              | Finder              | `afconvert` (eingebaut) |
-| Windows | QtMultimedia (in PyQt5 enthalten)  | Explorer            | `ffmpeg`           |
-| Linux   | QtMultimedia über PulseAudio/PipeWire | Dateimanager (freedesktop) | `ffmpeg` |
+| System  | Tonausgabe (QtMultimedia)  | Datei anzeigen             | Referenz umwandeln      |
+|---------|----------------------------|----------------------------|-------------------------|
+| macOS   | CoreAudio                  | Finder                     | `afconvert` (eingebaut) |
+| Windows | Windows-Audio              | Explorer                   | `ffmpeg`                |
+| Linux   | PulseAudio/PipeWire        | Dateimanager (freedesktop) | `ffmpeg`                |
 
 **Linux:** QtMultimedia aus PyQt5 braucht die PulseAudio-Bibliothek des
 Systems (läuft auch mit PipeWire). Unter Debian/Ubuntu:
@@ -36,7 +36,7 @@ Abspielen, warum keine Wiedergabe möglich ist.
 ab Windows 10 eingebaut. Für Referenzrufe von xeno-canto zusätzlich `ffmpeg`
 installieren (z. B. `winget install ffmpeg`) und in den `PATH` aufnehmen.
 
-Die Wiedergabe unter Linux/Windows liest die WAV-Dateien selbst (8, 16, 24
+Die Wiedergabe liest die WAV-Dateien selbst (8, 16, 24
 oder 32 Bit). Nimmt das Audiogerät die Abtastrate der Aufnahme nicht an
 (z. B. 96 kHz), wird für die Wiedergabe auf 48 bzw. 44,1 kHz umgetastet;
 Spektrogramm und Export nutzen weiter die Originaldatei.

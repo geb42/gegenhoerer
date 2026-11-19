@@ -91,7 +91,6 @@ def test_audio_error_without_device(bp, monkeypatch, tmp_path):
     path = tmp_path / "stille.wav"
     write_wav(path, np.zeros(100), 8000)
 
-    monkeypatch.setattr(bp, "AVAudioPlayer", None)
     monkeypatch.setattr(bp, "QAudioOutput", None)
     monkeypatch.setattr(bp, "QT_MULTIMEDIA_ERROR", "libpulse fehlt")
 

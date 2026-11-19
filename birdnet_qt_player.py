@@ -72,14 +72,8 @@ from PyQt5.QtWidgets import (
 IS_MACOS = sys.platform == "darwin"
 IS_WINDOWS = sys.platform.startswith("win")
 
-# Wiedergabe: unter macOS AVFoundation (PyObjC), sonst QtMultimedia.
-# Fehlt beides, startet der Player trotzdem – nur ohne Ton.
-try:
-    from Foundation import NSURL
-    from AVFoundation import AVAudioPlayer
-except ImportError:
-    NSURL = AVAudioPlayer = None
-
+# Wiedergabe über QtMultimedia (auf allen Systemen). Fehlt es, startet der
+# Player trotzdem – nur ohne Ton.
 try:
     from PyQt5.QtMultimedia import QAudio, QAudioDeviceInfo, QAudioFormat, QAudioOutput
     QT_MULTIMEDIA_ERROR = ""
@@ -1348,65 +1342,11 @@ def open_folder(directory):
 
 
 # ============================================================
-# Wiedergabe: Backends für macOS (AVFoundation) und Linux/Windows (Qt)
+# Wiedergabe über QtMultimedia (macOS, Linux, Windows)
 # ============================================================
 
 class AudioError(Exception):
     """Datei kann nicht abgespielt werden (Meldung für die Statuszeile)."""
-
-
-class AVFoundationBackend:
-    """
-    Wiedergabe über AVAudioPlayer (macOS).
-
-    Hinweis: Bei PyObjC sind duration und currentTime Methoden,
-    also duration() / currentTime() statt duration / currentTime.
-    """
-
-    def __init__(self, filename):
-
-        url = NSURL.fileURLWithPath_(filename)
-        result = AVAudioPlayer.alloc().initWithContentsOfURL_error_(url, None)
-
-        # PyObjC liefert normalerweise (player, error)
-        if isinstance(result, tuple):
-            player = result[0]
-            error = result[1] if len(result) > 1 else None
-        else:
-            player, error = result, None
-
-        if error is not None or player is None:
-            raise AudioError(str(error or "AVAudioPlayer konnte nicht erstellt werden."))
-
-        player.prepareToPlay()
-
-        try:
-            self.duration = float(player.duration())
-        except Exception:
-            self.duration = 0.0
-
-        self.player = player
-
-    def position(self):
-        return float(self.player.currentTime())
-
-    def seek(self, seconds):
-        self.player.setCurrentTime_(float(seconds))
-
-    def play(self):
-        return self.player.play() is not False
-
-    def is_playing(self):
-        return bool(self.player.isPlaying())
-
-    def pause(self):
-        self.player.pause()
-
-    def stop(self):
-        self.player.stop()
-
-    def close(self):
-        self.stop()
 
 
 class WavStream(QIODevice):
@@ -1550,7 +1490,7 @@ def choose_audio_format(device, rate, channels):
 
 
 class QtAudioBackend:
-    """Wiedergabe über QtMultimedia/QAudioOutput (Linux und Windows)."""
+    """Wiedergabe über QtMultimedia/QAudioOutput (macOS, Linux, Windows)."""
 
     def __init__(self, filename):
 
@@ -1656,10 +1596,7 @@ class QtAudioBackend:
 
 
 def create_audio_backend(filename):
-    """Backend für die Plattform: AVFoundation (macOS), sonst QtMultimedia."""
-
-    if AVAudioPlayer is not None and NSURL is not None:
-        return AVFoundationBackend(filename)
+    """Wiedergabe-Backend für eine Datei (in den Tests ersetzbar)."""
 
     return QtAudioBackend(filename)
 

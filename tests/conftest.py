@@ -4,7 +4,7 @@ Gemeinsame Vorbereitung der Tests.
 - Die Tests laufen ohne Bildschirm (QT_QPA_PLATFORM=offscreen) unter
   macOS, Linux und Windows.
 - Die Wiedergabe ist in den Oberflächen-Tests immer ein stiller
-  Platzhalter (statt AVFoundation bzw. QtMultimedia) – es spielt also
+  Platzhalter (statt QtMultimedia) – es spielt also
   nichts ab, ein Audiogerät ist nicht nötig.
 - Einstellungen und Zwischenspeicher landen in einem temporären Ordner,
   nicht in den echten Einstellungen des Players.
