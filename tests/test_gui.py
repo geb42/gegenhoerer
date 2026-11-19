@@ -445,9 +445,353 @@ def test_undo_shortcut_after_key_review(bp, player, examples):
     assert current == row
 
 
+def test_redo_after_undo(bp, player, examples):
+    from PyQt5.QtGui import QKeySequence
+
+    csv = load_motte1(player, examples)
+    row = rows_with_wav(bp, player, "Waldkauz")[0]
+    show_row(player, row)
+    assert not player.redo_button.isEnabled()
+
+    player.table.setFocus()
+    QTest.keyClick(player.table, Qt.Key_S)
+    assert player.df.at[row, bp.REVIEW_COLUMN] == bp.STATUS_CONFIRMED
+
+    QTest.keySequence(player.table, QKeySequence("Ctrl+Z"))
+    assert player.df.at[row, bp.REVIEW_COLUMN] == bp.STATUS_NONE
+    assert player.redo_button.isEnabled()
+
+    # Beide Tastenkombinationen stellen wieder her
+    QTest.keySequence(player.table, QKeySequence("Ctrl+Shift+Z"))
+    assert player.df.at[row, bp.REVIEW_COLUMN] == bp.STATUS_CONFIRMED
+    assert not player.redo_button.isEnabled()
+
+    player.undo_review()
+    QTest.keySequence(player.table, QKeySequence("Ctrl+Y"))
+    assert player.df.at[row, bp.REVIEW_COLUMN] == bp.STATUS_CONFIRMED
+
+    # Gespeichert
+    review = bp.read_review_file(bp.review_file_path(csv))
+    assert (review[bp.REVIEW_COLUMN] == bp.STATUS_CONFIRMED).any()
+
+    # Eine neue Bearbeitung leert Wiederherstellen
+    player.undo_review()
+    QTest.keyClick(player.table, Qt.Key_D)
+    assert not player.redo_stack
+    assert not player.redo_button.isEnabled()
+
+
+def test_corrected_species_is_one_undo_step(bp, player, examples):
+    load_motte1(player, examples)
+    model = player.proxy_model.sourceModel()
+    row = 0
+    column = player.df.columns.get_loc(bp.CORRECTED_COLUMN)
+
+    model.setData(model.index(row, column), "Amsel")
+    QTest.qWait(50)   # automatisches „falsch“ kommt verzögert
+    assert player.df.at[row, bp.REVIEW_COLUMN] == bp.STATUS_REJECTED
+    assert len(player.undo_stack) == 1
+
+    player.undo_review()
+    assert player.df.at[row, bp.CORRECTED_COLUMN] == ""
+    assert player.df.at[row, bp.REVIEW_COLUMN] == bp.STATUS_NONE
+
+    player.redo_review()
+    assert player.df.at[row, bp.CORRECTED_COLUMN] == "Amsel"
+    assert player.df.at[row, bp.REVIEW_COLUMN] == bp.STATUS_REJECTED
+
+
+def test_note_edit_undo(bp, player, examples):
+    load_motte1(player, examples)
+    model = player.proxy_model.sourceModel()
+    column = player.df.columns.get_loc(bp.NOTE_COLUMN)
+
+    model.setData(model.index(3, column), "Regen")
+    player.undo_review()
+    assert player.df.at[3, bp.NOTE_COLUMN] == ""
+    player.redo_review()
+    assert player.df.at[3, bp.NOTE_COLUMN] == "Regen"
+
+
 def test_bto_labels_in_png_header(bp, player, examples):
     player.load_csv(glob.glob(str(examples / "BTO" / "*.csv"))[0])
     player.spectrogram_row = 0
 
     assert player.spectrogram_header()["details"].startswith("BTO-Score 0,91")
     assert player.spectrogram.source_label == "BTO"
+
+
+# ------------------------------------------------------------
+# Mehrere CSV-Dateien
+# ------------------------------------------------------------
+
+def load_both(player, examples):
+    from conftest import MOTTE2_CSV
+
+    first = str(examples / MOTTE1_CSV)
+    second = str(examples / MOTTE2_CSV)
+    player.load_csvs([first, second])
+    return first, second
+
+
+def test_multiple_csvs_in_one_table(bp, player, examples):
+    first, second = load_both(player, examples)
+
+    count1 = len(pd.read_csv(first))
+    count2 = len(pd.read_csv(second))
+
+    assert len(player.df) == count1 + count2
+    assert len(player.sources) == 2
+    assert "aus 2 CSV-Dateien" in player.status_label.text()
+
+    # Spalten „Quelle“ und „Recorder“ werden gezeigt, interne nicht
+    columns = player.df.columns
+    assert not player.table.isColumnHidden(columns.get_loc(bp.SOURCE_COLUMN))
+    assert not player.table.isColumnHidden(columns.get_loc(bp.RECORDER_COLUMN))
+    assert player.table.isColumnHidden(columns.get_loc(bp.SOURCE_INDEX_COLUMN))
+    assert set(player.df[bp.RECORDER_COLUMN]) == {"MOTTE1", "MOTTE2"}
+
+    # Prüfung landet in der Prüfdatei der jeweiligen CSV
+    model = player.proxy_model.sourceModel()
+    column = columns.get_loc(bp.REVIEW_COLUMN)
+    model.setData(model.index(0, column), bp.STATUS_CONFIRMED)
+    model.setData(model.index(count1, column), bp.STATUS_REJECTED)
+
+    review1 = bp.read_review_file(bp.review_file_path(first))
+    review2 = bp.read_review_file(bp.review_file_path(second))
+    assert list(review1[bp.REVIEW_COLUMN]) == [bp.STATUS_CONFIRMED]
+    assert list(review2[bp.REVIEW_COLUMN]) == [bp.STATUS_REJECTED]
+
+    # Einzeln wieder geöffnet: Prüfungen sind da
+    player.load_csv(second)
+    assert len(player.df) == count2
+    assert player.df.at[0, bp.REVIEW_COLUMN] == bp.STATUS_REJECTED
+    assert player.table.isColumnHidden(columns.get_loc(bp.SOURCE_COLUMN))
+
+
+def test_add_csv_keeps_open_ones(bp, player, examples, monkeypatch):
+    from conftest import MOTTE2_CSV
+
+    load_motte1(player, examples)
+    count1 = len(player.df)
+
+    second = str(examples / MOTTE2_CSV)
+    monkeypatch.setattr(
+        bp.QFileDialog, "getOpenFileNames", staticmethod(lambda *a, **k: ([second], ""))
+    )
+    player.add_csv()
+    assert len(player.sources) == 2
+    assert len(player.df) > count1
+
+    # Dieselbe Datei noch einmal: nichts ändert sich
+    player.add_csv()
+    assert len(player.sources) == 2
+    assert "bereits geöffnet" in player.status_label.text()
+
+
+# ------------------------------------------------------------
+# Standort und Sonne
+# ------------------------------------------------------------
+
+MUNICH = {"lat": 48.137, "lon": 11.575, "timezone": "UTC+1"}
+
+
+def fake_tiles(calls):
+    """Kachel-Lader ohne Internet: graues PNG."""
+
+    from PyQt5.QtGui import QImage
+
+    def fetch(z, x, y, path):
+        calls.append((z, x, y))
+        image = QImage(256, 256, QImage.Format_RGB32)
+        image.fill(0x999999)
+        return image.save(path, "PNG")
+
+    return fetch
+
+
+def test_location_dialog_click_and_text(bp, player, examples, monkeypatch, qapp):
+    from PyQt5.QtCore import QPoint
+
+    load_both(player, examples)
+    calls = []
+    player.tile_fetcher = fake_tiles(calls)
+
+    captured = {}
+
+    def run(dialog):
+        captured["dialog"] = dialog
+        dialog.show()
+        qapp.processEvents()
+
+        # Zeitzone aus dem WAV-Kommentar von AudioMoth
+        assert dialog.timezone_combo.currentText() == "UTC+1"
+
+        # Koordinaten als Text (Komma als Dezimalzeichen)
+        dialog.coordinates_edit.setText("48,137; 11,575")
+        dialog.coordinates_edit.textEdited.emit("48,137; 11,575")
+        assert dialog.locations()[dialog.current]["lat"] == pytest.approx(48.137)
+
+        # Für alle übernehmen, dann den zweiten Recorder per Klick in die Karte
+        dialog.copy_to_all()
+        dialog.recorder_list.setCurrentRow(1)
+        QTest.mouseClick(dialog.map, Qt.LeftButton, pos=QPoint(200, 150))
+        wait_until(lambda: calls)
+        return QDialog.Accepted
+
+    monkeypatch.setattr(bp.LocationDialog, "exec_", run)
+    player.edit_locations()
+
+    locations = player.locations
+    assert set(locations) == {"MOTTE1", "MOTTE2"}
+    assert locations["MOTTE1"]["lat"] == pytest.approx(48.137)
+    assert locations["MOTTE2"] != locations["MOTTE1"]
+
+    # Gespeichert je CSV, nur deren Recorder
+    first, second = (source.path for source in player.sources)
+    assert set(bp.read_location_file(bp.location_file_path(first))) == {"MOTTE1"}
+    assert set(bp.read_location_file(bp.location_file_path(second))) == {"MOTTE2"}
+
+    # Spalte „Sonne“ ist gefüllt und sichtbar
+    assert (player.df[bp.SUN_COLUMN] != "").all()
+    assert not player.table.isColumnHidden(player.df.columns.get_loc(bp.SUN_COLUMN))
+
+
+def test_sun_column_after_reload_and_in_chart_and_export(bp, player, examples):
+    first = str(examples / MOTTE1_CSV)
+    bp.write_location_file(bp.location_file_path(first), {"MOTTE1": MUNICH})
+
+    player.load_csv(first)
+    sun = player.df[bp.SUN_COLUMN]
+    assert (sun != "").all()
+    assert sun.str.match(r"^S[UA] [+−]\d+:\d\d$").all()
+
+    # Sortierung nach Minuten seit Sonnenuntergang
+    model = player.proxy_model.sourceModel()
+    column = player.df.columns.get_loc(bp.SUN_COLUMN)
+    row = int(player.df[bp.SUN_AFTER_SUNSET_COLUMN].idxmax())
+    assert model.data(model.index(row, column), bp.SORT_ROLE) == player.df.at[
+        row, bp.SUN_AFTER_SUNSET_COLUMN
+    ]
+    assert "Sonnenuntergang" in model.data(model.index(row, column), Qt.ToolTipRole)
+
+    # Diagramm: Nacht hinterlegt, Linien und Beschriftung SU/SA
+    for axis in ("datetime", "night"):
+        settings = bp.ChartSettings()
+        settings.time_axis = axis
+        player.show_chart(settings)
+        ax = player.chart_window.figure.axes[0]
+        assert ax.patches, axis          # axvspan
+        if axis == "night":
+            texts = [t.get_text() for t in ax.texts]
+            assert any(t.startswith("SU ") for t in texts)
+            assert any(t.startswith("SA ") for t in texts)
+
+    settings.show_sun = False
+    player.show_chart(settings)
+    assert not player.chart_window.figure.axes[0].patches
+    player.close_chart_window()
+
+    # Export-CSV enthält Sonnenbezug in Minuten
+    rows = player.df.index[:5]
+    targets = pd.Series(["x.WAV"] * len(player.df), index=player.df.index)
+    out = str(examples / "export.csv")
+    bp.write_export_csv(player.raw_df, player.df, rows, targets, out)
+    exported = pd.read_csv(out)
+    assert {bp.SUN_COLUMN, bp.SUN_AFTER_SUNSET_COLUMN, bp.SUN_BEFORE_SUNRISE_COLUMN} <= set(exported.columns)
+
+
+def test_without_location_no_sun(bp, player, examples):
+    load_motte1(player, examples)
+
+    assert (player.df[bp.SUN_COLUMN] == "").all()
+    assert player.table.isColumnHidden(player.df.columns.get_loc(bp.SUN_COLUMN))
+    assert "Standort" in player.status_label.text()
+
+    player.show_chart(bp.ChartSettings())
+    assert not player.chart_window.figure.axes[0].patches
+    player.close_chart_window()
+
+
+def test_tile_map_offline_hint(bp, qapp, tmp_path):
+    from PyQt5.QtGui import QImage
+
+    tile_map = bp.TileMap(str(tmp_path / "tiles"), fetcher=lambda *a: False)
+    tile_map.resize(400, 300)
+    tile_map.show()
+    qapp.processEvents()
+
+    wait_until(lambda: tile_map.failed and not tile_map.pending)
+    image = QImage(tile_map.size(), QImage.Format_ARGB32)
+    tile_map.render(image)   # zeichnet den Hinweis ohne Fehler
+    tile_map.close()
+
+
+def test_location_file_save_and_load(bp, player, examples, monkeypatch, tmp_path, messages):
+    load_both(player, examples)
+    player.tile_fetcher = fake_tiles([])
+    project_file = str(tmp_path / "Projekt")   # ohne Endung -> .json
+
+    def make_dialog(locations):
+        return bp.LocationDialog(
+            player.recorder_names(), {}, locations, player.guess_file_timezone,
+            str(tmp_path / "tiles"), tile_fetcher=player.tile_fetcher,
+        )
+
+    # Speichern
+    dialog = make_dialog({"MOTTE1": MUNICH, "MOTTE2": dict(MUNICH, lat=48.2)})
+    monkeypatch.setattr(
+        bp.QFileDialog, "getSaveFileName", staticmethod(lambda *a, **k: (project_file, ""))
+    )
+    dialog.save_to_file()
+    assert bp.read_location_file(project_file + ".json")["MOTTE2"]["lat"] == 48.2
+
+    # Laden in einen leeren Dialog: Zuordnung über den Recorder
+    dialog = make_dialog({})
+    monkeypatch.setattr(
+        bp.QFileDialog, "getOpenFileName",
+        staticmethod(lambda *a, **k: (project_file + ".json", "")),
+    )
+    dialog.load_from_file()
+    assert set(dialog.locations()) == {"MOTTE1", "MOTTE2"}
+    assert "2 Standorte übernommen" in dialog.coordinates_hint.text()
+
+    # Datei mit einem fremden Recorder: nach Rückfrage für alle übernehmen
+    other = str(tmp_path / "anders.json")
+    bp.write_location_file(other, {"AM42": MUNICH})
+    monkeypatch.setattr(
+        bp.QFileDialog, "getOpenFileName", staticmethod(lambda *a, **k: (other, ""))
+    )
+    dialog = make_dialog({})
+    dialog.load_from_file()            # Rückfrage: „Nein“ (Fixture messages)
+    assert dialog.locations() == {}
+    assert messages[-1][0] == "question"
+
+    monkeypatch.setattr(
+        bp.QMessageBox, "question", staticmethod(lambda *a, **k: bp.QMessageBox.Yes)
+    )
+    dialog.load_from_file()
+    assert set(dialog.locations()) == {"MOTTE1", "MOTTE2"}
+
+
+def test_export_keeps_recorder_and_locations(bp, player, examples, tmp_path):
+    first = str(examples / MOTTE1_CSV)
+    bp.write_location_file(bp.location_file_path(first), {"MOTTE1": MUNICH})
+    player.load_csv(first)
+
+    rows = player.df.index[:10]
+    # Unterordner pro Art: Pfad ohne Recorder-Ordner
+    targets = pd.Series(
+        [os.path.join("Waldkauz", os.path.basename(f)) for f in player.df["File"]],
+        index=player.df.index,
+    )
+    out = str(tmp_path / "export.csv")
+    bp.write_export_csv(player.raw_df, player.df, rows, targets, out, player.locations)
+
+    assert bp.read_location_file(bp.location_file_path(out)) == {"MOTTE1": MUNICH}
+    assert set(pd.read_csv(out)[bp.RECORDER_COLUMN]) == {"MOTTE1"}
+
+    # Wieder geöffnet: Recorder aus der Spalte, Sonne sofort da
+    player.load_csv(out)
+    assert set(player.df[bp.RECORDER_COLUMN]) == {"MOTTE1"}
+    assert (player.df[bp.SUN_COLUMN] != "").all()

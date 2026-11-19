@@ -1,5 +1,6 @@
 import sys
 import os
+import queue
 import re
 import html
 import json
@@ -36,7 +37,9 @@ from PyQt5.QtCore import (
     QUrl,
     pyqtSignal,
 )
-from PyQt5.QtGui import QColor, QDesktopServices, QFont, QFontMetrics, QKeySequence
+from PyQt5.QtGui import (
+    QColor, QDesktopServices, QFont, QFontMetrics, QKeySequence, QPainter, QPen, QPixmap,
+)
 from PyQt5.QtWidgets import (
     QAction,
     QApplication,
@@ -62,6 +65,7 @@ from PyQt5.QtWidgets import (
     QButtonGroup,
     QShortcut,
     QSplitter,
+    QToolButton,
     QStyledItemDelegate,
     QTableView,
     QToolBar,
@@ -185,6 +189,17 @@ NAVIGATION_KEYS = {
     Qt.Key_G: 1,
 }
 
+# Rückgängig / Wiederherstellen. Qt bindet bei QShortcut nur die erste
+# Taste einer Standardkombination, deshalb werden alle üblichen einzeln
+# eingetragen (auf dem Mac wird Ctrl zu ⌘).
+UNDO_KEYS = [QKeySequence("Ctrl+Z")]
+REDO_KEYS = [QKeySequence("Ctrl+Shift+Z"), QKeySequence("Ctrl+Y")]
+
+
+def changes_text(count):
+    return "1 Änderung" if count == 1 else f"{count} Änderungen"
+
+
 # Prüfdatei neben der CSV: "<CSV-Name>.pruefung.csv"
 REVIEW_FILE_SUFFIX = ".pruefung.csv"
 
@@ -194,19 +209,50 @@ REVIEW_FILE_SUFFIX = ".pruefung.csv"
 REVIEW_KEY_COLUMNS = ["File", "Start (s)", "End (s)", "Scientific name"]
 REVIEW_FILE_COLUMNS = REVIEW_KEY_COLUMNS + ["Common name", "Confidence"] + REVIEW_COLUMNS
 
-# Spaltenreihenfolge in der Tabelle
+# Mehrere CSVs: Name der CSV je Erkennung (Anzeige) und Nummer (intern)
+SOURCE_COLUMN = "Quelle"
+SOURCE_INDEX_COLUMN = "_Quelle"
+# Recorder bzw. Standort (Ordnername über den Tagesordnern, z. B. MOTTE1)
+RECORDER_COLUMN = "Recorder"
+
+# Spaltenreihenfolge in der Tabelle; die Sonnen-Spalten werden in
+# prepare_dataframe angehängt (siehe SUN_COLUMNS, nicht angezeigt)
 DISPLAY_COLUMNS = [
     "Start (s)",
     "End (s)",
     "Scientific name",
     "Common name",
     "Confidence",
+    "Sonne",
     REVIEW_COLUMN,
     CORRECTED_COLUMN,
     NOTE_COLUMN,
     "File",
     "File datetime",
+    SOURCE_COLUMN,
+    RECORDER_COLUMN,
 ]
+
+
+class CsvSource:
+    """Eine geöffnete CSV: Rohdaten, Prüf- und Standortdatei, Zeilenbereich."""
+
+    def __init__(self, path, label="BirdNET"):
+        self.path = path
+        self.name = os.path.splitext(os.path.basename(path))[0]
+        self.label = label             # "BirdNET" oder "BTO"
+        self.note = ""                 # Hinweis für die Statuszeile
+        self.raw = pd.DataFrame()
+        self.df = pd.DataFrame()
+        self.keys = []
+        self.review_path = None        # None: Prüfdatei unlesbar, nicht speichern
+        self.unmatched = pd.DataFrame()
+        self.matched = 0
+        self.save_failed = False
+        self.locations = {}
+        self.location_ok = True        # False: Standortdatei unlesbar
+        self.start = 0                 # Zeilen start … stop-1 in der Tabelle
+        self.stop = 0
 
 # Sekunden, die vor dem BirdNET-Segment mit abgespielt werden
 PRE_ROLL_SECONDS = 1.0
@@ -617,6 +663,374 @@ def recorder_name(path):
     return parts[-1] if parts else ""
 
 
+# ============================================================
+# Standort des Recorders, Sonnenauf- und -untergang
+# ============================================================
+
+# Standortdatei neben der CSV: "<CSV-Name>.standorte.json", je Recorder
+# (Ordnername, z. B. MOTTE1) Breite, Länge und Zeitzone der Dateinamen:
+# {"MOTTE1": {"lat": 48.137, "lon": 11.575, "timezone": "UTC+1"}}
+LOCATION_FILE_SUFFIX = ".standorte.json"
+
+# AudioMoth schreibt ohne Einstellung UTC in die Dateinamen
+DEFAULT_FILE_TIMEZONE = "UTC"
+
+# Spalten zur Sonne: Anzeige (näherer Bezug) und Werte in Minuten
+SUN_COLUMN = "Sonne"
+SUN_AFTER_SUNSET_COLUMN = "Min. nach SU"
+SUN_BEFORE_SUNRISE_COLUMN = "Min. vor SA"
+# Ortszeit (wie die Dateinamen) von Sonnenuntergang und -aufgang der Nacht
+SUNSET_COLUMN = "Sonnenuntergang"
+SUNRISE_COLUMN = "Sonnenaufgang"
+SUN_COLUMNS = [
+    SUN_AFTER_SUNSET_COLUMN, SUN_BEFORE_SUNRISE_COLUMN, SUNSET_COLUMN, SUNRISE_COLUMN,
+]
+
+# Sonnenmittelpunkt 50 Bogenminuten unter dem Horizont (Refraktion und
+# Sonnenradius) – wie in Kalendern und Wetterdiensten
+SUN_ALTITUDE = -0.833
+
+
+def location_file_path(csv_path):
+    return os.path.splitext(csv_path)[0] + LOCATION_FILE_SUFFIX
+
+
+def read_location_file(path):
+    """Standorte aus der Datei ({} wenn es keine gibt). Ungültige Einträge entfallen."""
+
+    if not os.path.exists(path):
+        return {}
+
+    with open(path, encoding="utf-8") as f:
+        data = json.load(f)
+
+    locations = {}
+
+    for recorder, entry in (data.items() if isinstance(data, dict) else ()):
+        try:
+            lat = float(entry["lat"])
+            lon = float(entry["lon"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if not (-90 <= lat <= 90 and -180 <= lon <= 180):
+            continue
+        timezone = str(entry.get("timezone") or DEFAULT_FILE_TIMEZONE)
+        locations[str(recorder)] = {"lat": lat, "lon": lon, "timezone": timezone}
+
+    return locations
+
+
+def write_location_file(path, locations):
+    """Atomar schreiben; keine Standorte -> Datei entfernen."""
+
+    if not locations:
+        if os.path.exists(path):
+            os.remove(path)
+        return
+
+    temporary = path + ".tmp"
+
+    with open(temporary, "w", encoding="utf-8") as f:
+        json.dump(locations, f, ensure_ascii=False, indent=2, sort_keys=True)
+
+    os.replace(temporary, path)
+
+
+UTC_OFFSET_REGEX = re.compile(r"^\s*(?:UTC|GMT)?\s*(?:([+-−])\s*(\d{1,2})(?::?(\d{2}))?)?\s*$", re.I)
+
+
+def parse_utc_offset(text):
+    """„UTC“, „UTC+1“, „UTC+05:30“, „+2“ -> timedelta; None, wenn unlesbar."""
+
+    match = UTC_OFFSET_REGEX.match(str(text or ""))
+
+    if not match or not str(text).strip():
+        return None
+
+    sign, hours, minutes = match.groups()
+
+    if sign is None:
+        return timedelta(0)
+
+    offset = timedelta(hours=int(hours), minutes=int(minutes or 0))
+
+    if offset > timedelta(hours=14):
+        return None
+
+    return -offset if sign in "-−" else offset
+
+
+def format_utc_offset(offset):
+    """timedelta -> „UTC“, „UTC+1“, „UTC+5:30“."""
+
+    minutes = int(round(offset.total_seconds() / 60))
+
+    if minutes == 0:
+        return "UTC"
+
+    sign = "+" if minutes > 0 else "-"
+    hours, rest = divmod(abs(minutes), 60)
+
+    return f"UTC{sign}{hours}" + (f":{rest:02d}" if rest else "")
+
+
+_NUMBER = r"[+-]?\d{1,3}(?:[.,]\d+)?"
+_DMS_REGEX = re.compile(
+    r"(\d{1,3})\s*[°º]\s*(?:(\d{1,2}(?:[.,]\d+)?)\s*['′’]\s*)?"
+    r"(?:(\d{1,2}(?:[.,]\d+)?)\s*(?:\"|″|''|”)\s*)?([NSEOW])",
+    re.I,
+)
+
+
+def _float(text):
+    return float(text.replace(",", "."))
+
+
+def parse_coordinates(text):
+    """
+    Koordinaten aus Text oder Kartenlink -> (Breite, Länge) oder None.
+
+    Versteht u. a. „48.137, 11.575“, „48,137 11,575“, „48,137; 11,575“,
+    „48°08'13"N 11°34'30"E“ sowie Links von Google Maps („@48.137,11.575,15z“,
+    „?q=48.137,11.575“) und OpenStreetMap („#map=15/48.137/11.575“,
+    „mlat=…&mlon=…“).
+    """
+
+    text = str(text or "").strip()
+
+    if not text:
+        return None
+
+    candidates = []
+
+    # OpenStreetMap
+    match = re.search(r"mlat=(" + _NUMBER + r").*?mlon=(" + _NUMBER + ")", text)
+    if match:
+        candidates.append((match.group(1), match.group(2)))
+    match = re.search(r"map=\d+(?:\.\d+)?/(" + _NUMBER + ")/(" + _NUMBER + ")", text)
+    if match:
+        candidates.append((match.group(1), match.group(2)))
+
+    # Google Maps
+    match = re.search(r"@(" + _NUMBER + r"),(" + _NUMBER + r")", text)
+    if match:
+        candidates.append((match.group(1), match.group(2)))
+    match = re.search(r"[?&](?:q|query|ll|center)=(" + _NUMBER + r")(?:,|%2C)\s*(" + _NUMBER + ")", text)
+    if match:
+        candidates.append((match.group(1), match.group(2)))
+
+    # Grad, Minuten, Sekunden mit Himmelsrichtung
+    dms = _DMS_REGEX.findall(text)
+    if len(dms) == 2:
+        values = {}
+        for degrees, minutes, seconds, direction in dms:
+            value = int(degrees) + _float(minutes or "0") / 60 + _float(seconds or "0") / 3600
+            direction = direction.upper()
+            if direction in "SW":
+                value = -value
+            values["lat" if direction in "NS" else "lon"] = value
+        if len(values) == 2:
+            candidates.append((values["lat"], values["lon"]))
+
+    # Zwei Dezimalzahlen: mit Punkt (Komma trennt), mit Komma (Leerzeichen
+    # oder Semikolon trennt)
+    if not candidates:
+        match = re.fullmatch(
+            r"\(?\s*([+-]?\d{1,3}(?:\.\d+)?)\s*[,;\s]\s*([+-]?\d{1,3}(?:\.\d+)?)\s*\)?", text
+        )
+        if not match:
+            match = re.fullmatch(
+                r"\s*([+-]?\d{1,3}(?:,\d+)?)\s*(?:;|\s)\s*([+-]?\d{1,3}(?:,\d+)?)\s*", text
+            )
+        if match:
+            candidates.append((match.group(1), match.group(2)))
+
+    for lat, lon in candidates:
+        try:
+            lat = _float(lat) if isinstance(lat, str) else float(lat)
+            lon = _float(lon) if isinstance(lon, str) else float(lon)
+        except ValueError:
+            continue
+        if -90 <= lat <= 90 and -180 <= lon <= 180:
+            return lat, lon
+
+    return None
+
+
+def format_coordinates(lat, lon):
+    return f"{lat:.5f}, {lon:.5f}"
+
+
+def _julian_day(day):
+    """Julianisches Datum um 0 Uhr UTC des Tages."""
+    return day.toordinal() + 1721424.5
+
+
+def _sun_declination_equation_of_time(julian_day):
+    """Deklination (Grad) und Zeitgleichung (Minuten) nach NOAA."""
+
+    t = (julian_day - 2451545.0) / 36525.0
+
+    mean_longitude = (280.46646 + t * (36000.76983 + t * 0.0003032)) % 360
+    mean_anomaly = 357.52911 + t * (35999.05029 - 0.0001537 * t)
+    eccentricity = 0.016708634 - t * (0.000042037 + 0.0000001267 * t)
+
+    m = math.radians(mean_anomaly)
+    center = (
+        math.sin(m) * (1.914602 - t * (0.004817 + 0.000014 * t))
+        + math.sin(2 * m) * (0.019993 - 0.000101 * t)
+        + math.sin(3 * m) * 0.000289
+    )
+
+    omega = math.radians(125.04 - 1934.136 * t)
+    apparent_longitude = math.radians(mean_longitude + center - 0.00569 - 0.00478 * math.sin(omega))
+
+    mean_obliquity = 23 + (26 + (21.448 - t * (46.815 + t * (0.00059 - t * 0.001813))) / 60) / 60
+    obliquity = math.radians(mean_obliquity + 0.00256 * math.cos(omega))
+
+    declination = math.degrees(math.asin(math.sin(obliquity) * math.sin(apparent_longitude)))
+
+    y = math.tan(obliquity / 2) ** 2
+    l0 = math.radians(mean_longitude)
+    equation_of_time = 4 * math.degrees(
+        y * math.sin(2 * l0)
+        - 2 * eccentricity * math.sin(m)
+        + 4 * eccentricity * y * math.sin(m) * math.cos(2 * l0)
+        - 0.5 * y * y * math.sin(4 * l0)
+        - 1.25 * eccentricity * eccentricity * math.sin(2 * m)
+    )
+
+    return declination, equation_of_time
+
+
+def _sun_event_minutes(day, lat, lon, rising):
+    """Minuten nach 0 Uhr UTC für Aufgang/Untergang; None bei Polartag/-nacht."""
+
+    minutes = 720.0
+
+    for _ in range(3):
+        declination, equation_of_time = _sun_declination_equation_of_time(
+            _julian_day(day) + minutes / 1440
+        )
+        phi = math.radians(lat)
+        delta = math.radians(declination)
+        cos_hour_angle = (
+            math.sin(math.radians(SUN_ALTITUDE)) - math.sin(phi) * math.sin(delta)
+        ) / (math.cos(phi) * math.cos(delta))
+
+        if not -1 <= cos_hour_angle <= 1:
+            return None
+
+        hour_angle = math.degrees(math.acos(cos_hour_angle))
+        if rising:
+            hour_angle = -hour_angle
+        minutes = 720 - 4 * (lon - hour_angle) - equation_of_time
+
+    return minutes
+
+
+def sun_times_utc(day, lat, lon):
+    """
+    Sonnenaufgang und -untergang eines Kalendertags (datetime.date) in UTC
+    als datetime ohne Zeitzone; None bei Polartag bzw. Polarnacht.
+    Genauigkeit etwa eine Minute (NOAA-Verfahren).
+    """
+
+    midnight = datetime(day.year, day.month, day.day)
+    result = []
+
+    for rising in (True, False):
+        minutes = _sun_event_minutes(day, lat, lon, rising)
+        result.append(None if minutes is None else midnight + timedelta(minutes=minutes))
+
+    return tuple(result)
+
+
+def format_sun_offset(minutes, event):
+    """(45, "SU") -> „SU +0:45“, (-80, "SA") -> „SA −1:20“."""
+
+    total = int(round(minutes))
+    sign = "+" if total >= 0 else "−"
+    hours, rest = divmod(abs(total), 60)
+
+    return f"{event} {sign}{hours}:{rest:02d}"
+
+
+def sun_columns(times, recorders, locations):
+    """
+    Sonnenbezug je Erkennung.
+
+    times: Rufzeit (Ortszeit der Dateinamen, ohne Zeitzone), recorders:
+    Recorder je Zeile, locations: {Recorder: {"lat", "lon", "timezone"}}.
+    Bezug ist die Nacht von 12 bis 12 Uhr: Sonnenuntergang am Abend,
+    Sonnenaufgang am Morgen danach.
+
+    Rückgabe: DataFrame mit SUN_COLUMN (Text, näherer Bezug),
+    SUN_AFTER_SUNSET_COLUMN, SUN_BEFORE_SUNRISE_COLUMN (Minuten, positiv =
+    nach Untergang bzw. vor Aufgang), SUNSET_COLUMN, SUNRISE_COLUMN.
+    """
+
+    count = len(times)
+    text = [""] * count
+    after_sunset = np.full(count, np.nan)
+    before_sunrise = np.full(count, np.nan)
+    sunsets = [pd.NaT] * count
+    sunrises = [pd.NaT] * count
+
+    times = pd.Series(pd.to_datetime(times, errors="coerce")).reset_index(drop=True)
+    recorders = pd.Series(recorders).reset_index(drop=True)
+    nights = (times - pd.Timedelta(hours=12)).dt.date
+
+    cache = {}
+
+    for i in range(count):
+
+        time = times.iat[i]
+        location = locations.get(recorders.iat[i])
+
+        if pd.isna(time) or not location:
+            continue
+
+        offset = parse_utc_offset(location.get("timezone"))
+        if offset is None:
+            continue
+
+        night = nights.iat[i]
+        key = (location["lat"], location["lon"], offset, night)
+
+        if key not in cache:
+            _rise, sunset = sun_times_utc(night, location["lat"], location["lon"])
+            sunrise, _set = sun_times_utc(night + timedelta(days=1), location["lat"], location["lon"])
+            cache[key] = (
+                None if sunset is None else pd.Timestamp(sunset + offset),
+                None if sunrise is None else pd.Timestamp(sunrise + offset),
+            )
+
+        sunset, sunrise = cache[key]
+
+        if sunset is not None:
+            after_sunset[i] = (time - sunset).total_seconds() / 60
+            sunsets[i] = sunset
+        if sunrise is not None:
+            before_sunrise[i] = (sunrise - time).total_seconds() / 60
+            sunrises[i] = sunrise
+
+        if sunset is not None and (
+            sunrise is None or abs(after_sunset[i]) <= abs(before_sunrise[i])
+        ):
+            text[i] = format_sun_offset(after_sunset[i], "SU")
+        elif sunrise is not None:
+            text[i] = format_sun_offset(-before_sunrise[i], "SA")
+
+    return pd.DataFrame({
+        SUN_COLUMN: text,
+        SUN_AFTER_SUNSET_COLUMN: np.round(after_sunset, 1),
+        SUN_BEFORE_SUNRISE_COLUMN: np.round(before_sunrise, 1),
+        SUNSET_COLUMN: pd.to_datetime(pd.Series(sunsets, dtype="object")),
+        SUNRISE_COLUMN: pd.to_datetime(pd.Series(sunrises, dtype="object")),
+    })
+
+
 # Spalten der Prüfung der Erkennungen: "Prüfung" ist leer (= ungeprüft) oder
 # "bestätigt" / "falsch" / "unsicher", dazu ggf. eine korrigierte Art.
 # Fehlen die Spalten, gilt die Erkennung als ungeprüft.
@@ -944,6 +1358,18 @@ class PandasModel(QAbstractTableModel):
         if self._status is not None:
             self._writable.add(self._status)
 
+        # Sonne: sortiert nach Minuten seit Sonnenuntergang, Tooltip mit
+        # Untergang und Aufgang
+        self._sun = self._headers.index(SUN_COLUMN) if SUN_COLUMN in self._headers else None
+        self._sun_sort = (
+            self._headers.index(SUN_AFTER_SUNSET_COLUMN)
+            if SUN_AFTER_SUNSET_COLUMN in self._headers else None
+        )
+        self._sun_times = [
+            self._headers.index(c) for c in (SUNSET_COLUMN, SUNRISE_COLUMN)
+            if c in self._headers
+        ]
+
         # Markierung „⚠ nicht auf der Artenliste“ (Plausibilität)
         self._flag_column = None
         self._flagged = frozenset()
@@ -1003,6 +1429,8 @@ class PandasModel(QAbstractTableModel):
         if role == SORT_ROLE:
             if column == self._status:
                 return REVIEW_SORT_ORDER.get(value, len(REVIEW_SORT_ORDER))
+            if column == self._sun and self._sun_sort is not None:
+                value = self._columns[self._sun_sort][index.row()]
             # None landet beim Sortieren immer am Ende
             return None if is_missing(value) else value
 
@@ -1012,6 +1440,15 @@ class PandasModel(QAbstractTableModel):
 
         if role == Qt.ToolTipRole and column in self._editable and value:
             return str(value)
+
+        if role == Qt.ToolTipRole and column == self._sun and value and len(self._sun_times) == 2:
+            sunset, sunrise = (self._columns[c][index.row()] for c in self._sun_times)
+            parts = []
+            if not pd.isna(sunset):
+                parts.append(f"Sonnenuntergang {sunset:%d.%m. %H:%M}")
+            if not pd.isna(sunrise):
+                parts.append(f"Sonnenaufgang {sunrise:%d.%m. %H:%M}")
+            return "\n".join(parts) + "\n(Uhrzeit wie in den Dateinamen)"
 
         if role == Qt.TextAlignmentRole:
             return Qt.AlignLeft | Qt.AlignVCenter
@@ -1079,6 +1516,11 @@ class PandasModel(QAbstractTableModel):
     def headerData(self, section, orientation, role=Qt.DisplayRole):
 
         if orientation == Qt.Horizontal and role == Qt.ToolTipRole:
+            if section == self._sun:
+                return (
+                    "Zeit zum näheren Sonnenereignis der Nacht:\n"
+                    "SU = Sonnenuntergang, SA = Sonnenaufgang (+ danach, − davor)"
+                )
             if section == self._status:
                 return "S = bestätigt, D = unsicher, F = falsch, ⌫ = zurücksetzen"
             if section in self._editable:
@@ -3675,18 +4117,39 @@ def build_export_plan(
     return subset.index, copies, targets
 
 
-def write_export_csv(raw_df, df, rows, targets, csv_path):
+def write_export_csv(raw_df, df, rows, targets, csv_path, locations=None):
     """
     CSV der exportierten Erkennungen schreiben, Dateipfade relativ zum
     Zielordner. Die Prüfungen dieser Erkennungen kommen in eine eigene
     Prüfdatei daneben, zugeordnet über die neuen Pfade – so bleiben sie
     erhalten, wenn der exportierte Datensatz im Player geöffnet wird.
 
+    Der Recorder steht als eigene Spalte in der CSV (die neuen Pfade haben
+    keine Recorder-Ordner mehr); mit locations kommt eine Standortdatei
+    für die exportierten Recorder dazu.
+
     Rückgabe: Pfad der Prüfdatei oder None, wenn nichts geprüft war.
     """
 
     export_df = raw_df.loc[rows].copy()
     export_df["File"] = targets.loc[rows].values
+
+    # Sonnenbezug (wenn ein Standort festgelegt ist): Text und Minuten
+    if SUN_COLUMN in df.columns and (df.loc[rows, SUN_COLUMN] != "").any():
+        export_df[SUN_COLUMN] = df.loc[rows, SUN_COLUMN].values
+        for column in (SUN_AFTER_SUNSET_COLUMN, SUN_BEFORE_SUNRISE_COLUMN):
+            export_df[column] = df.loc[rows, column].round().astype("Int64").values
+
+    if RECORDER_COLUMN in df.columns and (df.loc[rows, RECORDER_COLUMN] != "").any():
+        export_df[RECORDER_COLUMN] = df.loc[rows, RECORDER_COLUMN].values
+
+        if locations:
+            exported = set(df.loc[rows, RECORDER_COLUMN])
+            write_location_file(
+                location_file_path(csv_path),
+                {r: v for r, v in locations.items() if r in exported},
+            )
+
     export_df.to_csv(csv_path, index=False)
 
     table = build_review_table(df.loc[rows], list(targets.loc[rows]))
@@ -3909,7 +4372,13 @@ CHART_COLUMNS = [
     "File datetime",
     REVIEW_COLUMN,
     CORRECTED_COLUMN,
+    SUNSET_COLUMN,
+    SUNRISE_COLUMN,
 ]
+
+# Nacht (Sonnenuntergang bis -aufgang) im Diagramm
+NIGHT_SHADE_COLOR = "#dde5f0"
+SUN_LINE_COLOR = "#c26a00"
 
 # Bezugsdatum für die Darstellung „alle Nächte übereinander“
 NIGHT_BASE = pd.Timestamp("2000-01-01")
@@ -3935,6 +4404,7 @@ class ChartSettings:
         self.time_axis = "datetime"
         self.names = "common"
         self.show_counts = False
+        self.show_sun = True
         self.title = "BirdNET – Rufaktivität"
         # Abgewählte Arten bleiben für alle CSV-Dateien abgewählt
         self.excluded_species = set()
@@ -3962,6 +4432,7 @@ class ChartSettings:
             ("use_corrected", bool),
             ("min_confidence", float),
             ("show_counts", bool),
+            ("show_sun", bool),
             ("title", str),
         ):
             value = get(attribute, kind)
@@ -3990,6 +4461,7 @@ class ChartSettings:
         qsettings.setValue("chart/time_axis", self.time_axis)
         qsettings.setValue("chart/names", self.names)
         qsettings.setValue("chart/show_counts", self.show_counts)
+        qsettings.setValue("chart/show_sun", self.show_sun)
         qsettings.setValue("chart/title", self.title)
         qsettings.setValue(
             "chart/excluded_species", "\n".join(sorted(self.excluded_species))
@@ -4005,7 +4477,8 @@ def chart_detections(df, settings):
       als bestätigt (die tatsächliche Art wurde ja bestimmt).
     - Die Mindest-Confidence gilt nicht für bestätigte Erkennungen.
 
-    Rückgabe: DataFrame mit den Spalten "species" und "time".
+    Rückgabe: DataFrame mit den Spalten "species", "time", "sunset" und
+    "sunrise" (Sonnenuntergang und -aufgang der Nacht, NaT ohne Standort).
     """
 
     species, status = effective_detections(df, settings.use_corrected)
@@ -4018,7 +4491,71 @@ def chart_detections(df, settings):
         & times.notna()
     )
 
-    return pd.DataFrame({"species": species[mask], "time": times[mask]})
+    def sun(column):
+        if column in df.columns:
+            return pd.to_datetime(df[column], errors="coerce")[mask]
+        return pd.Series(pd.NaT, index=df.index)[mask]
+
+    return pd.DataFrame({
+        "species": species[mask],
+        "time": times[mask],
+        "sunset": sun(SUNSET_COLUMN),
+        "sunrise": sun(SUNRISE_COLUMN),
+    })
+
+
+def sun_range_text(event, times):
+    """„SU 17:54“ bzw. „SU 17:41–18:05“ für mehrere Nächte."""
+
+    # früheste/späteste Uhrzeit über die Nacht gerechnet (12–12 Uhr)
+    folded = fold_to_night(times)
+    earliest = times[folded == folded.min()].iloc[0].strftime("%H:%M")
+    latest = times[folded == folded.max()].iloc[0].strftime("%H:%M")
+
+    return f"{event} {earliest}" if earliest == latest else f"{event} {earliest}–{latest}"
+
+
+def draw_sun(ax, data, night_mode):
+    """
+    Nacht (Sonnenuntergang bis -aufgang) blass hinterlegen, Untergang und
+    Aufgang als gestrichelte Linien. Rückgabe: die gezeichneten Zeitpunkte
+    (für die Achsengrenzen) oder eine leere Liste.
+    """
+
+    nights = data[["sunset", "sunrise"]].dropna().drop_duplicates()
+
+    if nights.empty:
+        return []
+
+    line = dict(color=SUN_LINE_COLOR, linestyle="--", linewidth=1, alpha=0.8, zorder=1)
+    label_transform = ax.get_xaxis_transform()
+
+    if night_mode:
+        sunsets = fold_to_night(nights["sunset"])
+        sunrises = fold_to_night(nights["sunrise"])
+        sunset = sunsets.min() + (sunsets.max() - sunsets.min()) / 2
+        sunrise = sunrises.min() + (sunrises.max() - sunrises.min()) / 2
+
+        ax.axvspan(sunset, sunrise, color=NIGHT_SHADE_COLOR, zorder=0, lw=0)
+
+        for value, event, times in (
+            (sunset, "SU", nights["sunset"]), (sunrise, "SA", nights["sunrise"]),
+        ):
+            ax.axvline(value, **line)
+            ax.text(
+                value, 1.0, sun_range_text(event, times) + " ",
+                transform=label_transform, rotation=90, ha="right", va="top",
+                fontsize=8, color=SUN_LINE_COLOR,
+            )
+
+        return [sunsets.min(), sunsets.max(), sunrises.min(), sunrises.max()]
+
+    for sunset, sunrise in nights.itertuples(index=False):
+        ax.axvspan(sunset, sunrise, color=NIGHT_SHADE_COLOR, zorder=0, lw=0)
+        ax.axvline(sunset, **line)
+        ax.axvline(sunrise, **line)
+
+    return list(nights["sunset"]) + list(nights["sunrise"])
 
 
 def detection_times(df):
@@ -4487,6 +5024,14 @@ class ChartSettingsDialog(QDialog):
         self.counts_checkbox.setChecked(settings.show_counts)
         display_layout.addRow("", self.counts_checkbox)
 
+        self.sun_checkbox = QCheckBox("Sonnenuntergang und -aufgang einzeichnen")
+        self.sun_checkbox.setToolTip(
+            "Nacht blau hinterlegt, Untergang (SU) und Aufgang (SA) gestrichelt.\n"
+            "Braucht den Standort der Recorder („📍 Standort …“)."
+        )
+        self.sun_checkbox.setChecked(settings.show_sun)
+        display_layout.addRow("", self.sun_checkbox)
+
         self.title_edit = QLineEdit(settings.title)
         self.title_edit.setPlaceholderText("ohne Titel")
         display_layout.addRow("Titel:", self.title_edit)
@@ -4571,6 +5116,7 @@ class ChartSettingsDialog(QDialog):
         settings.time_axis = self.time_axis_combo.currentData()
         settings.names = self.names_combo.currentData()
         settings.show_counts = self.counts_checkbox.isChecked()
+        settings.show_sun = self.sun_checkbox.isChecked()
         settings.title = self.title_edit.text().strip()
 
         return settings
@@ -4674,7 +5220,17 @@ class BirdNETChartWindow(QMainWindow):
 
         for y, name in enumerate(species):
             values = groups.get_group(name)
-            ax.scatter(values, [y] * len(values), s=28, alpha=0.75)
+            ax.scatter(values, [y] * len(values), s=28, alpha=0.75, zorder=2)
+
+        # Sonnenuntergang und -aufgang (wenn ein Standort festgelegt ist)
+        sun_times = (
+            draw_sun(ax, data, settings.time_axis == "night") if settings.show_sun else []
+        )
+
+        if sun_times:
+            values = list(times) + sun_times
+            margin = pd.Timedelta(minutes=20)
+            ax.set_xlim(min(values) - margin, max(values) + margin)
 
         ax.set_yticks(range(len(species)))
         ax.set_yticklabels([self.species_label(n, counts[n]) for n in species])
@@ -4707,7 +5263,10 @@ class BirdNETChartWindow(QMainWindow):
             year_text = (
                 str(years[0]) if len(years) == 1 else f"{years[0]}–{years[-1]}"
             )
-            ax.set_xlabel(f"Datum und Uhrzeit des Rufs ({year_text})")
+            ax.set_xlabel(
+                f"Datum und Uhrzeit des Rufs ({year_text})"
+                + (" · Nacht blau hinterlegt" if sun_times else "")
+            )
 
         self.figure.autofmt_xdate(rotation=45)
         self.figure.tight_layout()
@@ -5247,6 +5806,835 @@ class SpeciesSummaryWindow(QMainWindow):
 
 
 # ============================================================
+# Karte (OpenStreetMap) und Standortdialog
+# ============================================================
+
+OSM_TILE_URL = "https://tile.openstreetmap.org/{z}/{x}/{y}.png"
+OSM_ATTRIBUTION = "© OpenStreetMap-Mitwirkende"
+OSM_TILE_SIZE = 256
+OSM_MIN_ZOOM = 2
+OSM_MAX_ZOOM = 19
+# Kacheln werden so lange zwischengespeichert (Nutzungsregeln von OSM)
+OSM_TILE_MAX_AGE = 30 * 24 * 3600
+# Höchstens zwei gleichzeitige Downloads (Nutzungsregeln von OSM)
+OSM_DOWNLOAD_THREADS = 2
+
+# Ansicht ohne gespeicherten Standort: Deutschland
+DEFAULT_MAP_VIEW = (51.2, 10.4, 5)
+
+
+def tile_cache_directory():
+    """Zwischenspeicher der Kartenkacheln neben dem von xeno-canto."""
+    return os.path.join(os.path.dirname(reference_cache_directory()), "osm-tiles")
+
+
+def fetch_osm_tile(z, x, y, path):
+    """Eine Kachel von OpenStreetMap laden. True, wenn sie gespeichert wurde."""
+
+    temporary = path + ".tmp"
+
+    try:
+        status, _body = http_get(OSM_TILE_URL.format(z=z, x=x, y=y), temporary, timeout=15)
+    except ReferenceLoadError:
+        status = 0
+
+    if status == 200 and os.path.exists(temporary) and os.path.getsize(temporary) > 0:
+        os.replace(temporary, path)
+        return True
+
+    if os.path.exists(temporary):
+        os.remove(temporary)
+
+    return False
+
+
+def world_pixel(lat, lon, zoom):
+    """Breite/Länge -> Pixel der Weltkarte (Web-Mercator) bei zoom."""
+
+    size = OSM_TILE_SIZE * 2 ** zoom
+    lat = max(min(lat, 85.0511), -85.0511)
+    x = (lon + 180) / 360 * size
+    y = (1 - math.asinh(math.tan(math.radians(lat))) / math.pi) / 2 * size
+
+    return x, y
+
+
+def world_coordinates(x, y, zoom):
+    """Pixel der Weltkarte -> (Breite, Länge)."""
+
+    size = OSM_TILE_SIZE * 2 ** zoom
+    lon = x / size * 360 - 180
+    lat = math.degrees(math.atan(math.sinh(math.pi * (1 - 2 * y / size))))
+
+    return lat, (lon + 180) % 360 - 180
+
+
+class TileSignals(QObject):
+    """Meldet eine fertig geladene (oder fehlgeschlagene) Kachel."""
+    done = pyqtSignal(int, int, int, bool)
+
+
+class TileMap(QWidget):
+    """
+    Einfache Karte aus OpenStreetMap-Kacheln: Ziehen verschiebt, Mausrad und
+    +/− zoomen, ein Klick setzt den Standort (Signal clicked).
+    """
+
+    clicked = pyqtSignal(float, float)
+
+    def __init__(self, cache_directory, fetcher=None, parent=None):
+        super().__init__(parent)
+
+        self.cache_directory = cache_directory
+        self.fetcher = fetcher or fetch_osm_tile
+
+        self.lat, self.lon, self.zoom = DEFAULT_MAP_VIEW
+        self.marker = None          # (Breite, Länge) des gewählten Recorders
+        self.others = []            # [(Breite, Länge, Name)] der übrigen Recorder
+
+        self.tiles = {}             # (z, x, y) -> QPixmap
+        self.failed = set()
+        self.pending = set()
+        self.queue = queue.LifoQueue()
+        self.workers = []
+
+        self.signals = TileSignals(self)
+        self.signals.done.connect(self.tile_done)
+
+        self.press_position = None
+        self.press_center = None
+        self.dragging = False
+
+        self.setMinimumSize(420, 300)
+        self.setMouseTracking(False)
+        self.setCursor(Qt.CrossCursor)
+        self.setFocusPolicy(Qt.StrongFocus)
+
+        for text, step, tip in (("+", 1, "Vergrößern"), ("−", -1, "Verkleinern")):
+            button = QToolButton(self)
+            button.setText(text)
+            button.setToolTip(tip)
+            button.setFixedSize(26, 26)
+            button.clicked.connect(lambda _checked=False, d=step: self.zoom_by(d))
+            setattr(self, "zoom_in_button" if step > 0 else "zoom_out_button", button)
+
+        self.zoom_in_button.move(8, 8)
+        self.zoom_out_button.move(8, 38)
+
+    # Ansicht
+
+    def set_view(self, lat, lon, zoom=None):
+        self.lat, self.lon = lat, lon
+        if zoom is not None:
+            self.zoom = max(OSM_MIN_ZOOM, min(OSM_MAX_ZOOM, int(zoom)))
+        self.update()
+
+    def set_marker(self, position):
+        self.marker = position
+        self.update()
+
+    def set_others(self, others):
+        self.others = list(others)
+        self.update()
+
+    def center_pixel(self):
+        return world_pixel(self.lat, self.lon, self.zoom)
+
+    def screen_to_coordinates(self, point):
+        cx, cy = self.center_pixel()
+        x = cx + point.x() - self.width() / 2
+        y = cy + point.y() - self.height() / 2
+        return world_coordinates(x, y, self.zoom)
+
+    def coordinates_to_screen(self, lat, lon):
+        cx, cy = self.center_pixel()
+        x, y = world_pixel(lat, lon, self.zoom)
+        return x - cx + self.width() / 2, y - cy + self.height() / 2
+
+    def zoom_by(self, step, anchor=None):
+        """Zoomen; anchor (Bildschirmpunkt) bleibt an Ort und Stelle."""
+
+        zoom = max(OSM_MIN_ZOOM, min(OSM_MAX_ZOOM, self.zoom + step))
+
+        if zoom == self.zoom:
+            return
+
+        if anchor is None:
+            self.zoom = zoom
+        else:
+            lat, lon = self.screen_to_coordinates(anchor)
+            self.zoom = zoom
+            x, y = world_pixel(lat, lon, zoom)
+            cx = x - (anchor.x() - self.width() / 2)
+            cy = y - (anchor.y() - self.height() / 2)
+            self.lat, self.lon = world_coordinates(cx, cy, zoom)
+
+        self.update()
+
+    # Kacheln
+
+    def tile_path(self, z, x, y):
+        return os.path.join(self.cache_directory, str(z), str(x), f"{y}.png")
+
+    def tile(self, z, x, y):
+        """Kachel aus Speicher/Zwischenspeicher oder None (dann wird geladen)."""
+
+        key = (z, x, y)
+
+        if key in self.tiles:
+            return self.tiles[key]
+
+        path = self.tile_path(z, x, y)
+
+        if os.path.exists(path):
+            pixmap = QPixmap(path)
+            if not pixmap.isNull():
+                self.tiles[key] = pixmap
+                # Veraltet: anzeigen und im Hintergrund erneuern
+                if time.time() - os.path.getmtime(path) > OSM_TILE_MAX_AGE:
+                    self.request(key)
+                return pixmap
+
+        if key not in self.failed:
+            self.request(key)
+
+        return None
+
+    def request(self, key):
+
+        if key in self.pending:
+            return
+
+        self.pending.add(key)
+        self.queue.put(key)
+
+        while len(self.workers) < OSM_DOWNLOAD_THREADS:
+            worker = threading.Thread(target=self.download_tiles, daemon=True)
+            self.workers.append(worker)
+            worker.start()
+
+    def download_tiles(self):
+
+        while True:
+            z, x, y = self.queue.get()
+            path = self.tile_path(z, x, y)
+            try:
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                ok = bool(self.fetcher(z, x, y, path))
+            except Exception:
+                ok = False
+            try:
+                self.signals.done.emit(z, x, y, ok)
+            except RuntimeError:
+                return   # Karte wurde geschlossen
+
+    def tile_done(self, z, x, y, ok):
+
+        key = (z, x, y)
+        self.pending.discard(key)
+
+        if ok:
+            pixmap = QPixmap(self.tile_path(z, x, y))
+            if not pixmap.isNull():
+                self.tiles[key] = pixmap
+                self.failed.discard(key)
+                self.update()
+                return
+
+        if key not in self.tiles:
+            self.failed.add(key)
+            self.update()
+
+    def visible_tiles(self):
+        """[(z, x, y, Bildschirm-x, Bildschirm-y)] der sichtbaren Kacheln."""
+
+        cx, cy = self.center_pixel()
+        left = cx - self.width() / 2
+        top = cy - self.height() / 2
+        count = 2 ** self.zoom
+
+        result = []
+        first_x = int(math.floor(left / OSM_TILE_SIZE))
+        last_x = int(math.floor((left + self.width()) / OSM_TILE_SIZE))
+        first_y = max(0, int(math.floor(top / OSM_TILE_SIZE)))
+        last_y = min(count - 1, int(math.floor((top + self.height()) / OSM_TILE_SIZE)))
+
+        for ty in range(first_y, last_y + 1):
+            for tx in range(first_x, last_x + 1):
+                result.append((
+                    self.zoom, tx % count, ty,
+                    tx * OSM_TILE_SIZE - left, ty * OSM_TILE_SIZE - top,
+                ))
+
+        return result
+
+    # Zeichnen
+
+    def paintEvent(self, _event):
+
+        painter = QPainter(self)
+        painter.fillRect(self.rect(), QColor("#e8e6e1"))
+
+        shown = 0
+        missing = 0
+
+        for z, x, y, sx, sy in self.visible_tiles():
+            pixmap = self.tile(z, x, y)
+            if pixmap is not None:
+                painter.drawPixmap(int(round(sx)), int(round(sy)), pixmap)
+                shown += 1
+            elif (z, x, y) in self.failed:
+                missing += 1
+
+        painter.setRenderHint(QPainter.Antialiasing)
+
+        # Übrige Recorder: graue Punkte mit Namen
+        for lat, lon, name in self.others:
+            x, y = self.coordinates_to_screen(lat, lon)
+            painter.setPen(QPen(QColor("white"), 2))
+            painter.setBrush(QColor("#555555"))
+            painter.drawEllipse(int(x) - 5, int(y) - 5, 10, 10)
+            painter.setPen(QColor("#333333"))
+            painter.drawText(int(x) + 8, int(y) + 4, name)
+
+        # Gewählter Recorder: rote Nadel
+        if self.marker is not None:
+            x, y = self.coordinates_to_screen(*self.marker)
+            painter.setPen(QPen(QColor("white"), 2))
+            painter.setBrush(QColor("#d62728"))
+            painter.drawEllipse(int(x) - 7, int(y) - 7, 14, 14)
+            painter.setBrush(QColor("white"))
+            painter.setPen(Qt.NoPen)
+            painter.drawEllipse(int(x) - 2, int(y) - 2, 4, 4)
+
+        # Hinweis, wenn keine Kacheln geladen werden konnten
+        if missing and not shown:
+            painter.setPen(QColor("#444444"))
+            painter.drawText(
+                self.rect().adjusted(20, 20, -20, -20),
+                Qt.AlignCenter | Qt.TextWordWrap,
+                "Karte nicht erreichbar (keine Internetverbindung?).\n"
+                "Koordinaten oben eingeben oder einen Link einfügen.",
+            )
+
+        # Namensnennung (Pflicht bei OpenStreetMap)
+        metrics = painter.fontMetrics()
+        width = metrics.horizontalAdvance(OSM_ATTRIBUTION) + 8
+        height = metrics.height() + 2
+        box = self.rect().adjusted(self.width() - width, self.height() - height, 0, 0)
+        painter.fillRect(box, QColor(255, 255, 255, 200))
+        painter.setPen(QColor("#333333"))
+        painter.drawText(box, Qt.AlignCenter, OSM_ATTRIBUTION)
+
+        painter.end()
+
+    # Maus
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            self.press_position = event.pos()
+            self.press_center = self.center_pixel()
+            self.dragging = False
+
+    def mouseMoveEvent(self, event):
+
+        if self.press_position is None:
+            return
+
+        delta = event.pos() - self.press_position
+
+        if not self.dragging and delta.manhattanLength() < DRAG_THRESHOLD_PIXELS:
+            return
+
+        self.dragging = True
+        self.setCursor(Qt.ClosedHandCursor)
+        cx, cy = self.press_center
+        self.lat, self.lon = world_coordinates(cx - delta.x(), cy - delta.y(), self.zoom)
+        self.update()
+
+    def mouseReleaseEvent(self, event):
+
+        if event.button() != Qt.LeftButton or self.press_position is None:
+            return
+
+        if not self.dragging:
+            lat, lon = self.screen_to_coordinates(event.pos())
+            self.set_marker((lat, lon))
+            self.clicked.emit(lat, lon)
+
+        self.press_position = None
+        self.dragging = False
+        self.setCursor(Qt.CrossCursor)
+
+    def mouseDoubleClickEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            self.zoom_by(1, event.pos())
+
+    def wheelEvent(self, event):
+
+        steps = event.angleDelta().y() / 120
+
+        if abs(steps) < 0.5:   # Trackpad: kleine Schritte sammeln
+            self._wheel = getattr(self, "_wheel", 0) + steps
+            if abs(self._wheel) < 1:
+                return
+            steps, self._wheel = self._wheel, 0
+
+        self.zoom_by(1 if steps > 0 else -1, event.pos())
+
+    def keyPressEvent(self, event):
+        if event.key() in (Qt.Key_Plus, Qt.Key_Equal):
+            self.zoom_by(1)
+        elif event.key() == Qt.Key_Minus:
+            self.zoom_by(-1)
+        else:
+            super().keyPressEvent(event)
+
+
+class LocationDialog(QDialog):
+    """
+    Standort je Recorder: Koordinaten eintippen bzw. Link einfügen oder in
+    die Karte klicken, dazu die Zeitzone der Uhrzeit in den Dateinamen.
+    """
+
+    TIMEZONES = ["UTC", "UTC+1", "UTC+2", "UTC+3", "UTC-1", "UTC-2", "UTC-3",
+                 "UTC-4", "UTC-5", "UTC-6", "UTC-7", "UTC-8", "UTC+4", "UTC+5",
+                 "UTC+5:30", "UTC+8", "UTC+9", "UTC+10", "UTC+12"]
+
+    def __init__(
+        self, recorders, counts, locations, guess_timezone, cache_directory,
+        current=None, parent=None, tile_fetcher=None, directory="",
+    ):
+        super().__init__(parent)
+
+        self.setWindowTitle("Standort der Recorder")
+        self.directory = directory   # Startordner für Speichern/Laden
+        self.resize(900, 640)
+
+        self.recorders = list(recorders)
+        self.counts = counts
+        self._locations = {r: dict(v) for r, v in locations.items()}
+        self.guess_timezone = guess_timezone
+        self._guessed = {}
+        self.current = None
+        self.updating = False
+
+        layout = QVBoxLayout(self)
+
+        intro = QLabel(
+            "Der Standort wird für Sonnenauf- und -untergang gebraucht. "
+            "Koordinaten eintippen, einen Link von Google Maps oder OpenStreetMap "
+            "einfügen oder in die Karte klicken."
+        )
+        intro.setWordWrap(True)
+        layout.addWidget(intro)
+
+        body = QHBoxLayout()
+        layout.addLayout(body, 1)
+
+        self.recorder_list = QListWidget()
+        self.recorder_list.setMaximumWidth(260)
+        body.addWidget(self.recorder_list)
+
+        right = QVBoxLayout()
+        body.addLayout(right, 1)
+
+        form = QFormLayout()
+        right.addLayout(form)
+
+        self.coordinates_edit = QLineEdit()
+        self.coordinates_edit.setPlaceholderText(
+            "z. B. 48.13743, 11.57549 oder Link von Google Maps / OpenStreetMap"
+        )
+        self.coordinates_edit.setClearButtonEnabled(True)
+        self.coordinates_edit.textEdited.connect(self.coordinates_edited)
+        form.addRow("Koordinaten:", self.coordinates_edit)
+
+        self.coordinates_hint = QLabel("")
+        self.coordinates_hint.setStyleSheet("color: gray;")
+        form.addRow("", self.coordinates_hint)
+
+        self.timezone_combo = QComboBox()
+        self.timezone_combo.setEditable(True)
+        self.timezone_combo.addItems(self.TIMEZONES)
+        self.timezone_combo.setToolTip(
+            "Zeitzone der Uhrzeit in den WAV-Dateinamen. AudioMoth schreibt sie\n"
+            "in den Kommentar der WAV-Datei und wird von dort übernommen;\n"
+            "ohne Einstellung am Gerät ist es UTC."
+        )
+        self.timezone_combo.currentTextChanged.connect(self.timezone_changed)
+        form.addRow("Zeitzone der Dateinamen:", self.timezone_combo)
+
+        buttons_row = QHBoxLayout()
+        self.copy_button = QPushButton("Für alle Recorder übernehmen")
+        self.copy_button.setToolTip("Diesen Standort allen Recordern ohne Standort zuweisen")
+        self.copy_button.clicked.connect(self.copy_to_all)
+        self.remove_button = QPushButton("Standort entfernen")
+        self.remove_button.clicked.connect(self.remove_location)
+        self.osm_button = QPushButton("Im Browser zeigen")
+        self.osm_button.setToolTip("Standort auf openstreetmap.org öffnen")
+        self.osm_button.clicked.connect(self.open_in_browser)
+        for button in (self.copy_button, self.remove_button, self.osm_button):
+            button.setAutoDefault(False)
+            buttons_row.addWidget(button)
+        buttons_row.addStretch()
+        right.addLayout(buttons_row)
+
+        file_row = QHBoxLayout()
+        self.save_file_button = QPushButton("Standorte speichern unter …")
+        self.save_file_button.setToolTip(
+            "Alle Standorte in eine eigene Datei schreiben, z. B. für ein Projekt –\n"
+            "zum Wiederverwenden mit anderen CSVs („Standorte laden …“)"
+        )
+        self.save_file_button.clicked.connect(self.save_to_file)
+        self.load_file_button = QPushButton("Standorte laden …")
+        self.load_file_button.setToolTip(
+            "Standorte aus einer gespeicherten Datei übernehmen (Zuordnung über\n"
+            "den Recorder-Namen, z. B. MOTTE1)"
+        )
+        self.load_file_button.clicked.connect(self.load_from_file)
+        for button in (self.save_file_button, self.load_file_button):
+            button.setAutoDefault(False)
+            file_row.addWidget(button)
+        file_row.addStretch()
+        right.addLayout(file_row)
+
+        self.map = TileMap(cache_directory, fetcher=tile_fetcher)
+        self.map.clicked.connect(self.map_clicked)
+        right.addWidget(self.map, 1)
+
+        hint = QLabel("Klick in die Karte setzt den Standort · Ziehen verschiebt · Mausrad / +/− zoomt")
+        hint.setStyleSheet("color: gray;")
+        right.addWidget(hint)
+
+        box = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        box.accepted.connect(self.accept)
+        box.rejected.connect(self.reject)
+        layout.addWidget(box)
+
+        for recorder in self.recorders:
+            item = QListWidgetItem()
+            item.setData(Qt.UserRole, recorder)
+            self.recorder_list.addItem(item)
+        self.update_list_texts()
+
+        self.recorder_list.currentRowChanged.connect(self.recorder_changed)
+
+        start = self.recorders.index(current) if current in self.recorders else 0
+        self.recorder_list.setCurrentRow(start)
+        self.recorder_changed(start)
+
+    def locations(self):
+        return {r: v for r, v in self._locations.items()}
+
+    def timezone_for(self, recorder):
+        """Gespeicherte Zeitzone oder die aus der WAV-Datei gelesene."""
+
+        if recorder in self._locations:
+            return self._locations[recorder]["timezone"]
+
+        if recorder not in self._guessed:
+            self._guessed[recorder] = self.guess_timezone(recorder)
+
+        return self._guessed[recorder]
+
+    def update_list_texts(self):
+
+        for i in range(self.recorder_list.count()):
+            item = self.recorder_list.item(i)
+            recorder = item.data(Qt.UserRole)
+            count = self.counts.get(recorder, 0)
+            location = self._locations.get(recorder)
+            state = (
+                "📍 " + format_coordinates(location["lat"], location["lon"])
+                if location else "– kein Standort"
+            )
+            item.setText(f"{recorder or '(ohne Ordner)'}  ({count})\n{state}")
+
+    def recorder_changed(self, row):
+
+        if not 0 <= row < len(self.recorders):
+            return
+
+        self.current = self.recorders[row]
+        location = self._locations.get(self.current)
+
+        self.updating = True
+        try:
+            self.coordinates_edit.setText(
+                format_coordinates(location["lat"], location["lon"]) if location else ""
+            )
+            self.timezone_combo.setCurrentText(self.timezone_for(self.current))
+        finally:
+            self.updating = False
+
+        self.update_hint()
+        self.update_map(center=True)
+
+    def update_map(self, center=False):
+
+        location = self._locations.get(self.current)
+        self.map.set_marker((location["lat"], location["lon"]) if location else None)
+        self.map.set_others(
+            (v["lat"], v["lon"], r) for r, v in self._locations.items() if r != self.current
+        )
+
+        if not center:
+            return
+
+        if location:
+            self.map.set_view(location["lat"], location["lon"], max(self.map.zoom, 14))
+        elif self._locations:
+            other = next(iter(self._locations.values()))
+            self.map.set_view(other["lat"], other["lon"], max(self.map.zoom, 12))
+
+    def update_hint(self, error=""):
+
+        location = self._locations.get(self.current)
+
+        if error:
+            self.coordinates_hint.setStyleSheet(f"color: {REVIEW_COLORS[STATUS_REJECTED]};")
+            self.coordinates_hint.setText(error)
+        elif location:
+            self.coordinates_hint.setStyleSheet("color: gray;")
+            self.coordinates_hint.setText(
+                f"Breite {location['lat']:.5f}°, Länge {location['lon']:.5f}°"
+            )
+        else:
+            self.coordinates_hint.setStyleSheet("color: gray;")
+            self.coordinates_hint.setText("Noch kein Standort für diesen Recorder.")
+
+        self.remove_button.setEnabled(location is not None)
+        self.copy_button.setEnabled(location is not None and len(self.recorders) > 1)
+        self.osm_button.setEnabled(location is not None)
+
+    def set_location(self, lat, lon):
+
+        self._locations[self.current] = {
+            "lat": round(lat, 6),
+            "lon": round(lon, 6),
+            "timezone": self.timezone_for(self.current),
+        }
+        self.update_list_texts()
+        self.update_hint()
+        self.update_map()
+
+    def coordinates_edited(self, text):
+
+        if not text.strip():
+            self._locations.pop(self.current, None)
+            self.update_list_texts()
+            self.update_hint()
+            self.update_map()
+            return
+
+        position = parse_coordinates(text)
+
+        if position is None:
+            self.update_hint("Koordinaten nicht erkannt – z. B. 48.13743, 11.57549")
+            return
+
+        self.set_location(*position)
+        self.update_map(center=True)
+
+    def map_clicked(self, lat, lon):
+
+        self.set_location(lat, lon)
+
+        self.updating = True
+        try:
+            self.coordinates_edit.setText(format_coordinates(lat, lon))
+        finally:
+            self.updating = False
+
+    def timezone_changed(self, text):
+
+        if self.updating or self.current is None:
+            return
+
+        if parse_utc_offset(text) is None:
+            self.update_hint("Zeitzone nicht erkannt – z. B. UTC, UTC+1, UTC-5")
+            return
+
+        # Einheitliche Schreibweise
+        text = format_utc_offset(parse_utc_offset(text))
+        self._guessed[self.current] = text
+
+        if self.current in self._locations:
+            self._locations[self.current]["timezone"] = text
+
+        self.update_hint()
+
+    def copy_to_all(self):
+
+        location = self._locations.get(self.current)
+
+        if not location:
+            return
+
+        for recorder in self.recorders:
+            if recorder not in self._locations:
+                self._locations[recorder] = {
+                    "lat": location["lat"],
+                    "lon": location["lon"],
+                    "timezone": self.timezone_for(recorder),
+                }
+
+        self.update_list_texts()
+        self.update_map()
+
+    def remove_location(self):
+
+        self._locations.pop(self.current, None)
+
+        self.updating = True
+        try:
+            self.coordinates_edit.clear()
+        finally:
+            self.updating = False
+
+        self.update_list_texts()
+        self.update_hint()
+        self.update_map()
+
+    def save_to_file(self):
+        """Alle Standorte (auch die anderer Recorder) in eine Datei schreiben."""
+
+        if not self._locations:
+            QMessageBox.information(self, "Standorte speichern", "Noch kein Standort festgelegt.")
+            return
+
+        path, _ = QFileDialog.getSaveFileName(
+            self,
+            "Standorte speichern unter",
+            os.path.join(self.directory, "Standorte.json"),
+            "Standortdateien (*.json);;Alle Dateien (*)",
+        )
+
+        if not path:
+            return
+
+        if not os.path.splitext(path)[1]:
+            path += ".json"
+
+        try:
+            write_location_file(path, self._locations)
+        except OSError as e:
+            QMessageBox.warning(
+                self, "Standorte speichern",
+                "Die Datei konnte nicht geschrieben werden:\n\n" + path + "\n\n" + str(e),
+            )
+            return
+
+        self.directory = os.path.dirname(path)
+        self.file_hint(f"{len(self._locations)} Standorte gespeichert: {os.path.basename(path)}")
+
+    def load_from_file(self):
+        """Standorte aus einer Datei übernehmen, zugeordnet über den Recorder."""
+
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            "Standorte laden",
+            self.directory,
+            "Standortdateien (*.json);;Alle Dateien (*)",
+        )
+
+        if not path:
+            return
+
+        try:
+            stored = read_location_file(path)
+        except (OSError, ValueError) as e:
+            QMessageBox.warning(
+                self, "Standorte laden",
+                "Die Datei konnte nicht gelesen werden:\n\n" + path + "\n\n" + str(e),
+            )
+            return
+
+        self.directory = os.path.dirname(path)
+
+        if not stored:
+            QMessageBox.information(
+                self, "Standorte laden", "In der Datei steht kein gültiger Standort."
+            )
+            return
+
+        matching = [r for r in self.recorders if r in stored]
+
+        if not matching:
+            names = ", ".join(sorted(stored))
+
+            # Nur ein Standort in der Datei: auf Wunsch für alle Recorder
+            if len(stored) == 1:
+                answer = QMessageBox.question(
+                    self, "Standorte laden",
+                    f"Die Datei enthält nur den Standort von „{names}“, keiner der "
+                    "geöffneten Recorder heißt so.\n\nDiesen Standort für alle "
+                    "Recorder übernehmen?",
+                    QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes,
+                )
+                if answer != QMessageBox.Yes:
+                    return
+                location = next(iter(stored.values()))
+                matching = list(self.recorders)
+                stored = {r: dict(location) for r in matching}
+            else:
+                QMessageBox.information(
+                    self, "Standorte laden",
+                    "Keiner der geöffneten Recorder steht in der Datei.\n\n"
+                    f"In der Datei: {names}\nGeöffnet: {', '.join(self.recorders)}",
+                )
+                return
+
+        for recorder in matching:
+            self._locations[recorder] = dict(stored[recorder])
+
+        self.update_list_texts()
+        self.recorder_changed(self.recorder_list.currentRow())
+
+        missing = [r for r in self.recorders if r not in stored]
+        text = f"{len(matching)} Standorte übernommen aus {os.path.basename(path)}"
+        if missing:
+            text += " · nicht in der Datei: " + ", ".join(missing)
+        self.file_hint(text)
+
+    def file_hint(self, text):
+        self.coordinates_hint.setStyleSheet("color: gray;")
+        self.coordinates_hint.setText(text)
+
+    def open_in_browser(self):
+
+        location = self._locations.get(self.current)
+
+        if location:
+            QDesktopServices.openUrl(QUrl(
+                "https://www.openstreetmap.org/?mlat={lat:.6f}&mlon={lon:.6f}"
+                "#map=16/{lat:.6f}/{lon:.6f}".format(**location)
+            ))
+
+    def accept(self):
+
+        text = self.coordinates_edit.text()
+
+        if text.strip() and parse_coordinates(text) is None:
+            QMessageBox.warning(
+                self, "Standort",
+                "Die Koordinaten wurden nicht erkannt:\n\n" + text
+                + "\n\nBeispiel: 48.13743, 11.57549",
+            )
+            return
+
+        if parse_utc_offset(self.timezone_combo.currentText()) is None:
+            QMessageBox.warning(
+                self, "Standort",
+                "Die Zeitzone wurde nicht erkannt. Beispiel: UTC, UTC+1, UTC-5",
+            )
+            return
+
+        super().accept()
+
+
+# ============================================================
 # Hauptfenster
 # ============================================================
 
@@ -5304,12 +6692,15 @@ class BirdNETPlayer(QMainWindow):
         self.chart_window = None
         self.spectrogram_row = None   # Zeile in self.df, die das Spektrogramm zeigt
 
-        # Prüfung: Schlüssel je Zeile, Prüfdatei, nicht zuordenbare Einträge
+        # Geöffnete CSV-Dateien (CsvSource) – je eine Prüf- und Standortdatei
+        self.sources = []
+        # Prüfung: Schlüssel je Zeile (alle CSVs hintereinander)
         self.review_keys = []
-        self.review_path = None
-        self.unmatched_reviews = None
-        self.review_save_failed = False
         self.review_save_error_shown = False
+        # Standorte der Recorder: {Recorder: {"lat", "lon", "timezone"}}
+        self.locations = {}
+        self.tile_cache_directory = tile_cache_directory()
+        self.tile_fetcher = None   # None: OpenStreetMap; Tests setzen eine Funktion
 
         self.audio = SegmentAudioPlayer(self)
 
@@ -5345,8 +6736,13 @@ class BirdNETPlayer(QMainWindow):
         # Quelle der geöffneten CSV ("BirdNET" oder "BTO") für Beschriftungen
         self.source_label = "BirdNET"
 
-        # Rückgängig: Liste von Gruppen [(Zeile, Spalte, alt, neu), …]
+        # Rückgängig / Wiederherstellen: Listen von Gruppen
+        # [(Zeile, Spalte, alt, neu), …]; eine Gruppe ist ein Bearbeitungsschritt
         self.undo_stack = []
+        self.redo_stack = []
+        # Nächste Änderung zur letzten Gruppe hinzufügen (automatisch „falsch“
+        # nach Eintrag einer korrigierten Art)
+        self.merge_next_undo = False
         self.undoing = False
 
         # Plausibilität: Artenliste (None = keine Prüfung)
@@ -5374,7 +6770,24 @@ class BirdNETPlayer(QMainWindow):
         top_layout = QHBoxLayout()
 
         open_button = QPushButton("CSV öffnen …")
+        open_button.setToolTip("Eine oder mehrere CSV-Dateien öffnen (Mehrfachauswahl)")
         open_button.clicked.connect(self.open_csv)
+
+        add_button = QPushButton("＋ CSV …")
+        add_button.setToolTip(
+            "Weitere CSV-Dateien hinzufügen, z. B. eines anderen Recorders.\n"
+            "Prüfungen werden weiter je CSV in einer eigenen Datei gespeichert."
+        )
+        add_button.setFocusPolicy(Qt.NoFocus)
+        add_button.clicked.connect(self.add_csv)
+
+        location_button = QPushButton("📍 Standort …")
+        location_button.setToolTip(
+            "Standort je Recorder per Koordinaten oder Karte festlegen –\n"
+            "für Sonnenauf- und -untergang in Tabelle und Diagramm"
+        )
+        location_button.setFocusPolicy(Qt.NoFocus)
+        location_button.clicked.connect(self.edit_locations)
 
         self.filter_edit = QLineEdit()
         self.filter_edit.setPlaceholderText("Art filtern …")
@@ -5432,7 +6845,9 @@ class BirdNETPlayer(QMainWindow):
         export_button.clicked.connect(self.export_dataset)
 
         top_layout.addWidget(open_button)
+        top_layout.addWidget(add_button)
         top_layout.addWidget(wav_folder_button)
+        top_layout.addWidget(location_button)
         top_layout.addWidget(QLabel("Common name:"))
         top_layout.addWidget(self.filter_edit)
         top_layout.addWidget(QLabel("Prüfung:"))
@@ -5547,9 +6962,19 @@ class BirdNETPlayer(QMainWindow):
         self.undo_button.clicked.connect(self.undo_review)
         review_layout.addWidget(self.undo_button)
 
-        undo_shortcut = QShortcut(QKeySequence.Undo, self)
-        undo_shortcut.setContext(Qt.WindowShortcut)
-        undo_shortcut.activated.connect(self.undo_review)
+        self.redo_button = QPushButton("↷ Wiederherstellen")
+        self.redo_button.setFocusPolicy(Qt.NoFocus)
+        self.redo_button.clicked.connect(self.redo_review)
+        review_layout.addWidget(self.redo_button)
+
+        for keys, slot in (
+            (UNDO_KEYS, self.undo_review),
+            (REDO_KEYS, self.redo_review),
+        ):
+            for key in keys:
+                shortcut = QShortcut(key, self)
+                shortcut.setContext(Qt.WindowShortcut)
+                shortcut.activated.connect(slot)
         self.update_undo_button()
 
         keys_hint = QLabel("A ← zurück   G → weiter   Leertaste ▶/■   R Referenz")
@@ -5779,104 +7204,136 @@ class BirdNETPlayer(QMainWindow):
 
     def open_csv(self):
 
-        filename, _ = QFileDialog.getOpenFileName(
+        filenames, _ = QFileDialog.getOpenFileNames(
             self,
-            "CSV öffnen (BirdNET oder BTO Acoustic Pipeline)",
+            "CSV öffnen (BirdNET oder BTO Acoustic Pipeline, auch mehrere)",
             "",
             "CSV-Dateien (*.csv);;Alle Dateien (*)",
         )
 
-        if filename:
-            self.load_csv(filename)
+        if filenames:
+            self.load_csvs(filenames)
+
+    def add_csv(self):
+        """Weitere CSV-Dateien zu den geöffneten hinzufügen."""
+
+        if not self.sources:
+            self.open_csv()
+            return
+
+        filenames, _ = QFileDialog.getOpenFileNames(
+            self,
+            "CSV hinzufügen (BirdNET oder BTO Acoustic Pipeline)",
+            os.path.dirname(self.csv_path) if self.csv_path else "",
+            "CSV-Dateien (*.csv);;Alle Dateien (*)",
+        )
+
+        if filenames:
+            self.load_csvs(filenames, append=True)
 
     def load_csv(self, filename):
+        self.load_csvs([filename])
 
-        # Versehentlich die Prüfdatei gewählt -> zugehörige BirdNET-CSV öffnen
-        if filename.lower().endswith(REVIEW_FILE_SUFFIX):
+    @staticmethod
+    def main_csv_path(filename):
+        """Versehentlich die Prüf- oder Standortdatei gewählt -> zugehörige CSV."""
 
-            main_csv = filename[: -len(REVIEW_FILE_SUFFIX)] + ".csv"
+        for suffix in (REVIEW_FILE_SUFFIX, LOCATION_FILE_SUFFIX):
+            if filename.lower().endswith(suffix):
+                return filename[: -len(suffix)] + ".csv"
 
-            if not os.path.exists(main_csv):
+        return filename
+
+    def load_csvs(self, filenames, append=False):
+        """
+        Eine oder mehrere CSV-Dateien öffnen; mit append zu den geöffneten
+        hinzufügen. Die Erkennungen landen in einer gemeinsamen Tabelle,
+        Prüfungen und Standorte werden je CSV in eigenen Dateien gespeichert.
+        """
+
+        known = [source.path for source in self.sources] if append else []
+        known_keys = {os.path.normcase(os.path.abspath(path)) for path in known}
+
+        new_files = []
+
+        for filename in filenames:
+
+            main_csv = self.main_csv_path(filename)
+
+            if main_csv != filename and not os.path.exists(main_csv):
                 QMessageBox.information(
                     self,
-                    "Prüfdatei gewählt",
-                    "Diese Datei enthält nur die gespeicherten Prüfungen.\n\n"
-                    "Bitte die zugehörige BirdNET-CSV öffnen.",
+                    "Falsche Datei gewählt",
+                    "Diese Datei enthält nur gespeicherte Prüfungen bzw. Standorte:\n\n"
+                    + os.path.basename(filename)
+                    + "\n\nBitte die zugehörige BirdNET-CSV öffnen.",
                 )
-                return
+                continue
 
-            filename = main_csv
+            key = os.path.normcase(os.path.abspath(main_csv))
 
-        try:
-            raw = pd.read_csv(filename)
-        except Exception as e:
-            QMessageBox.critical(
-                self,
-                "Fehler beim Öffnen",
-                "Die CSV-Datei konnte nicht geöffnet werden:\n\n" + str(e),
-            )
+            if key not in known_keys:
+                known_keys.add(key)
+                new_files.append(main_csv)
+
+        if not new_files:
+            if append and filenames:
+                self.status_label.setText("Die gewählten CSV-Dateien sind bereits geöffnet.")
             return
 
-        # Export der BTO Acoustic Pipeline -> BirdNET-Spalten
-        bto_note = ""
-        source = "BirdNET"
+        # Bereits geöffnete CSVs neu einlesen (ihre Prüfungen sind gespeichert),
+        # nur bei den neuen nach fehlenden WAV-Dateien fragen
+        sources = []
 
-        if all(c not in raw.columns for c in REQUIRED_COLUMNS) and is_bto_export(raw):
+        for filename in known + new_files:
+            source = self.read_csv_source(filename, ask=filename in new_files)
+            if source is not None:
+                sources.append(source)
 
-            raw, segment, without_start, untranslated = convert_bto_export(raw)
-            source = "BTO"
-            bto_note = f" BTO-Export, Segmentlänge {de_number(segment)} s."
-
-            if untranslated:
-                bto_note += (
-                    " Ohne deutschen Namen (artnamen_de.csv): "
-                    + ", ".join(untranslated) + "."
-                )
-
-            if without_start:
-                bto_note += (
-                    f" {without_start} Erkennungen ohne Startzeit "
-                    "(kein AudioMoth-Dateiname) – Wiedergabe ab Dateibeginn."
-                )
-
-        missing = [c for c in REQUIRED_COLUMNS if c not in raw.columns]
-
-        if missing:
-            QMessageBox.critical(
-                self,
-                "Fehlende Spalten",
-                "Folgende Spalten fehlen:\n\n" + "\n".join(missing)
-                + "\n\nUnterstützt werden BirdNET-CSV (CombinedTable) und "
-                "Exporte der BTO Acoustic Pipeline.",
-            )
+        if not sources:
             return
 
-        # Schlüssel vor dem Auflösen/Umhängen der Pfade bilden
-        keys = review_keys_from_dataframe(raw)
-        df = self.prepare_dataframe(raw, filename)
+        if append and len(sources) == len(known):
+            return   # keine der neuen Dateien ließ sich lesen
 
-        # Gespeicherte Prüfungen übernehmen
-        review_path = review_file_path(filename)
-        matched, unmatched, review_ok = self.load_reviews(df, keys, review_path)
+        position = 0
+        for index, source in enumerate(sources):
+            source.start = position
+            position += len(source.df)
+            source.stop = position
+            source.df[SOURCE_INDEX_COLUMN] = index
 
-        # Fehlende WAV-Dateien suchen bzw. nach dem Speicherort fragen
-        self.relocate_missing_wavs(df, os.path.dirname(os.path.abspath(filename)))
+        df = pd.concat([source.df for source in sources], ignore_index=True)
 
+        self.sources = sources
         self.df = df
-        self.raw_df = raw.reset_index(drop=True)
-        self.csv_path = filename
-        self.review_keys = keys
-        self.source_label = source
-        self.spectrogram.source_label = source
+        self.raw_df = pd.concat(
+            [source.raw for source in sources], ignore_index=True, sort=False
+        )
+        self.csv_path = sources[0].path
+        self.review_keys = [key for source in sources for key in source.keys]
+
+        labels = {source.label for source in sources}
+        self.source_label = labels.pop() if len(labels) == 1 else "BirdNET/BTO"
+        self.spectrogram.source_label = self.source_label
+
         self.undo_stack = []
+        self.redo_stack = []
+        self.merge_next_undo = False
         self.update_undo_button()
-        self.review_path = review_path if review_ok else None
-        self.unmatched_reviews = unmatched
-        self.review_save_failed = False
-        self.review_save_error_shown = False
+
+        # Standorte: bei gleichem Recorder in mehreren CSVs gilt die erste
+        self.locations = {}
+        for source in sources:
+            for recorder, location in source.locations.items():
+                self.locations.setdefault(recorder, location)
+
+        self.update_recorders()
+        self.update_sun_columns(refresh_model=False)
 
         self.load_table()
         self.update_review_summary()
+        self.update_window_title()
 
         # Erste Zeile wählen, damit sofort per Tastatur gearbeitet werden kann
         if self.proxy_model.rowCount():
@@ -5884,14 +7341,26 @@ class BirdNETPlayer(QMainWindow):
 
         self.table.setFocus()
 
-        status = f"{len(self.df)} Erkennungen geladen.{bto_note}"
+        if len(sources) == 1:
+            status = f"{len(self.df)} Erkennungen geladen.{sources[0].note}"
+        else:
+            status = (
+                f"{len(self.df)} Erkennungen aus {len(sources)} CSV-Dateien geladen "
+                "(Spalte „Quelle“)."
+                + "".join(
+                    f" {source.name}:{source.note}" for source in sources if source.note
+                )
+            )
+
+        matched = sum(source.matched for source in sources)
+        unmatched = sum(len(source.unmatched) for source in sources)
 
         if matched:
             status += f" {matched} Prüfungen übernommen."
 
-        if len(unmatched):
+        if unmatched:
             status += (
-                f" {len(unmatched)} gespeicherte Prüfungen passen zu keiner Erkennung "
+                f" {unmatched} gespeicherte Prüfungen passen zu keiner Erkennung "
                 "(bleiben in der Prüfdatei erhalten)."
             )
 
@@ -5903,12 +7372,310 @@ class BirdNETPlayer(QMainWindow):
                 "(„WAV-Ordner …“ wählen)."
             )
 
+        status += self.location_note()
         status += self.plausibility_note()
 
         self.status_label.setText(status)
 
         if self.summary_window is not None:
             self.refresh_summary()
+
+    def read_csv_source(self, filename, ask=True):
+        """
+        Eine CSV einlesen (BirdNET oder BTO), Prüfungen und Standorte dazu
+        laden, fehlende WAV-Dateien suchen. None bei einem Fehler (mit Meldung).
+        """
+
+        try:
+            raw = pd.read_csv(filename)
+        except Exception as e:
+            QMessageBox.critical(
+                self,
+                "Fehler beim Öffnen",
+                "Die CSV-Datei konnte nicht geöffnet werden:\n\n"
+                + filename + "\n\n" + str(e),
+            )
+            return None
+
+        # Export der BTO Acoustic Pipeline -> BirdNET-Spalten
+        note = ""
+        label = "BirdNET"
+
+        if all(c not in raw.columns for c in REQUIRED_COLUMNS) and is_bto_export(raw):
+
+            raw, segment, without_start, untranslated = convert_bto_export(raw)
+            label = "BTO"
+            note = f" BTO-Export, Segmentlänge {de_number(segment)} s."
+
+            if untranslated:
+                note += (
+                    " Ohne deutschen Namen (artnamen_de.csv): "
+                    + ", ".join(untranslated) + "."
+                )
+
+            if without_start:
+                note += (
+                    f" {without_start} Erkennungen ohne Startzeit "
+                    "(kein AudioMoth-Dateiname) – Wiedergabe ab Dateibeginn."
+                )
+
+        missing = [c for c in REQUIRED_COLUMNS if c not in raw.columns]
+
+        if missing:
+            QMessageBox.critical(
+                self,
+                "Fehlende Spalten",
+                os.path.basename(filename) + ":\n\n"
+                "Folgende Spalten fehlen:\n\n" + "\n".join(missing)
+                + "\n\nUnterstützt werden BirdNET-CSV (CombinedTable) und "
+                "Exporte der BTO Acoustic Pipeline.",
+            )
+            return None
+
+        source = CsvSource(filename, label)
+        source.note = note
+
+        # Schlüssel vor dem Auflösen/Umhängen der Pfade bilden
+        source.keys = review_keys_from_dataframe(raw)
+        source.raw = raw.reset_index(drop=True)
+        source.df = self.prepare_dataframe(raw, filename)
+        source.df[SOURCE_COLUMN] = source.name
+
+        # Gespeicherte Prüfungen übernehmen
+        review_path = review_file_path(filename)
+        source.matched, source.unmatched, review_ok = self.load_reviews(
+            source.df, source.keys, review_path
+        )
+        source.review_path = review_path if review_ok else None
+
+        # Gespeicherte Standorte der Recorder
+        try:
+            source.locations = read_location_file(location_file_path(filename))
+        except (OSError, ValueError) as e:
+            source.locations = {}
+            source.location_ok = False
+            QMessageBox.warning(
+                self,
+                "Standortdatei nicht lesbar",
+                "Die gespeicherten Standorte konnten nicht gelesen werden:\n\n"
+                + location_file_path(filename) + "\n\n" + str(e) + "\n\n"
+                "Neue Standorte werden nicht in diese Datei gespeichert.",
+            )
+
+        # Fehlende WAV-Dateien suchen bzw. nach dem Speicherort fragen
+        self.relocate_missing_wavs(
+            source.df, os.path.dirname(os.path.abspath(filename)), ask=ask
+        )
+
+        return source
+
+    def update_window_title(self):
+
+        names = [source.name for source in self.sources]
+
+        if not names:
+            self.setWindowTitle("BirdNET CSV Player")
+        elif len(names) == 1:
+            self.setWindowTitle(f"BirdNET CSV Player – {names[0]}")
+        else:
+            self.setWindowTitle(
+                f"BirdNET CSV Player – {names[0]} + {len(names) - 1} weitere"
+            )
+
+    def source_of_row(self, row):
+        """CsvSource einer Zeile von self.df (oder None)."""
+
+        for source in self.sources:
+            if source.start <= row < source.stop:
+                return source
+
+        return None
+
+    # --------------------------------------------------------
+    # Standort der Recorder, Sonnenauf- und -untergang
+    # --------------------------------------------------------
+
+    def update_recorders(self):
+        """
+        Recorder je Erkennung: Ordnername über den Tagesordnern aus dem Pfad
+        in der CSV (bleibt beim Verschieben der WAVs gleich), sonst aus dem
+        gefundenen Pfad, sonst der Name der CSV.
+        """
+
+        if self.df.empty:
+            return
+
+        recorders = []
+
+        for row, (key, path) in enumerate(zip(self.review_keys, self.df["File"])):
+
+            source = self.source_of_row(row)
+            name = ""
+
+            # Exportierter Datensatz: Recorder steht als Spalte in der CSV
+            if source is not None and RECORDER_COLUMN in source.raw.columns:
+                value = source.raw[RECORDER_COLUMN].iat[row - source.start]
+                name = "" if pd.isna(value) else str(value).strip()
+
+            name = name or recorder_name(key[0]) or recorder_name(path)
+
+            if not name:
+                name = source.name if source else ""
+
+            recorders.append(name)
+
+        self.df[RECORDER_COLUMN] = recorders
+
+        model = self.proxy_model.sourceModel()
+        if model is not None and model.rowCount() == len(self.df):
+            model.set_column(self.df.columns.get_loc(RECORDER_COLUMN), recorders)
+
+    def recorder_names(self):
+        """Recorder der geöffneten CSVs in Tabellenreihenfolge."""
+
+        if self.df.empty:
+            return []
+
+        return list(dict.fromkeys(self.df[RECORDER_COLUMN]))
+
+    def guess_file_timezone(self, recorder):
+        """Zeitzone der Dateinamen aus dem WAV-Kommentar (AudioMoth), sonst UTC."""
+
+        files = self.df.loc[self.df[RECORDER_COLUMN] == recorder, "File"]
+
+        for filename in files.drop_duplicates().head(20):
+            if not file_missing(filename):
+                timezone = audiomoth_timezone(filename)
+                if timezone:
+                    return timezone
+
+        return DEFAULT_FILE_TIMEZONE
+
+    def update_sun_columns(self, refresh_model=True):
+        """Sonnenbezug aller Erkennungen neu berechnen (nach Standortänderung)."""
+
+        if self.df.empty:
+            return
+
+        sun = sun_columns(detection_times(self.df), self.df[RECORDER_COLUMN], self.locations)
+
+        for column in [SUN_COLUMN] + SUN_COLUMNS:
+            self.df[column] = sun[column].values
+
+        model = self.proxy_model.sourceModel()
+
+        if refresh_model and model is not None and model.rowCount() == len(self.df):
+            for column in [SUN_COLUMN] + SUN_COLUMNS:
+                model.set_column(self.df.columns.get_loc(column), self.df[column])
+            self.update_column_visibility()
+
+    def location_note(self):
+        """Hinweis für die Statuszeile, wenn Standorte fehlen."""
+
+        recorders = self.recorder_names()
+        missing = [r for r in recorders if r not in self.locations]
+
+        if not recorders or not missing:
+            return ""
+
+        if len(missing) == len(recorders):
+            return " Für Sonnenauf- und -untergang „📍 Standort …“ festlegen."
+
+        return " Ohne Standort: " + ", ".join(missing) + "."
+
+    def save_locations(self):
+        """Standorte in die Standortdatei jeder CSV schreiben (nur ihre Recorder)."""
+
+        errors = []
+
+        for source in self.sources:
+
+            if not source.location_ok:
+                continue
+
+            recorders = set(self.df[RECORDER_COLUMN].iloc[source.start:source.stop])
+            path = location_file_path(source.path)
+
+            # Einträge für andere Recorder (z. B. aus früheren Analysen) behalten
+            try:
+                stored = read_location_file(path)
+            except (OSError, ValueError):
+                stored = {}
+
+            for recorder in recorders:
+                if recorder in self.locations:
+                    stored[recorder] = self.locations[recorder]
+                else:
+                    stored.pop(recorder, None)
+
+            try:
+                write_location_file(path, stored)
+            except OSError as e:
+                errors.append(f"{path}\n{e}")
+
+            source.locations = {r: stored[r] for r in recorders if r in stored}
+
+        if errors:
+            QMessageBox.warning(
+                self, "Standort nicht gespeichert",
+                "Die Standorte konnten nicht gespeichert werden:\n\n" + "\n\n".join(errors),
+            )
+
+    def edit_locations(self):
+        """Dialog: Standort je Recorder per Koordinaten oder Klick in die Karte."""
+
+        if self.df.empty:
+            QMessageBox.information(
+                self, "Standort", "Bitte zuerst eine CSV-Datei öffnen."
+            )
+            return
+
+        recorders = self.recorder_names()
+        counts = self.df[RECORDER_COLUMN].value_counts()
+
+        # Aktuelle Erkennung -> deren Recorder vorauswählen
+        current = None
+        index = self.table.currentIndex()
+        if index.isValid():
+            row = self.proxy_model.mapToSource(index).row()
+            current = self.df.at[row, RECORDER_COLUMN]
+
+        dialog = LocationDialog(
+            recorders,
+            {r: int(counts.get(r, 0)) for r in recorders},
+            dict(self.locations),
+            self.guess_file_timezone,
+            self.tile_cache_directory,
+            current=current,
+            parent=self,
+            tile_fetcher=self.tile_fetcher,
+            directory=self.settings.value(
+                "location_file_folder",
+                os.path.dirname(self.csv_path) if self.csv_path else "",
+                type=str,
+            ),
+        )
+
+        accepted = dialog.exec_() == QDialog.Accepted
+
+        if dialog.directory:
+            self.settings.setValue("location_file_folder", dialog.directory)
+
+        if not accepted:
+            return
+
+        self.locations = dialog.locations()
+        self.save_locations()
+        self.update_sun_columns()
+
+        if self.chart_window is not None:
+            self.show_chart()
+
+        located = sum(1 for r in recorders if r in self.locations)
+        self.status_label.setText(
+            f"Standort gespeichert ({located} von {len(recorders)} Recordern)."
+            + self.location_note()
+        )
 
     @staticmethod
     def prepare_dataframe(df, csv_filename):
@@ -5943,7 +7710,16 @@ class BirdNETPlayer(QMainWindow):
         for column in REVIEW_COLUMNS:
             df[column] = ""
 
-        return df[DISPLAY_COLUMNS].reset_index(drop=True)
+        # Werden nach dem Laden gefüllt (Quelle, Recorder, Sonne)
+        df[SOURCE_COLUMN] = os.path.splitext(os.path.basename(csv_filename))[0]
+        df[RECORDER_COLUMN] = ""
+        df[SUN_COLUMN] = ""
+        df[SOURCE_INDEX_COLUMN] = 0
+
+        for column in SUN_COLUMNS:
+            df[column] = np.nan if column.startswith("Min.") else pd.NaT
+
+        return df[DISPLAY_COLUMNS + SUN_COLUMNS + [SOURCE_INDEX_COLUMN]].reset_index(drop=True)
 
     # --------------------------------------------------------
     # Prüfung: laden / speichern
@@ -5977,35 +7753,61 @@ class BirdNETPlayer(QMainWindow):
 
         return matched, unmatched, True
 
-    def save_reviews(self):
+    def save_reviews(self, rows=None):
+        """Prüfungen speichern – nur in die Prüfdateien der CSVs dieser Zeilen."""
 
-        if not self.review_path or self.df.empty:
+        if self.df.empty:
             return
 
-        table = build_review_table(
-            self.df, [key[0] for key in self.review_keys], self.unmatched_reviews
-        )
+        if rows is None:
+            sources = self.sources
+        else:
+            rows = set(rows)
+            sources = [
+                source for source in self.sources
+                if any(source.start <= row < source.stop for row in rows)
+            ]
 
-        # Noch nichts geprüft -> keine leere Datei anlegen
-        if table.empty and not os.path.exists(self.review_path):
-            return
+        for source in sources:
 
-        try:
-            write_review_file(self.review_path, table)
-        except Exception as e:
-            self.review_save_failed = True
+            if not source.review_path:
+                continue
 
-            if not self.review_save_error_shown:
-                self.review_save_error_shown = True
-                QMessageBox.warning(
-                    self,
-                    "Prüfung nicht gespeichert",
-                    "Die Prüfungen konnten nicht gespeichert werden:\n\n"
-                    + self.review_path + "\n\n" + str(e),
-                )
-            return
+            table = build_review_table(
+                self.df.iloc[source.start:source.stop],
+                [key[0] for key in source.keys],
+                source.unmatched,
+            )
 
-        self.review_save_failed = False
+            # Noch nichts geprüft -> keine leere Datei anlegen
+            if table.empty and not os.path.exists(source.review_path):
+                continue
+
+            try:
+                write_review_file(source.review_path, table)
+            except Exception as e:
+                source.save_failed = True
+
+                if not self.review_save_error_shown:
+                    self.review_save_error_shown = True
+                    QMessageBox.warning(
+                        self,
+                        "Prüfung nicht gespeichert",
+                        "Die Prüfungen konnten nicht gespeichert werden:\n\n"
+                        + source.review_path + "\n\n" + str(e),
+                    )
+                continue
+
+            source.save_failed = False
+
+    @property
+    def review_path(self):
+        """Prüfdatei der ersten CSV (None, wenn sie nicht gespeichert wird)."""
+        return self.sources[0].review_path if self.sources else None
+
+    @property
+    def review_save_failed(self):
+        return any(source.save_failed for source in self.sources)
 
     def update_review_summary(self):
 
@@ -6024,14 +7826,22 @@ class BirdNETPlayer(QMainWindow):
             f"   ? {counts.get(STATUS_UNCERTAIN, 0)}"
         )
 
-        if not self.review_path:
+        unreadable = [source for source in self.sources if not source.review_path]
+        failed = [source for source in self.sources if source.save_failed]
+        paths = "\n".join(
+            source.review_path for source in self.sources if source.review_path
+        )
+
+        if unreadable:
             text += "   ⚠ wird nicht gespeichert"
-            tooltip = "Die Prüfdatei konnte nicht gelesen werden."
-        elif self.review_save_failed:
+            tooltip = "Die Prüfdatei konnte nicht gelesen werden: " + ", ".join(
+                source.name for source in unreadable
+            )
+        elif failed:
             text += "   ⚠ Speichern fehlgeschlagen"
-            tooltip = "Prüfdatei: " + self.review_path
+            tooltip = "Prüfdatei: " + "\n".join(source.review_path for source in failed)
         else:
-            tooltip = "Gespeichert in: " + self.review_path
+            tooltip = "Gespeichert in:\n" + paths
 
         self.review_summary_label.setText(text)
         self.review_summary_label.setToolTip(tooltip)
@@ -6085,7 +7895,7 @@ class BirdNETPlayer(QMainWindow):
         if not self.undoing and old != value:
             self.push_undo([(row, column, old, value)])
 
-        self.save_reviews()
+        self.save_reviews([row])
         self.update_review_summary()
 
         if self.summary_window is not None:
@@ -6109,8 +7919,16 @@ class BirdNETPlayer(QMainWindow):
     UNDO_LIMIT = 200
 
     def push_undo(self, group):
-        self.undo_stack.append(group)
-        del self.undo_stack[: -self.UNDO_LIMIT]
+        """Neuen Bearbeitungsschritt merken; Wiederherstellen ist danach leer."""
+
+        if self.merge_next_undo and self.undo_stack:
+            self.undo_stack[-1] = self.undo_stack[-1] + group
+        else:
+            self.undo_stack.append(group)
+            del self.undo_stack[: -self.UNDO_LIMIT]
+
+        self.merge_next_undo = False
+        self.redo_stack = []
         self.update_undo_button()
 
     def update_undo_button(self):
@@ -6118,14 +7936,17 @@ class BirdNETPlayer(QMainWindow):
         if not hasattr(self, "undo_button"):
             return
 
-        self.undo_button.setEnabled(bool(self.undo_stack))
-
-        if self.undo_stack:
-            count = len(self.undo_stack[-1])
-            what = "1 Änderung" if count == 1 else f"{count} Änderungen"
-            self.undo_button.setToolTip(f"Letzte Prüfung zurücknehmen ({what}) – ⌘Z / Strg+Z")
-        else:
-            self.undo_button.setToolTip("Nichts rückgängig zu machen")
+        for button, stack, action, empty, keys in (
+            (self.undo_button, self.undo_stack, "Letzte Bearbeitung zurücknehmen",
+             "Nichts rückgängig zu machen", "⌘Z / Strg+Z"),
+            (self.redo_button, self.redo_stack, "Zurückgenommene Bearbeitung wiederherstellen",
+             "Nichts wiederherzustellen", "⌘⇧Z / Strg+Y / Strg+Umschalt+Z"),
+        ):
+            button.setEnabled(bool(stack))
+            if stack:
+                button.setToolTip(f"{action} ({changes_text(len(stack[-1]))}) – {keys}")
+            else:
+                button.setToolTip(empty)
 
     def apply_review_changes(self, changes):
         """
@@ -6151,7 +7972,7 @@ class BirdNETPlayer(QMainWindow):
 
         model.set_values([(row, column, new) for row, column, _old, new in applied])
 
-        self.save_reviews()
+        self.save_reviews([row for row, _column, _old, _new in applied])
         self.update_review_summary()
 
         if self.summary_window is not None:
@@ -6209,18 +8030,43 @@ class BirdNETPlayer(QMainWindow):
             )
 
     def undo_review(self):
-        """Letzte Prüfung (Einzel- oder Sammelbewertung) zurücknehmen."""
+        """Letzte Bearbeitung (Prüfung, Sammelbewertung, Art, Notiz) zurücknehmen."""
 
         if not self.undo_stack:
             return
 
         group = self.undo_stack.pop()
+        self.redo_stack.append(group)
+
+        changed = self.replay_undo_group(
+            [(row, column, old) for row, column, old, _new in reversed(group)]
+        )
+        self.status_label.setText(f"Rückgängig: {changes_text(changed)} zurückgenommen.")
+
+    def redo_review(self):
+        """Zuletzt zurückgenommene Bearbeitung wiederherstellen."""
+
+        if not self.redo_stack:
+            return
+
+        group = self.redo_stack.pop()
+        self.undo_stack.append(group)
+
+        changed = self.replay_undo_group(
+            [(row, column, new) for row, column, _old, new in group]
+        )
+        self.status_label.setText(f"Wiederhergestellt: {changes_text(changed)}.")
+
+    def replay_undo_group(self, changes):
+        """Werte aus Rückgängig/Wiederherstellen setzen, zur Zeile springen."""
+
+        # Ein offener Editor würde sonst beim Schließen den alten Text zurückschreiben
+        self.table.setFocus()
+        self.merge_next_undo = False
 
         self.undoing = True
         try:
-            reverted = self.apply_review_changes(
-                [(row, column, old) for row, column, old, _new in reversed(group)]
-            )
+            applied = self.apply_review_changes(changes)
         finally:
             self.undoing = False
 
@@ -6228,20 +8074,28 @@ class BirdNETPlayer(QMainWindow):
 
         # Zur (ersten) betroffenen Zeile springen, falls sie angezeigt wird
         model = self.proxy_model.sourceModel()
-        target = self.proxy_model.mapFromSource(model.index(group[0][0], 0))
+        if model is not None and changes:
+            target = self.proxy_model.mapFromSource(model.index(changes[0][0], 0))
+            if target.isValid():
+                self.table.select_row(target.row())
 
-        if target.isValid():
-            self.table.select_row(target.row())
+        return len(applied)
 
-        self.status_label.setText(
-            "Rückgängig: "
-            + ("1 Änderung" if len(reverted) == 1 else f"{len(reverted)} Änderungen")
-            + " zurückgenommen."
-        )
-
-    def score_label(self):
+    def score_label(self, row=None):
         """„BirdNET-Confidence“ bzw. „BTO-Score“ für Beschriftungen."""
-        return "BTO-Score" if self.source_label == "BTO" else "BirdNET-Confidence"
+
+        label = self.source_label
+
+        if row is not None:
+            source = self.source_of_row(row)
+            if source is not None:
+                label = source.label
+
+        if label == "BTO":
+            return "BTO-Score"
+        if label == "BirdNET":
+            return "BirdNET-Confidence"
+        return "Confidence"
 
     def mark_rejected_if_unreviewed(self, model, row):
 
@@ -6250,6 +8104,8 @@ class BirdNETPlayer(QMainWindow):
             return
 
         if self.df.at[row, REVIEW_COLUMN] == STATUS_NONE:
+            # Gehört zur Eingabe der Art: ein Schritt für Rückgängig
+            self.merge_next_undo = True
             model.setData(
                 model.index(row, self.df.columns.get_loc(REVIEW_COLUMN)),
                 STATUS_REJECTED,
@@ -6404,6 +8260,10 @@ class BirdNETPlayer(QMainWindow):
         if model is not None:
             model.set_column(self.df.columns.get_loc("File"), self.df["File"])
 
+        # Ohne Ordner in der CSV (BTO) ergibt sich der Recorder erst jetzt
+        self.update_recorders()
+        self.update_sun_columns()
+
         self.status_label.setText(
             f"{found} Erkennungen neu zugeordnet. "
             f"Noch ohne WAV-Datei: {self.count_missing_files(self.df)}."
@@ -6465,7 +8325,27 @@ class BirdNETPlayer(QMainWindow):
         self.table.setColumnWidth(self.df.columns.get_loc(CORRECTED_COLUMN), 150)
         self.table.setColumnWidth(self.df.columns.get_loc(NOTE_COLUMN), 200)
 
+        self.update_column_visibility()
         self.apply_plausibility()
+
+    def update_column_visibility(self):
+        """Interne Spalten ausblenden, Quelle/Recorder/Sonne nur wenn sinnvoll."""
+
+        if self.df.empty:
+            return
+
+        columns = self.df.columns
+
+        for column in SUN_COLUMNS + [SOURCE_INDEX_COLUMN]:
+            self.table.setColumnHidden(columns.get_loc(column), True)
+
+        self.table.setColumnHidden(columns.get_loc(SOURCE_COLUMN), len(self.sources) < 2)
+        self.table.setColumnHidden(
+            columns.get_loc(RECORDER_COLUMN), self.df[RECORDER_COLUMN].nunique() < 2
+        )
+        self.table.setColumnHidden(
+            columns.get_loc(SUN_COLUMN), not (self.df[SUN_COLUMN] != "").any()
+        )
 
     # --------------------------------------------------------
     # Wiedergabe
@@ -6584,9 +8464,12 @@ class BirdNETPlayer(QMainWindow):
             f"Confidence: {confidence_text} | "
             f"Datei: {file_time_text} | "
             f"Ruf: {detection_time_text}"
+            + (f" | {data[SUN_COLUMN]}" if data[SUN_COLUMN] else "")
         )
 
         self.spectrogram_row = row
+        source = self.source_of_row(row)
+        self.spectrogram.source_label = source.label if source else self.source_label
         self.spectrogram.show_segment(
             filename,
             start,
@@ -6701,12 +8584,14 @@ class BirdNETPlayer(QMainWindow):
             timezone = audiomoth_timezone(filename)
             if timezone:
                 time_text += f" ({timezone})"
+            if data[SUN_COLUMN]:
+                time_text += f" · {data[SUN_COLUMN]}"
         else:
             time_text = "Zeitpunkt nicht aus Dateinamen lesbar"
 
         return {
             "species": f"{data['Common name']} ({data['Scientific name']})",
-            "details": f"{self.score_label()} {confidence_text} · "
+            "details": f"{self.score_label(row)} {confidence_text} · "
                        f"Prüfung: {review_status_text(data)}",
             "time": time_text,
         }
@@ -7440,7 +9325,7 @@ class BirdNETPlayer(QMainWindow):
 
             try:
                 review_written = write_export_csv(
-                    self.raw_df, self.df, rows, targets, csv_written
+                    self.raw_df, self.df, rows, targets, csv_written, self.locations
                 )
             except Exception as e:
                 QMessageBox.critical(
@@ -7507,6 +9392,11 @@ class BirdNETPlayer(QMainWindow):
 
             if review_written:
                 lines.append(f"Prüfungen: {os.path.basename(review_written)}")
+
+            if csv_written and os.path.exists(location_file_path(csv_written)):
+                lines.append(
+                    f"Standorte: {os.path.basename(location_file_path(csv_written))}"
+                )
 
             lines.append("")
             lines.append("Zielordner:\n" + target_directory)

@@ -153,7 +153,8 @@ Leertaste – die Hand muss nicht wandern (QWERTZ und QWERTY gleich):
 | Leertaste / Enter | Wiedergabe der aktuellen Zeile starten bzw. stoppen (ohne Auswahl: erste Zeile) |
 | R                 | Referenzruf abspielen bzw. stoppen (siehe „Referenzruf von xeno-canto“)  |
 | ⌫                 | Prüfstatus entfernen                                                     |
-| ⌘Z / Strg+Z       | letzte Prüfung zurücknehmen (auch eine Sammelbewertung als Ganzes)       |
+| ⌘Z / Strg+Z       | letzte Bearbeitung zurücknehmen (Prüfung, Sammelbewertung, Art, Notiz)   |
+| ⌘⇧Z, Strg+Y / Strg+Umschalt+Z | zurückgenommene Bearbeitung wiederherstellen                 |
 
 R liegt direkt über F, der Zeigefinger erreicht es ohne die Hand zu bewegen.
 Andere Buchstaben lösen nichts aus, damit ein Vertipper nicht in eine andere
@@ -179,9 +180,14 @@ Erkennung“). Im Normalfall reicht also eine Taste pro Erkennung.
   Bereits geprüfte Erkennungen bleiben unverändert. Typischer Ablauf: mit
   „⚠ nur unplausible“ oder dem Artfilter z. B. alle Virginiauhus anzeigen,
   ein paar anhören, dann den Rest als falsch markieren.
-- **„↶ Rückgängig“** (⌘Z / Strg+Z) nimmt die letzte Prüfung zurück, eine
-  Sammelbewertung als Ganzes. Mehrfaches Rückgängig geht schrittweise
+- **„↶ Rückgängig“** (⌘Z / Strg+Z) nimmt die letzte Bearbeitung zurück:
+  eine Prüfung, eine Sammelbewertung als Ganzes oder eine Änderung an
+  „Korrigierte Art“ bzw. „Notiz“. Eine korrigierte Art samt dem automatisch
+  gesetzten „falsch“ ist ein Schritt. Mehrfaches Rückgängig geht schrittweise
   zurück, bis zum Öffnen der CSV.
+- **„↷ Wiederherstellen“** (⌘⇧Z auf dem Mac, Strg+Y oder Strg+Umschalt+Z)
+  holt zurückgenommene Bearbeitungen schrittweise wieder. Eine neue
+  Bearbeitung nach dem Rückgängigmachen leert die Liste.
 
 Die Prüfungen werden sofort in einer eigenen Datei neben der CSV gespeichert
 (`<CSV-Name>.pruefung.csv`); die BirdNET-CSV selbst bleibt unverändert. Die
@@ -190,6 +196,78 @@ wissenschaftlichen Artnamen. Sie bleibt also erhalten, wenn die WAV-Dateien
 verschoben werden. Gespeicherte Prüfungen, die zu keiner Erkennung mehr passen
 (z. B. nach einer neuen BirdNET-Analyse mit anderen Pfaden), bleiben in der
 Prüfdatei erhalten.
+
+## Mehrere CSV-Dateien
+
+Im Dialog von **„CSV öffnen …“** lassen sich mehrere Dateien auf einmal
+wählen, z. B. die Ergebnisse von Motte 1 und Motte 2. **„＋ CSV …“** fügt
+weitere zu den geöffneten hinzu. Alle Erkennungen stehen dann in einer
+gemeinsamen Tabelle:
+
+- Die Spalte **Quelle** nennt die CSV, **Recorder** den Ordner über den
+  Tagesordnern (z. B. `MOTTE1`). Beide Spalten erscheinen nur, wenn es
+  mehrere Quellen bzw. Recorder gibt.
+- Filter, Sammelbewertung, Artenübersicht, Diagramm und Export gelten für
+  alle geöffneten CSVs zusammen.
+- Prüfungen werden weiterhin je CSV in deren eigene Prüfdatei geschrieben.
+  Jede CSV lässt sich also später auch einzeln öffnen.
+- BirdNET- und BTO-CSVs können gemischt werden. Beschriftungen wie
+  „BirdNET-Confidence“ oder „BTO-Score“ richten sich nach der Quelle der
+  jeweiligen Erkennung.
+- Eine schon geöffnete Datei wird nicht doppelt geladen. Beim Hinzufügen
+  beginnt Rückgängig wieder bei null.
+
+## Standort, Sonnenauf- und -untergang
+
+**„📍 Standort …“** legt für jeden Recorder fest, wo er hing:
+
+- **Koordinaten** eintippen, z. B. `48.13743, 11.57549`, `48,137; 11,575`
+  oder `48°08'13"N 11°34'30"E`. Man kann auch einen Link von Google Maps
+  oder OpenStreetMap einfügen.
+- Alternativ **in die Karte klicken** (OpenStreetMap). Ziehen verschiebt die
+  Karte, Mausrad, Doppelklick und +/− zoomen. Die übrigen Recorder sind als
+  graue Punkte eingezeichnet. Die Karte braucht Internet, Kacheln werden
+  30 Tage zwischengespeichert. Offline bleibt die Eingabe der Koordinaten.
+- **„Für alle Recorder übernehmen“** gibt allen Recordern ohne Standort
+  denselben Standort.
+- **Zeitzone der Dateinamen:** AudioMoth schreibt sie in den Kommentar der
+  WAV-Datei, von dort wird sie übernommen, z. B. `UTC+1`. Ohne Angabe am
+  Gerät gilt UTC. Ist die Zeitzone falsch, verschieben sich alle Werte um
+  die Differenz.
+
+Die Standorte werden je CSV in `<CSV-Name>.standorte.json` neben der CSV
+gespeichert, mit einem Eintrag je Recorder. Beim nächsten Öffnen sind sie
+wieder da.
+
+Zum Wiederverwenden, z. B. für alle Analysen eines Projekts:
+
+- **„Standorte speichern unter …“** schreibt alle Standorte des Dialogs in
+  eine eigene Datei an beliebigem Ort, z. B. `Projekt Standorte.json`.
+- **„Standorte laden …“** übernimmt sie für die geöffneten CSVs. Zugeordnet
+  wird über den Recorder-Namen, z. B. `MOTTE1`. Enthält die Datei nur einen
+  Standort mit anderem Namen, fragt der Player, ob er für alle Recorder
+  gelten soll.
+
+Das Format ist dasselbe wie bei der Datei neben der CSV:
+
+```json
+{
+  "MOTTE1": {"lat": 48.137, "lon": 11.575, "timezone": "UTC+1"}
+}
+```
+
+Mit Standort zeigt die Tabelle die Spalte **Sonne**: die Zeit zum näheren
+Sonnenereignis der Nacht, z. B. `SU +1:07` (1 h 7 min nach
+Sonnenuntergang) oder `SA −0:40` (40 min vor Sonnenaufgang). Bezug ist die
+Nacht von 12 bis 12 Uhr, also der Untergang am Abend und der Aufgang am
+Morgen danach.
+
+- Sortiert wird die Spalte nach Minuten seit Sonnenuntergang.
+- Der Tooltip nennt die Uhrzeiten von Untergang und Aufgang.
+- Die Statuszeile und die Kopfzeile des PNG-Exports enthalten den Wert.
+- Berechnet wird nach dem Verfahren der NOAA, auf etwa eine Minute genau,
+  für den Sonnenmittelpunkt 0,833° unter dem Horizont (wie in Kalendern).
+  Bei Polartag oder Polarnacht bleibt die Spalte leer.
 
 ## Plausibilität: Artenliste
 
@@ -270,6 +348,10 @@ Prüfungen. Die Einstellungen werden gespeichert.
 - **Artnamen** – deutsch oder deutsch und wissenschaftlich (kursiv),
   optional mit Anzahl der Erkennungen. Für korrigierte Arten, die BirdNET nie
   gemeldet hat, kommt der wissenschaftliche Name aus `artnamen_de.csv`.
+- **Sonnenuntergang und -aufgang einzeichnen** (Standard: an, braucht einen
+  Standort): Die Nacht ist blau hinterlegt, Untergang und Aufgang sind
+  gestrichelt. Bei „alle Nächte übereinander“ stehen die Uhrzeiten an den
+  Linien, z. B. `SU 17:54–17:59` für den Bereich über alle Nächte.
 - **Titel** – leer lassen für ein Diagramm ohne Titel.
 
 ## Datensatz exportieren
@@ -290,6 +372,13 @@ wie das Diagramm, die Einstellungen werden gespeichert:
   Pfaden relativ zum Zielordner. Die Prüfungen dieser Erkennungen kommen in
   eine Prüfdatei daneben (`<CSV-Name>.pruefung.csv`). Öffnet man den
   exportierten Datensatz im Player, sind die Prüfungen also wieder da.
+  Mit Standort enthält die CSV zusätzlich die Spalten `Sonne`,
+  `Min. nach SU` und `Min. vor SA` (ganze Minuten) für die Auswertung in
+  Excel.
+  Außerdem steht der Recorder als Spalte `Recorder` in der CSV, weil die
+  neuen Pfade keine Recorder-Ordner mehr haben. Die Standorte der
+  exportierten Recorder kommen in eine Standortdatei daneben. Der
+  exportierte Datensatz zeigt beim Öffnen also gleich die Sonnenwerte.
 
 ## Spektrogramm
 
@@ -445,15 +534,17 @@ python -m pytest
 
 - `tests/test_core.py` – WAV-Zuordnung, Prüfdatei, Auswahl nach Prüfung,
   Export-Plan, BTO-Import, Spektrogramm-Berechnung, Artenübersicht,
-  Artenlisten.
+  Artenlisten, Sonnenauf- und -untergang, Koordinaten, Standortdatei.
 - `tests/test_gui.py` – das Hauptfenster mit den Beispiel-CSVs und
   `testdata/`: WAV-Suche, Spektrogramm, Abspiellinie, Prüfung per Taste,
   PNG-Export, Datensatz-Export samt Prüfdatei, BTO-Import, Diagramm,
   ⚠-Markierung und Filter, Wahl der Artenliste, Artenübersicht,
-  Sammelbewertung und Rückgängig.
-- `tests/test_platform.py` – Wiedergabe-Datenstrom für Linux/Windows
-  (Umtasten, Kanäle, 24 Bit), Fehlermeldung ohne Audiogerät, Pfade von
-  Windows, macOS und Linux.
+  Sammelbewertung, Rückgängig und Wiederherstellen, mehrere CSVs,
+  Standortdialog mit Karte (Kacheln ohne Internet nachgebildet) und Sonne
+  in Tabelle, Diagramm und Export.
+- `tests/test_platform.py` – Wiedergabe-Datenstrom (Umtasten, Kanäle,
+  24 Bit), gleichmäßige Abspielposition, Fehlermeldung ohne Audiogerät,
+  Pfade von Windows, macOS und Linux.
 
 Der xeno-canto-Zugriff wird nicht getestet (dafür bräuchte es einen
 API-Schlüssel und Internet).
