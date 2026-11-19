@@ -13,6 +13,7 @@ from PyQt5.QtCore import (
     QAbstractTableModel,
     QItemSelectionModel,
     QModelIndex,
+    QSettings,
     QSortFilterProxyModel,
     QTimer,
     pyqtSignal,
@@ -112,6 +113,83 @@ def is_missing(value):
 
 
 # ============================================================
+# WAV-Dateien suchen / neu zuordnen
+# ============================================================
+
+def split_path_parts(path):
+    """Pfad in Bestandteile zerlegen (macOS-, Linux- und Windows-Pfade)."""
+
+    return [part for part in re.split(r"[\\/]+", str(path)) if part]
+
+
+def file_missing(path):
+    return bool(path) and not os.path.exists(path)
+
+
+def build_wav_index(root, max_depth=None):
+    """
+    Durchsucht einen Ordner rekursiv nach WAV-Dateien.
+
+    Rückgabe: {dateiname_klein: [voller_pfad, ...]}
+    """
+
+    index = {}
+
+    if not root or not os.path.isdir(root):
+        return index
+
+    root = os.path.abspath(root)
+    root_depth = root.rstrip(os.sep).count(os.sep)
+
+    for directory, subdirs, files in os.walk(root):
+
+        # Versteckte Ordner überspringen
+        subdirs[:] = [d for d in subdirs if not d.startswith(".")]
+
+        if max_depth is not None:
+            if directory.rstrip(os.sep).count(os.sep) - root_depth >= max_depth:
+                subdirs[:] = []
+
+        for name in files:
+            if name.lower().endswith(".wav"):
+                index.setdefault(name.lower(), []).append(os.path.join(directory, name))
+
+    return index
+
+
+def find_in_wav_index(original_path, index):
+    """
+    Passende Datei im Index zu einem nicht vorhandenen Pfad finden.
+
+    Gibt es mehrere Dateien mit gleichem Namen, gewinnt die mit den meisten
+    übereinstimmenden Ordnernamen am Pfadende (z. B. .../MOTTE1/20260227/x.WAV).
+    """
+
+    parts = [p.lower() for p in split_path_parts(original_path)]
+
+    if not parts:
+        return None
+
+    candidates = index.get(parts[-1])
+
+    if not candidates:
+        return None
+
+    if len(candidates) == 1:
+        return candidates[0]
+
+    def score(candidate):
+        count = 0
+        for a, b in zip(reversed(parts), reversed(split_path_parts(candidate))):
+            if a != b.lower():
+                break
+            count += 1
+        return count
+
+    return max(candidates, key=score)
+
+
+# ============================================================
 # Pandas Table Model
 # ============================================================
 
@@ -155,6 +233,17 @@ class PandasModel(QAbstractTableModel):
             return Qt.AlignLeft | Qt.AlignVCenter
 
         return None
+
+    def set_column(self, column, values):
+        """Werte einer Spalte ersetzen (z. B. neu zugeordnete WAV-Pfade)."""
+
+        self._columns[column] = list(values)
+
+        if self._row_count:
+            self.dataChanged.emit(
+                self.index(0, column),
+                self.index(self._row_count - 1, column),
+            )
 
     def headerData(self, section, orientation, role=Qt.DisplayRole):
 
@@ -609,6 +698,8 @@ class BirdNETPlayer(QMainWindow):
 
         self.audio = NativeAudioPlayer()
 
+        self.settings = QSettings("birdnet_qt_player", "BirdNETPlayer")
+
         self.proxy_model = QSortFilterProxyModel(self)
         self.proxy_model.setFilterCaseSensitivity(Qt.CaseInsensitive)
         self.proxy_model.setSortRole(SORT_ROLE)
@@ -636,10 +727,17 @@ class BirdNETPlayer(QMainWindow):
         self.filter_edit.setClearButtonEnabled(True)
         self.filter_edit.textChanged.connect(self.proxy_model.setFilterFixedString)
 
+        wav_folder_button = QPushButton("WAV-Ordner …")
+        wav_folder_button.setToolTip(
+            "Ordner mit den WAV-Dateien wählen, falls diese nicht am Originalort liegen"
+        )
+        wav_folder_button.clicked.connect(self.choose_wav_folder)
+
         chart_button = QPushButton("📊 Diagramm")
         chart_button.clicked.connect(self.create_chart)
 
         top_layout.addWidget(open_button)
+        top_layout.addWidget(wav_folder_button)
         top_layout.addWidget(QLabel("Common name:"))
         top_layout.addWidget(self.filter_edit)
         top_layout.addWidget(chart_button)
@@ -720,12 +818,26 @@ class BirdNETPlayer(QMainWindow):
             )
             return
 
-        self.df = self.prepare_dataframe(df, filename)
+        df = self.prepare_dataframe(df, filename)
+
+        # Fehlende WAV-Dateien suchen bzw. nach dem Speicherort fragen
+        self.relocate_missing_wavs(df, os.path.dirname(os.path.abspath(filename)))
+
+        self.df = df
         self.csv_path = filename
 
         self.load_table()
 
-        self.status_label.setText(f"{len(self.df)} Erkennungen geladen.")
+        status = f"{len(self.df)} Erkennungen geladen."
+        missing = self.count_missing_files(self.df)
+
+        if missing:
+            status += (
+                f" {missing} Erkennungen ohne auffindbare WAV-Datei "
+                "(„WAV-Ordner …“ wählen)."
+            )
+
+        self.status_label.setText(status)
 
     @staticmethod
     def prepare_dataframe(df, csv_filename):
@@ -757,6 +869,160 @@ class BirdNETPlayer(QMainWindow):
             df[column] = pd.to_numeric(df[column], errors="coerce")
 
         return df[DISPLAY_COLUMNS].reset_index(drop=True)
+
+    # --------------------------------------------------------
+    # WAV-Dateien suchen / neu zuordnen
+    # --------------------------------------------------------
+
+    @staticmethod
+    def count_missing_files(df):
+
+        if df.empty:
+            return 0
+
+        return int(df["File"].map(file_missing).sum())
+
+    @staticmethod
+    def apply_wav_index(df, index):
+        """
+        Ersetzt fehlende Pfade in df["File"] durch Treffer aus dem Index.
+        Gibt die Anzahl der neu zugeordneten Erkennungen zurück.
+        """
+
+        if not index:
+            return 0
+
+        cache = {}
+
+        def relocate(path):
+            if not file_missing(path):
+                return path
+            if path not in cache:
+                cache[path] = find_in_wav_index(path, index)
+            return cache[path] or path
+
+        old = df["File"]
+        df["File"] = old.map(relocate)
+
+        return int((df["File"] != old).sum())
+
+    def last_wav_folder(self):
+        return self.settings.value("last_wav_folder", "", type=str)
+
+    def relocate_missing_wavs(self, df, csv_directory=None, ask=True):
+        """
+        Fehlende WAV-Dateien zuerst automatisch suchen (Ordner der CSV-Datei,
+        zuletzt gewählter WAV-Ordner), danach optional nach dem Ordner fragen.
+        """
+
+        if not self.count_missing_files(df):
+            return
+
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+
+        try:
+            if csv_directory:
+                self.apply_wav_index(df, build_wav_index(csv_directory, max_depth=3))
+
+            last_folder = self.last_wav_folder()
+
+            if last_folder and self.count_missing_files(df):
+                self.apply_wav_index(df, build_wav_index(last_folder))
+        finally:
+            QApplication.restoreOverrideCursor()
+
+        while ask:
+
+            missing_mask = df["File"].map(file_missing)
+
+            if not missing_mask.any():
+                return
+
+            answer = QMessageBox.question(
+                self,
+                "WAV-Dateien nicht gefunden",
+                f"{df.loc[missing_mask, 'File'].nunique()} WAV-Datei(en) "
+                f"({int(missing_mask.sum())} Erkennungen) wurden am angegebenen "
+                "Speicherort nicht gefunden.\n\n"
+                "Möchtest du den Ordner wählen, in dem die WAV-Dateien liegen?\n\n"
+                "Unterordner werden mit durchsucht.",
+                QMessageBox.Yes | QMessageBox.No,
+                QMessageBox.Yes,
+            )
+
+            if answer != QMessageBox.Yes:
+                return
+
+            if self.search_wav_folder(df, csv_directory) is None:
+                return
+
+    def search_wav_folder(self, df, start_directory=None):
+        """
+        Nach einem Ordner fragen und fehlende WAV-Dateien neu zuordnen.
+        Gibt die Anzahl der Treffer zurück oder None bei Abbruch.
+        """
+
+        folder = QFileDialog.getExistingDirectory(
+            self,
+            "Ordner mit den WAV-Dateien wählen",
+            self.last_wav_folder() or start_directory or "",
+        )
+
+        if not folder:
+            return None
+
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+
+        try:
+            found = self.apply_wav_index(df, build_wav_index(folder))
+        finally:
+            QApplication.restoreOverrideCursor()
+
+        if found:
+            self.settings.setValue("last_wav_folder", folder)
+        else:
+            QMessageBox.information(
+                self,
+                "Keine Treffer",
+                "Im gewählten Ordner wurden keine passenden WAV-Dateien "
+                "gefunden:\n\n" + folder,
+            )
+
+        return found
+
+    def choose_wav_folder(self):
+
+        if self.df.empty:
+            QMessageBox.information(
+                self, "WAV-Ordner", "Bitte zuerst eine CSV-Datei öffnen."
+            )
+            return
+
+        if not self.count_missing_files(self.df):
+            QMessageBox.information(
+                self, "WAV-Ordner", "Alle WAV-Dateien wurden bereits gefunden."
+            )
+            return
+
+        csv_directory = (
+            os.path.dirname(os.path.abspath(self.csv_path)) if self.csv_path else None
+        )
+
+        found = self.search_wav_folder(self.df, csv_directory)
+
+        if found is None:
+            return
+
+        # Tabelle aktualisieren, Sortierung und Filter bleiben erhalten
+        model = self.proxy_model.sourceModel()
+
+        if model is not None:
+            model.set_column(self.df.columns.get_loc("File"), self.df["File"])
+
+        self.status_label.setText(
+            f"{found} Erkennungen neu zugeordnet. "
+            f"Noch ohne WAV-Datei: {self.count_missing_files(self.df)}."
+        )
 
     # --------------------------------------------------------
     # Tabelle laden
@@ -828,6 +1094,22 @@ class BirdNETPlayer(QMainWindow):
 
         start = float(start)
         end = float(end)
+
+        # WAV-Datei fehlt -> nach dem Speicherort fragen
+        if file_missing(filename):
+
+            answer = QMessageBox.question(
+                self,
+                "WAV-Datei nicht gefunden",
+                "Die WAV-Datei wurde nicht gefunden:\n\n" + filename
+                + "\n\nMöchtest du den Ordner wählen, in dem die WAV-Dateien liegen?",
+                QMessageBox.Yes | QMessageBox.No,
+                QMessageBox.Yes,
+            )
+
+            if answer == QMessageBox.Yes:
+                self.choose_wav_folder()
+                filename = str(self.df.at[row, "File"])
 
         # Anzeige der Datei
         self.current_file_path = filename
