@@ -149,8 +149,10 @@ das BirdNET-Segment plus je eine Sekunde davor und danach.
 - Ein Klick ins Spektrogramm spielt ab dieser Stelle bis zum Ende des
   Ausschnitts ab.
 - Rechts daneben lässt sich ein Referenzruf einblenden (siehe unten).
-- **„bis …“** legt die obere Frequenzgrenze fest (2 / 4 / 8 / 12 kHz oder
-  alles). Für Eulen eignet sich 4 kHz.
+- **„bis …“** legt die obere Frequenzgrenze fest (2 / 4 / 8 / 12 / 24 kHz
+  oder alles). Für Eulen eignet sich 4 kHz. 24 kHz entspricht dem Bereich, den
+  BirdNET auswertet; „alles“ reicht bis zur halben Abtastrate, bei
+  96-kHz-Aufnahmen also bis 48 kHz.
 - Rechtsklick → **„Als PNG speichern …“** exportiert eine Abbildung für
   Berichte (siehe unten).
 - Über die Checkbox **„Spektrogramm“** lässt es sich ausblenden; die Höhe ist

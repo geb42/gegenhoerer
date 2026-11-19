@@ -246,6 +246,9 @@ SPECTROGRAM_MAX_FREQUENCIES = [
     ("4 kHz", 4000),
     ("8 kHz", 8000),
     ("12 kHz", 12000),
+    # Bereich, den BirdNET (48 kHz) auswertet; bei 96-kHz-Aufnahmen
+    # (AudioMoth) zeigt „alles“ bis 48 kHz fast nur Rauschen
+    ("24 kHz", 24000),
     ("alles", 0),
 ]
 SPECTROGRAM_DEFAULT_MAX_FREQUENCY = 8000
