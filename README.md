@@ -12,7 +12,37 @@ Im Ordner `examples/` liegen zwei BirdNET-Exporte (AudioMoth „Motte 1“ und
 - `BirdNET_analysis_params.csv` – verwendete Analyseparameter
 - `index.html` (nur Card 1) – HTML-Übersicht der Erkennungen
 
+Außerdem liegt in `examples/BTO/` ein Export der BTO Acoustic Pipeline
+(Schleiereule, Februar 2026).
+
 Die WAV-Dateien selbst sind zu groß für das Repository und **nicht** enthalten.
+
+## BTO Acoustic Pipeline
+
+Neben BirdNET-CSVs öffnet der Player auch CSV-Exporte der
+[BTO Acoustic Pipeline](https://www.bto.org/our-science/projects/acoustic-pipeline).
+Das Format wird an den Spalten erkannt (`ORIGINAL FILE NAME`, `SCIENTIFIC NAME`,
+`ENGLISH NAME`, `SCORE`, `ACTUAL DATE`, `TIME`) und beim Öffnen umgerechnet:
+
+| BTO-Spalte                  | im Player                                          |
+|-----------------------------|----------------------------------------------------|
+| `ORIGINAL FILE NAME`        | File (nur Dateiname, WAV wird gesucht, s. u.)      |
+| `SCIENTIFIC NAME`           | Scientific name                                    |
+| `ENGLISH NAME`              | Common name (englisch, BTO liefert keine deutschen Namen) |
+| `SCORE`                     | Confidence                                         |
+| `ACTUAL DATE` + `TIME`      | Start (s) = Uhrzeit der Erkennung − Startzeit im AudioMoth-Dateinamen |
+
+Die BTO Pipeline bewertet je nach Klassifikator 3- oder 4-Sekunden-Abschnitte.
+Der Player leitet die Länge aus den Startzeiten ab (alle auf einem 3- oder
+4-s-Raster); ist das nicht eindeutig, gelten 4 s. Die Segmentlänge steht nach
+dem Öffnen in der Statuszeile. Ohne AudioMoth-Dateinamen fehlt die Startzeit
+der Datei – solche Erkennungen werden ab Dateibeginn abgespielt.
+
+Da der Export nur Dateinamen enthält, werden die WAV-Dateien wie unten
+beschrieben gesucht (Ordner der CSV, zuletzt gewählter WAV-Ordner, sonst
+Nachfrage). Prüfungen werden wie bei BirdNET in `<CSV-Name>.pruefung.csv`
+gespeichert; die BTO-CSV bleibt unverändert. Beim Datensatz-Export entsteht
+eine CSV im BirdNET-Format, die BTO-Spalten sind zusätzlich enthalten.
 
 ## Fehlende WAV-Dateien
 

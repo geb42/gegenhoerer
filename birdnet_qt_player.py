@@ -285,6 +285,100 @@ def extract_audiomoth_datetimes(files):
     )
 
 
+# ============================================================
+# BTO Acoustic Pipeline: Export in BirdNET-Spalten umrechnen
+# ============================================================
+
+# Spalten, an denen ein BTO-Export erkannt wird
+BTO_REQUIRED_COLUMNS = [
+    "ORIGINAL FILE NAME",
+    "SCIENTIFIC NAME",
+    "ENGLISH NAME",
+    "SCORE",
+    "ACTUAL DATE",
+    "TIME",
+]
+
+# Die BTO Pipeline bewertet je nach Klassifikator 3- oder 4-Sekunden-Abschnitte.
+# Die Länge wird aus den Abständen der Erkennungen zum Dateistart abgeleitet;
+# ist sie daraus nicht eindeutig, gilt dieser Wert.
+BTO_SEGMENT_CHOICES = (3.0, 4.0)
+BTO_DEFAULT_SEGMENT_SECONDS = 4.0
+
+
+def is_bto_export(df):
+    columns = {str(c).strip().upper() for c in df.columns}
+    return all(c in columns for c in BTO_REQUIRED_COLUMNS)
+
+
+def bto_segment_seconds(offsets):
+    """Segmentlänge (3 oder 4 s), zu deren Raster alle Startzeiten passen."""
+
+    offsets = [o for o in offsets if not math.isnan(o)]
+
+    fitting = [
+        length
+        for length in BTO_SEGMENT_CHOICES
+        if all(abs(o / length - round(o / length)) < 1e-6 for o in offsets)
+    ]
+
+    if len(fitting) == 1:
+        return fitting[0]
+
+    return BTO_DEFAULT_SEGMENT_SECONDS
+
+
+def convert_bto_export(raw):
+    """
+    BTO-Export in die Spalten einer BirdNET-CSV umrechnen.
+
+    Der BTO-Export nennt statt des Segments die Uhrzeit der Erkennung
+    (ACTUAL DATE + TIME). Der Segmentbeginn ergibt sich als Abstand zur
+    Startzeit im AudioMoth-Dateinamen. Die BTO-Spalten bleiben erhalten.
+    Rückgabe: (DataFrame, Segmentlänge, Anzahl Zeilen ohne Startzeit).
+    """
+
+    df = raw.copy()
+    df.columns = [str(c).strip().upper() for c in df.columns]
+
+    def text(column):
+        return df[column].fillna("").astype(str).str.strip()
+
+    detection_time = pd.to_datetime(
+        text("ACTUAL DATE") + " " + text("TIME"),
+        format="%d/%m/%Y %H:%M:%S",
+        errors="coerce",
+    )
+    file_start = extract_audiomoth_datetimes(text("ORIGINAL FILE NAME"))
+
+    offsets = (detection_time - file_start).dt.total_seconds()
+    offsets = offsets.where(offsets >= 0)
+
+    segment = bto_segment_seconds(offsets.tolist())
+    without_start = int(offsets.isna().sum())
+
+    # Ohne Dateistart (kein AudioMoth-Name) ab Dateibeginn abspielen
+    start = offsets.fillna(0.0)
+
+    result = pd.DataFrame(
+        {
+            "Start (s)": start,
+            "End (s)": start + segment,
+            "Scientific name": df["SCIENTIFIC NAME"],
+            "Common name": df["ENGLISH NAME"],
+            "Confidence": pd.to_numeric(df["SCORE"], errors="coerce"),
+            "File": df["ORIGINAL FILE NAME"],
+        }
+    )
+
+    # Originalspalten (z. B. WARNINGS, CALL TYPE, Koordinaten) mitführen
+    for column in raw.columns:
+        if column not in result.columns:
+            result[column] = raw[column].values
+
+    return result, segment, without_start
+
+
 def is_missing(value):
     return value is None or (isinstance(value, float) and math.isnan(value))
 
@@ -2815,7 +2909,7 @@ class BirdNETPlayer(QMainWindow):
 
         filename, _ = QFileDialog.getOpenFileName(
             self,
-            "BirdNET CSV öffnen",
+            "CSV öffnen (BirdNET oder BTO Acoustic Pipeline)",
             "",
             "CSV-Dateien (*.csv);;Alle Dateien (*)",
         )
@@ -2851,13 +2945,29 @@ class BirdNETPlayer(QMainWindow):
             )
             return
 
+        # Export der BTO Acoustic Pipeline -> BirdNET-Spalten
+        bto_note = ""
+
+        if all(c not in raw.columns for c in REQUIRED_COLUMNS) and is_bto_export(raw):
+
+            raw, segment, without_start = convert_bto_export(raw)
+            bto_note = f" BTO-Export, Segmentlänge {de_number(segment)} s."
+
+            if without_start:
+                bto_note += (
+                    f" {without_start} Erkennungen ohne Startzeit "
+                    "(kein AudioMoth-Dateiname) – Wiedergabe ab Dateibeginn."
+                )
+
         missing = [c for c in REQUIRED_COLUMNS if c not in raw.columns]
 
         if missing:
             QMessageBox.critical(
                 self,
                 "Fehlende Spalten",
-                "Folgende Spalten fehlen:\n\n" + "\n".join(missing),
+                "Folgende Spalten fehlen:\n\n" + "\n".join(missing)
+                + "\n\nUnterstützt werden BirdNET-CSV (CombinedTable) und "
+                "Exporte der BTO Acoustic Pipeline.",
             )
             return
 
@@ -2890,7 +3000,7 @@ class BirdNETPlayer(QMainWindow):
 
         self.table.setFocus()
 
-        status = f"{len(self.df)} Erkennungen geladen."
+        status = f"{len(self.df)} Erkennungen geladen.{bto_note}"
 
         if matched:
             status += f" {matched} Prüfungen übernommen."
