@@ -410,3 +410,110 @@ def test_builtin_list_flags_exotic_species(bp, examples):
     assert {"Bubo virginianus", "Sitta canadensis", "Zoothera lunulata"} <= flagged
     # Heimische Arten und Nicht-Vogel-Klassen: nicht markiert
     assert not flagged & {"Strix aluco", "Turdus merula", "Bubo bubo", "Engine", "Siren"}
+
+
+# ------------------------------------------------------------
+# Standort, Sonnenauf- und -untergang
+# ------------------------------------------------------------
+
+def test_sun_times_london_midsummer(bp):
+    from datetime import date
+
+    # Greenwich, 21.6.2026: Aufgang 04:43, Untergang 21:21 BST (= UTC+1)
+    sunrise, sunset = bp.sun_times_utc(date(2026, 6, 21), 51.4779, -0.0015)
+
+    assert abs(sunrise - datetime(2026, 6, 21, 3, 43)).total_seconds() < 120
+    assert abs(sunset - datetime(2026, 6, 21, 20, 21)).total_seconds() < 120
+
+
+def test_sun_times_polar(bp):
+    from datetime import date
+
+    # Tromsø: Polarnacht im Dezember, Mitternachtssonne im Juni
+    assert bp.sun_times_utc(date(2026, 12, 21), 69.65, 18.96) == (None, None)
+    assert bp.sun_times_utc(date(2026, 6, 21), 69.65, 18.96) == (None, None)
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("48.137, 11.575", (48.137, 11.575)),
+    ("48.137,11.575", (48.137, 11.575)),
+    ("48,137 11,575", (48.137, 11.575)),
+    ("48,137; 11,575", (48.137, 11.575)),
+    ("-33.9, 18.4", (-33.9, 18.4)),
+    ("https://www.google.com/maps/@48.1372,11.5755,15z", (48.1372, 11.5755)),
+    ("https://maps.google.com/?q=48.1,11.5", (48.1, 11.5)),
+    ("https://www.openstreetmap.org/#map=15/48.137/11.575", (48.137, 11.575)),
+    ("https://www.openstreetmap.org/?mlat=48.1&mlon=11.5#map=15/48/11", (48.1, 11.5)),
+])
+def test_parse_coordinates(bp, text, expected):
+    assert bp.parse_coordinates(text) == pytest.approx(expected)
+
+
+def test_parse_coordinates_dms_and_invalid(bp):
+    lat, lon = bp.parse_coordinates("48°08'13\"N 11°34'30\"E")
+    assert lat == pytest.approx(48.13694, abs=1e-4)
+    assert lon == pytest.approx(11.575)
+
+    for text in ("", "München", "95, 11", "48.1"):
+        assert bp.parse_coordinates(text) is None
+
+
+def test_utc_offset(bp):
+    from datetime import timedelta
+
+    assert bp.parse_utc_offset("UTC") == timedelta(0)
+    assert bp.parse_utc_offset("UTC+1") == timedelta(hours=1)
+    assert bp.parse_utc_offset("UTC-05:30") == -timedelta(hours=5, minutes=30)
+    assert bp.parse_utc_offset("Sommerzeit") is None
+    assert bp.format_utc_offset(timedelta(hours=5, minutes=30)) == "UTC+5:30"
+    assert bp.format_utc_offset(-timedelta(hours=1)) == "UTC-1"
+
+
+def test_sun_columns(bp):
+    munich = {"lat": 48.137, "lon": 11.575, "timezone": "UTC+1"}
+    times = pd.Series(pd.to_datetime([
+        "2026-02-27 19:01:00",   # gut eine Stunde nach Sonnenuntergang
+        "2026-02-28 05:30:00",   # vor Sonnenaufgang (gleiche Nacht)
+        "2026-02-27 19:01:00",   # Recorder ohne Standort
+        None,
+    ]))
+    sun = bp.sun_columns(times, ["M", "M", "X", "M"], {"M": munich})
+
+    assert sun[bp.SUN_COLUMN].iloc[0].startswith("SU +1:")
+    assert sun[bp.SUN_COLUMN].iloc[1].startswith("SA −1:")
+    assert sun[bp.SUN_COLUMN].iloc[2] == ""
+    assert sun[bp.SUN_COLUMN].iloc[3] == ""
+
+    # Beide Werte beziehen sich auf dieselbe Nacht
+    assert sun[bp.SUNSET_COLUMN].iloc[0] == sun[bp.SUNSET_COLUMN].iloc[1]
+    assert 60 < sun[bp.SUN_AFTER_SUNSET_COLUMN].iloc[0] < 70
+    assert 80 < sun[bp.SUN_BEFORE_SUNRISE_COLUMN].iloc[1] < 95
+    assert np.isnan(sun[bp.SUN_AFTER_SUNSET_COLUMN].iloc[2])
+
+    # Zeitzone der Dateinamen zählt: in UTC liegt derselbe Ruf eine Stunde später
+    utc = bp.sun_columns(times[:1], ["M"], {"M": dict(munich, timezone="UTC")})
+    assert utc[bp.SUN_AFTER_SUNSET_COLUMN].iloc[0] == pytest.approx(
+        sun[bp.SUN_AFTER_SUNSET_COLUMN].iloc[0] + 60, abs=0.2
+    )
+
+
+def test_location_file_roundtrip(bp, tmp_path):
+    path = str(tmp_path / "x.standorte.json")
+    locations = {"MOTTE1": {"lat": 48.1, "lon": 11.5, "timezone": "UTC+1"}}
+
+    bp.write_location_file(path, locations)
+    assert bp.read_location_file(path) == locations
+
+    # Ungültige Einträge werden übersprungen
+    with open(path, "w", encoding="utf-8") as f:
+        f.write('{"A": {"lat": 200, "lon": 1}, "B": {"lat": 1}, "C": {"lat": 1, "lon": 2}}')
+    assert bp.read_location_file(path) == {"C": {"lat": 1.0, "lon": 2.0, "timezone": "UTC"}}
+
+    bp.write_location_file(path, {})
+    assert not os.path.exists(path)
+
+
+def test_map_projection_roundtrip(bp):
+    for lat, lon, zoom in ((48.137, 11.575, 15), (-33.9, 18.4, 3), (0, 0, 2)):
+        x, y = bp.world_pixel(lat, lon, zoom)
+        assert bp.world_coordinates(x, y, zoom) == pytest.approx((lat, lon), abs=1e-9)
