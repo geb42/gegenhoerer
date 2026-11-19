@@ -3701,12 +3701,16 @@ def build_export_plan(
     return subset.index, copies, targets
 
 
-def write_export_csv(raw_df, df, rows, targets, csv_path):
+def write_export_csv(raw_df, df, rows, targets, csv_path, locations=None):
     """
     CSV der exportierten Erkennungen schreiben, Dateipfade relativ zum
     Zielordner. Die Prüfungen dieser Erkennungen kommen in eine eigene
     Prüfdatei daneben, zugeordnet über die neuen Pfade – so bleiben sie
     erhalten, wenn der exportierte Datensatz im Player geöffnet wird.
+
+    Der Recorder steht als eigene Spalte in der CSV (die neuen Pfade haben
+    keine Recorder-Ordner mehr); mit locations kommt eine Standortdatei
+    für die exportierten Recorder dazu.
 
     Rückgabe: Pfad der Prüfdatei oder None, wenn nichts geprüft war.
     """
@@ -3719,6 +3723,16 @@ def write_export_csv(raw_df, df, rows, targets, csv_path):
         export_df[SUN_COLUMN] = df.loc[rows, SUN_COLUMN].values
         for column in (SUN_AFTER_SUNSET_COLUMN, SUN_BEFORE_SUNRISE_COLUMN):
             export_df[column] = df.loc[rows, column].round().astype("Int64").values
+
+    if RECORDER_COLUMN in df.columns and (df.loc[rows, RECORDER_COLUMN] != "").any():
+        export_df[RECORDER_COLUMN] = df.loc[rows, RECORDER_COLUMN].values
+
+        if locations:
+            exported = set(df.loc[rows, RECORDER_COLUMN])
+            write_location_file(
+                location_file_path(csv_path),
+                {r: v for r, v in locations.items() if r in exported},
+            )
 
     export_df.to_csv(csv_path, index=False)
 
@@ -5773,11 +5787,12 @@ class LocationDialog(QDialog):
 
     def __init__(
         self, recorders, counts, locations, guess_timezone, cache_directory,
-        current=None, parent=None, tile_fetcher=None,
+        current=None, parent=None, tile_fetcher=None, directory="",
     ):
         super().__init__(parent)
 
         self.setWindowTitle("Standort der Recorder")
+        self.directory = directory   # Startordner für Speichern/Laden
         self.resize(900, 640)
 
         self.recorders = list(recorders)
@@ -5848,6 +5863,25 @@ class LocationDialog(QDialog):
             buttons_row.addWidget(button)
         buttons_row.addStretch()
         right.addLayout(buttons_row)
+
+        file_row = QHBoxLayout()
+        self.save_file_button = QPushButton("Standorte speichern unter …")
+        self.save_file_button.setToolTip(
+            "Alle Standorte in eine eigene Datei schreiben, z. B. für ein Projekt –\n"
+            "zum Wiederverwenden mit anderen CSVs („Standorte laden …“)"
+        )
+        self.save_file_button.clicked.connect(self.save_to_file)
+        self.load_file_button = QPushButton("Standorte laden …")
+        self.load_file_button.setToolTip(
+            "Standorte aus einer gespeicherten Datei übernehmen (Zuordnung über\n"
+            "den Recorder-Namen, z. B. MOTTE1)"
+        )
+        self.load_file_button.clicked.connect(self.load_from_file)
+        for button in (self.save_file_button, self.load_file_button):
+            button.setAutoDefault(False)
+            file_row.addWidget(button)
+        file_row.addStretch()
+        right.addLayout(file_row)
 
         self.map = TileMap(cache_directory, fetcher=tile_fetcher)
         self.map.clicked.connect(self.map_clicked)
@@ -6046,6 +6080,111 @@ class LocationDialog(QDialog):
         self.update_list_texts()
         self.update_hint()
         self.update_map()
+
+    def save_to_file(self):
+        """Alle Standorte (auch die anderer Recorder) in eine Datei schreiben."""
+
+        if not self._locations:
+            QMessageBox.information(self, "Standorte speichern", "Noch kein Standort festgelegt.")
+            return
+
+        path, _ = QFileDialog.getSaveFileName(
+            self,
+            "Standorte speichern unter",
+            os.path.join(self.directory, "Standorte.json"),
+            "Standortdateien (*.json);;Alle Dateien (*)",
+        )
+
+        if not path:
+            return
+
+        if not os.path.splitext(path)[1]:
+            path += ".json"
+
+        try:
+            write_location_file(path, self._locations)
+        except OSError as e:
+            QMessageBox.warning(
+                self, "Standorte speichern",
+                "Die Datei konnte nicht geschrieben werden:\n\n" + path + "\n\n" + str(e),
+            )
+            return
+
+        self.directory = os.path.dirname(path)
+        self.file_hint(f"{len(self._locations)} Standorte gespeichert: {os.path.basename(path)}")
+
+    def load_from_file(self):
+        """Standorte aus einer Datei übernehmen, zugeordnet über den Recorder."""
+
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            "Standorte laden",
+            self.directory,
+            "Standortdateien (*.json);;Alle Dateien (*)",
+        )
+
+        if not path:
+            return
+
+        try:
+            stored = read_location_file(path)
+        except (OSError, ValueError) as e:
+            QMessageBox.warning(
+                self, "Standorte laden",
+                "Die Datei konnte nicht gelesen werden:\n\n" + path + "\n\n" + str(e),
+            )
+            return
+
+        self.directory = os.path.dirname(path)
+
+        if not stored:
+            QMessageBox.information(
+                self, "Standorte laden", "In der Datei steht kein gültiger Standort."
+            )
+            return
+
+        matching = [r for r in self.recorders if r in stored]
+
+        if not matching:
+            names = ", ".join(sorted(stored))
+
+            # Nur ein Standort in der Datei: auf Wunsch für alle Recorder
+            if len(stored) == 1:
+                answer = QMessageBox.question(
+                    self, "Standorte laden",
+                    f"Die Datei enthält nur den Standort von „{names}“, keiner der "
+                    "geöffneten Recorder heißt so.\n\nDiesen Standort für alle "
+                    "Recorder übernehmen?",
+                    QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes,
+                )
+                if answer != QMessageBox.Yes:
+                    return
+                location = next(iter(stored.values()))
+                matching = list(self.recorders)
+                stored = {r: dict(location) for r in matching}
+            else:
+                QMessageBox.information(
+                    self, "Standorte laden",
+                    "Keiner der geöffneten Recorder steht in der Datei.\n\n"
+                    f"In der Datei: {names}\nGeöffnet: {', '.join(self.recorders)}",
+                )
+                return
+
+        for recorder in matching:
+            self._locations[recorder] = dict(stored[recorder])
+
+        self.update_list_texts()
+        self.recorder_changed(self.recorder_list.currentRow())
+
+        missing = [r for r in self.recorders if r not in stored]
+        text = f"{len(matching)} Standorte übernommen aus {os.path.basename(path)}"
+        if missing:
+            text += " · nicht in der Datei: " + ", ".join(missing)
+        self.file_hint(text)
+
+    def file_hint(self, text):
+        self.coordinates_hint.setStyleSheet("color: gray;")
+        self.coordinates_hint.setText(text)
 
     def open_in_browser(self):
 
@@ -6951,10 +7090,20 @@ class BirdNETPlayer(QMainWindow):
         recorders = []
 
         for row, (key, path) in enumerate(zip(self.review_keys, self.df["File"])):
-            name = recorder_name(key[0]) or recorder_name(path)
+
+            source = self.source_of_row(row)
+            name = ""
+
+            # Exportierter Datensatz: Recorder steht als Spalte in der CSV
+            if source is not None and RECORDER_COLUMN in source.raw.columns:
+                value = source.raw[RECORDER_COLUMN].iat[row - source.start]
+                name = "" if pd.isna(value) else str(value).strip()
+
+            name = name or recorder_name(key[0]) or recorder_name(path)
+
             if not name:
-                source = self.source_of_row(row)
                 name = source.name if source else ""
+
             recorders.append(name)
 
         self.df[RECORDER_COLUMN] = recorders
@@ -7082,9 +7231,19 @@ class BirdNETPlayer(QMainWindow):
             current=current,
             parent=self,
             tile_fetcher=self.tile_fetcher,
+            directory=self.settings.value(
+                "location_file_folder",
+                os.path.dirname(self.csv_path) if self.csv_path else "",
+                type=str,
+            ),
         )
 
-        if dialog.exec_() != QDialog.Accepted:
+        accepted = dialog.exec_() == QDialog.Accepted
+
+        if dialog.directory:
+            self.settings.setValue("location_file_folder", dialog.directory)
+
+        if not accepted:
             return
 
         self.locations = dialog.locations()
@@ -8742,7 +8901,7 @@ class BirdNETPlayer(QMainWindow):
 
             try:
                 review_written = write_export_csv(
-                    self.raw_df, self.df, rows, targets, csv_written
+                    self.raw_df, self.df, rows, targets, csv_written, self.locations
                 )
             except Exception as e:
                 QMessageBox.critical(
@@ -8809,6 +8968,11 @@ class BirdNETPlayer(QMainWindow):
 
             if review_written:
                 lines.append(f"Prüfungen: {os.path.basename(review_written)}")
+
+            if csv_written and os.path.exists(location_file_path(csv_written)):
+                lines.append(
+                    f"Standorte: {os.path.basename(location_file_path(csv_written))}"
+                )
 
             lines.append("")
             lines.append("Zielordner:\n" + target_directory)

@@ -206,6 +206,23 @@ Die Standorte werden je CSV in `<CSV-Name>.standorte.json` neben der CSV
 gespeichert, mit einem Eintrag je Recorder. Beim nächsten Öffnen sind sie
 wieder da.
 
+Zum Wiederverwenden, z. B. für alle Analysen eines Projekts:
+
+- **„Standorte speichern unter …“** schreibt alle Standorte des Dialogs in
+  eine eigene Datei an beliebigem Ort, z. B. `Projekt Standorte.json`.
+- **„Standorte laden …“** übernimmt sie für die geöffneten CSVs. Zugeordnet
+  wird über den Recorder-Namen, z. B. `MOTTE1`. Enthält die Datei nur einen
+  Standort mit anderem Namen, fragt der Player, ob er für alle Recorder
+  gelten soll.
+
+Das Format ist dasselbe wie bei der Datei neben der CSV:
+
+```json
+{
+  "MOTTE1": {"lat": 48.137, "lon": 11.575, "timezone": "UTC+1"}
+}
+```
+
 Mit Standort zeigt die Tabelle die Spalte **Sonne**: die Zeit zum näheren
 Sonnenereignis der Nacht, z. B. `SU +1:07` (1 h 7 min nach
 Sonnenuntergang) oder `SA −0:40` (40 min vor Sonnenaufgang). Bezug ist die
@@ -325,6 +342,10 @@ wie das Diagramm, die Einstellungen werden gespeichert:
   Mit Standort enthält die CSV zusätzlich die Spalten `Sonne`,
   `Min. nach SU` und `Min. vor SA` (ganze Minuten) für die Auswertung in
   Excel.
+  Außerdem steht der Recorder als Spalte `Recorder` in der CSV, weil die
+  neuen Pfade keine Recorder-Ordner mehr haben. Die Standorte der
+  exportierten Recorder kommen in eine Standortdatei daneben. Der
+  exportierte Datensatz zeigt beim Öffnen also gleich die Sonnenwerte.
 
 ## Spektrogramm
 

@@ -725,3 +725,73 @@ def test_tile_map_offline_hint(bp, qapp, tmp_path):
     image = QImage(tile_map.size(), QImage.Format_ARGB32)
     tile_map.render(image)   # zeichnet den Hinweis ohne Fehler
     tile_map.close()
+
+
+def test_location_file_save_and_load(bp, player, examples, monkeypatch, tmp_path, messages):
+    load_both(player, examples)
+    player.tile_fetcher = fake_tiles([])
+    project_file = str(tmp_path / "Projekt")   # ohne Endung -> .json
+
+    def make_dialog(locations):
+        return bp.LocationDialog(
+            player.recorder_names(), {}, locations, player.guess_file_timezone,
+            str(tmp_path / "tiles"), tile_fetcher=player.tile_fetcher,
+        )
+
+    # Speichern
+    dialog = make_dialog({"MOTTE1": MUNICH, "MOTTE2": dict(MUNICH, lat=48.2)})
+    monkeypatch.setattr(
+        bp.QFileDialog, "getSaveFileName", staticmethod(lambda *a, **k: (project_file, ""))
+    )
+    dialog.save_to_file()
+    assert bp.read_location_file(project_file + ".json")["MOTTE2"]["lat"] == 48.2
+
+    # Laden in einen leeren Dialog: Zuordnung über den Recorder
+    dialog = make_dialog({})
+    monkeypatch.setattr(
+        bp.QFileDialog, "getOpenFileName",
+        staticmethod(lambda *a, **k: (project_file + ".json", "")),
+    )
+    dialog.load_from_file()
+    assert set(dialog.locations()) == {"MOTTE1", "MOTTE2"}
+    assert "2 Standorte übernommen" in dialog.coordinates_hint.text()
+
+    # Datei mit einem fremden Recorder: nach Rückfrage für alle übernehmen
+    other = str(tmp_path / "anders.json")
+    bp.write_location_file(other, {"AM42": MUNICH})
+    monkeypatch.setattr(
+        bp.QFileDialog, "getOpenFileName", staticmethod(lambda *a, **k: (other, ""))
+    )
+    dialog = make_dialog({})
+    dialog.load_from_file()            # Rückfrage: „Nein“ (Fixture messages)
+    assert dialog.locations() == {}
+    assert messages[-1][0] == "question"
+
+    monkeypatch.setattr(
+        bp.QMessageBox, "question", staticmethod(lambda *a, **k: bp.QMessageBox.Yes)
+    )
+    dialog.load_from_file()
+    assert set(dialog.locations()) == {"MOTTE1", "MOTTE2"}
+
+
+def test_export_keeps_recorder_and_locations(bp, player, examples, tmp_path):
+    first = str(examples / MOTTE1_CSV)
+    bp.write_location_file(bp.location_file_path(first), {"MOTTE1": MUNICH})
+    player.load_csv(first)
+
+    rows = player.df.index[:10]
+    # Unterordner pro Art: Pfad ohne Recorder-Ordner
+    targets = pd.Series(
+        [os.path.join("Waldkauz", os.path.basename(f)) for f in player.df["File"]],
+        index=player.df.index,
+    )
+    out = str(tmp_path / "export.csv")
+    bp.write_export_csv(player.raw_df, player.df, rows, targets, out, player.locations)
+
+    assert bp.read_location_file(bp.location_file_path(out)) == {"MOTTE1": MUNICH}
+    assert set(pd.read_csv(out)[bp.RECORDER_COLUMN]) == {"MOTTE1"}
+
+    # Wieder geöffnet: Recorder aus der Spalte, Sonne sofort da
+    player.load_csv(out)
+    assert set(player.df[bp.RECORDER_COLUMN]) == {"MOTTE1"}
+    assert (player.df[bp.SUN_COLUMN] != "").all()
