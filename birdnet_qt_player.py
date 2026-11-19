@@ -159,6 +159,17 @@ NAVIGATION_KEYS = {
     Qt.Key_G: 1,
 }
 
+# Rückgängig / Wiederherstellen. Qt bindet bei QShortcut nur die erste
+# Taste einer Standardkombination, deshalb werden alle üblichen einzeln
+# eingetragen (auf dem Mac wird Ctrl zu ⌘).
+UNDO_KEYS = [QKeySequence("Ctrl+Z")]
+REDO_KEYS = [QKeySequence("Ctrl+Shift+Z"), QKeySequence("Ctrl+Y")]
+
+
+def changes_text(count):
+    return "1 Änderung" if count == 1 else f"{count} Änderungen"
+
+
 # Prüfdatei neben der CSV: "<CSV-Name>.pruefung.csv"
 REVIEW_FILE_SUFFIX = ".pruefung.csv"
 
@@ -4929,8 +4940,13 @@ class BirdNETPlayer(QMainWindow):
         # Quelle der geöffneten CSV ("BirdNET" oder "BTO") für Beschriftungen
         self.source_label = "BirdNET"
 
-        # Rückgängig: Liste von Gruppen [(Zeile, Spalte, alt, neu), …]
+        # Rückgängig / Wiederherstellen: Listen von Gruppen
+        # [(Zeile, Spalte, alt, neu), …]; eine Gruppe ist ein Bearbeitungsschritt
         self.undo_stack = []
+        self.redo_stack = []
+        # Nächste Änderung zur letzten Gruppe hinzufügen (automatisch „falsch“
+        # nach Eintrag einer korrigierten Art)
+        self.merge_next_undo = False
         self.undoing = False
 
         # Plausibilität: Artenliste (None = keine Prüfung)
@@ -5131,9 +5147,19 @@ class BirdNETPlayer(QMainWindow):
         self.undo_button.clicked.connect(self.undo_review)
         review_layout.addWidget(self.undo_button)
 
-        undo_shortcut = QShortcut(QKeySequence.Undo, self)
-        undo_shortcut.setContext(Qt.WindowShortcut)
-        undo_shortcut.activated.connect(self.undo_review)
+        self.redo_button = QPushButton("↷ Wiederherstellen")
+        self.redo_button.setFocusPolicy(Qt.NoFocus)
+        self.redo_button.clicked.connect(self.redo_review)
+        review_layout.addWidget(self.redo_button)
+
+        for keys, slot in (
+            (UNDO_KEYS, self.undo_review),
+            (REDO_KEYS, self.redo_review),
+        ):
+            for key in keys:
+                shortcut = QShortcut(key, self)
+                shortcut.setContext(Qt.WindowShortcut)
+                shortcut.activated.connect(slot)
         self.update_undo_button()
 
         keys_hint = QLabel("A ← zurück   G → weiter   Leertaste ▶/■   R Referenz")
@@ -5451,6 +5477,8 @@ class BirdNETPlayer(QMainWindow):
         self.source_label = source
         self.spectrogram.source_label = source
         self.undo_stack = []
+        self.redo_stack = []
+        self.merge_next_undo = False
         self.update_undo_button()
         self.review_path = review_path if review_ok else None
         self.unmatched_reviews = unmatched
@@ -5691,8 +5719,16 @@ class BirdNETPlayer(QMainWindow):
     UNDO_LIMIT = 200
 
     def push_undo(self, group):
-        self.undo_stack.append(group)
-        del self.undo_stack[: -self.UNDO_LIMIT]
+        """Neuen Bearbeitungsschritt merken; Wiederherstellen ist danach leer."""
+
+        if self.merge_next_undo and self.undo_stack:
+            self.undo_stack[-1] = self.undo_stack[-1] + group
+        else:
+            self.undo_stack.append(group)
+            del self.undo_stack[: -self.UNDO_LIMIT]
+
+        self.merge_next_undo = False
+        self.redo_stack = []
         self.update_undo_button()
 
     def update_undo_button(self):
@@ -5700,14 +5736,17 @@ class BirdNETPlayer(QMainWindow):
         if not hasattr(self, "undo_button"):
             return
 
-        self.undo_button.setEnabled(bool(self.undo_stack))
-
-        if self.undo_stack:
-            count = len(self.undo_stack[-1])
-            what = "1 Änderung" if count == 1 else f"{count} Änderungen"
-            self.undo_button.setToolTip(f"Letzte Prüfung zurücknehmen ({what}) – ⌘Z / Strg+Z")
-        else:
-            self.undo_button.setToolTip("Nichts rückgängig zu machen")
+        for button, stack, action, empty, keys in (
+            (self.undo_button, self.undo_stack, "Letzte Bearbeitung zurücknehmen",
+             "Nichts rückgängig zu machen", "⌘Z / Strg+Z"),
+            (self.redo_button, self.redo_stack, "Zurückgenommene Bearbeitung wiederherstellen",
+             "Nichts wiederherzustellen", "⌘⇧Z / Strg+Y / Strg+Umschalt+Z"),
+        ):
+            button.setEnabled(bool(stack))
+            if stack:
+                button.setToolTip(f"{action} ({changes_text(len(stack[-1]))}) – {keys}")
+            else:
+                button.setToolTip(empty)
 
     def apply_review_changes(self, changes):
         """
@@ -5791,18 +5830,43 @@ class BirdNETPlayer(QMainWindow):
             )
 
     def undo_review(self):
-        """Letzte Prüfung (Einzel- oder Sammelbewertung) zurücknehmen."""
+        """Letzte Bearbeitung (Prüfung, Sammelbewertung, Art, Notiz) zurücknehmen."""
 
         if not self.undo_stack:
             return
 
         group = self.undo_stack.pop()
+        self.redo_stack.append(group)
+
+        changed = self.replay_undo_group(
+            [(row, column, old) for row, column, old, _new in reversed(group)]
+        )
+        self.status_label.setText(f"Rückgängig: {changes_text(changed)} zurückgenommen.")
+
+    def redo_review(self):
+        """Zuletzt zurückgenommene Bearbeitung wiederherstellen."""
+
+        if not self.redo_stack:
+            return
+
+        group = self.redo_stack.pop()
+        self.undo_stack.append(group)
+
+        changed = self.replay_undo_group(
+            [(row, column, new) for row, column, _old, new in group]
+        )
+        self.status_label.setText(f"Wiederhergestellt: {changes_text(changed)}.")
+
+    def replay_undo_group(self, changes):
+        """Werte aus Rückgängig/Wiederherstellen setzen, zur Zeile springen."""
+
+        # Ein offener Editor würde sonst beim Schließen den alten Text zurückschreiben
+        self.table.setFocus()
+        self.merge_next_undo = False
 
         self.undoing = True
         try:
-            reverted = self.apply_review_changes(
-                [(row, column, old) for row, column, old, _new in reversed(group)]
-            )
+            applied = self.apply_review_changes(changes)
         finally:
             self.undoing = False
 
@@ -5810,16 +5874,12 @@ class BirdNETPlayer(QMainWindow):
 
         # Zur (ersten) betroffenen Zeile springen, falls sie angezeigt wird
         model = self.proxy_model.sourceModel()
-        target = self.proxy_model.mapFromSource(model.index(group[0][0], 0))
+        if model is not None and changes:
+            target = self.proxy_model.mapFromSource(model.index(changes[0][0], 0))
+            if target.isValid():
+                self.table.select_row(target.row())
 
-        if target.isValid():
-            self.table.select_row(target.row())
-
-        self.status_label.setText(
-            "Rückgängig: "
-            + ("1 Änderung" if len(reverted) == 1 else f"{len(reverted)} Änderungen")
-            + " zurückgenommen."
-        )
+        return len(applied)
 
     def score_label(self):
         """„BirdNET-Confidence“ bzw. „BTO-Score“ für Beschriftungen."""
@@ -5832,6 +5892,8 @@ class BirdNETPlayer(QMainWindow):
             return
 
         if self.df.at[row, REVIEW_COLUMN] == STATUS_NONE:
+            # Gehört zur Eingabe der Art: ein Schritt für Rückgängig
+            self.merge_next_undo = True
             model.setData(
                 model.index(row, self.df.columns.get_loc(REVIEW_COLUMN)),
                 STATUS_REJECTED,

@@ -445,6 +445,74 @@ def test_undo_shortcut_after_key_review(bp, player, examples):
     assert current == row
 
 
+def test_redo_after_undo(bp, player, examples):
+    from PyQt5.QtGui import QKeySequence
+
+    csv = load_motte1(player, examples)
+    row = rows_with_wav(bp, player, "Waldkauz")[0]
+    show_row(player, row)
+    assert not player.redo_button.isEnabled()
+
+    player.table.setFocus()
+    QTest.keyClick(player.table, Qt.Key_S)
+    assert player.df.at[row, bp.REVIEW_COLUMN] == bp.STATUS_CONFIRMED
+
+    QTest.keySequence(player.table, QKeySequence("Ctrl+Z"))
+    assert player.df.at[row, bp.REVIEW_COLUMN] == bp.STATUS_NONE
+    assert player.redo_button.isEnabled()
+
+    # Beide Tastenkombinationen stellen wieder her
+    QTest.keySequence(player.table, QKeySequence("Ctrl+Shift+Z"))
+    assert player.df.at[row, bp.REVIEW_COLUMN] == bp.STATUS_CONFIRMED
+    assert not player.redo_button.isEnabled()
+
+    player.undo_review()
+    QTest.keySequence(player.table, QKeySequence("Ctrl+Y"))
+    assert player.df.at[row, bp.REVIEW_COLUMN] == bp.STATUS_CONFIRMED
+
+    # Gespeichert
+    review = bp.read_review_file(bp.review_file_path(csv))
+    assert (review[bp.REVIEW_COLUMN] == bp.STATUS_CONFIRMED).any()
+
+    # Eine neue Bearbeitung leert Wiederherstellen
+    player.undo_review()
+    QTest.keyClick(player.table, Qt.Key_D)
+    assert not player.redo_stack
+    assert not player.redo_button.isEnabled()
+
+
+def test_corrected_species_is_one_undo_step(bp, player, examples):
+    load_motte1(player, examples)
+    model = player.proxy_model.sourceModel()
+    row = 0
+    column = player.df.columns.get_loc(bp.CORRECTED_COLUMN)
+
+    model.setData(model.index(row, column), "Amsel")
+    QTest.qWait(50)   # automatisches „falsch“ kommt verzögert
+    assert player.df.at[row, bp.REVIEW_COLUMN] == bp.STATUS_REJECTED
+    assert len(player.undo_stack) == 1
+
+    player.undo_review()
+    assert player.df.at[row, bp.CORRECTED_COLUMN] == ""
+    assert player.df.at[row, bp.REVIEW_COLUMN] == bp.STATUS_NONE
+
+    player.redo_review()
+    assert player.df.at[row, bp.CORRECTED_COLUMN] == "Amsel"
+    assert player.df.at[row, bp.REVIEW_COLUMN] == bp.STATUS_REJECTED
+
+
+def test_note_edit_undo(bp, player, examples):
+    load_motte1(player, examples)
+    model = player.proxy_model.sourceModel()
+    column = player.df.columns.get_loc(bp.NOTE_COLUMN)
+
+    model.setData(model.index(3, column), "Regen")
+    player.undo_review()
+    assert player.df.at[3, bp.NOTE_COLUMN] == ""
+    player.redo_review()
+    assert player.df.at[3, bp.NOTE_COLUMN] == "Regen"
+
+
 def test_bto_labels_in_png_header(bp, player, examples):
     player.load_csv(glob.glob(str(examples / "BTO" / "*.csv"))[0])
     player.spectrogram_row = 0

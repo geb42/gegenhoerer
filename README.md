@@ -120,7 +120,8 @@ Leertaste – die Hand muss nicht wandern (QWERTZ und QWERTY gleich):
 | Leertaste / Enter | Wiedergabe der aktuellen Zeile starten bzw. stoppen (ohne Auswahl: erste Zeile) |
 | R                 | Referenzruf abspielen bzw. stoppen (siehe „Referenzruf von xeno-canto“)  |
 | ⌫                 | Prüfstatus entfernen                                                     |
-| ⌘Z / Strg+Z       | letzte Prüfung zurücknehmen (auch eine Sammelbewertung als Ganzes)       |
+| ⌘Z / Strg+Z       | letzte Bearbeitung zurücknehmen (Prüfung, Sammelbewertung, Art, Notiz)   |
+| ⌘⇧Z, Strg+Y / Strg+Umschalt+Z | zurückgenommene Bearbeitung wiederherstellen                 |
 
 R liegt direkt über F, der Zeigefinger erreicht es ohne die Hand zu bewegen.
 Andere Buchstaben lösen nichts aus, damit ein Vertipper nicht in eine andere
@@ -146,9 +147,14 @@ Erkennung“). Im Normalfall reicht also eine Taste pro Erkennung.
   Bereits geprüfte Erkennungen bleiben unverändert. Typischer Ablauf: mit
   „⚠ nur unplausible“ oder dem Artfilter z. B. alle Virginiauhus anzeigen,
   ein paar anhören, dann den Rest als falsch markieren.
-- **„↶ Rückgängig“** (⌘Z / Strg+Z) nimmt die letzte Prüfung zurück, eine
-  Sammelbewertung als Ganzes. Mehrfaches Rückgängig geht schrittweise
+- **„↶ Rückgängig“** (⌘Z / Strg+Z) nimmt die letzte Bearbeitung zurück:
+  eine Prüfung, eine Sammelbewertung als Ganzes oder eine Änderung an
+  „Korrigierte Art“ bzw. „Notiz“. Eine korrigierte Art samt dem automatisch
+  gesetzten „falsch“ ist ein Schritt. Mehrfaches Rückgängig geht schrittweise
   zurück, bis zum Öffnen der CSV.
+- **„↷ Wiederherstellen“** (⌘⇧Z auf dem Mac, Strg+Y oder Strg+Umschalt+Z)
+  holt zurückgenommene Bearbeitungen schrittweise wieder. Eine neue
+  Bearbeitung nach dem Rückgängigmachen leert die Liste.
 
 Die Prüfungen werden sofort in einer eigenen Datei neben der CSV gespeichert
 (`<CSV-Name>.pruefung.csv`); die BirdNET-CSV selbst bleibt unverändert. Die
