@@ -44,8 +44,8 @@ das BirdNET-Segment plus je eine Sekunde davor und danach.
   Ausschnitts ab.
 - **„bis …“** legt die obere Frequenzgrenze fest (2 / 4 / 8 / 12 kHz oder
   alles). Für Eulen eignet sich 4 kHz.
-- Rechtsklick → **„Als PNG speichern …“** exportiert das Bild mit 300 dpi
-  (ohne Abspiellinie), z. B. für Gutachten.
+- Rechtsklick → **„Als PNG speichern …“** exportiert eine Abbildung für
+  Berichte (siehe unten).
 - Über die Checkbox **„Spektrogramm“** lässt es sich ausblenden; die Höhe ist
   über die Trennlinie zur Tabelle verstellbar.
 
@@ -58,3 +58,26 @@ Python-Standardbibliothek. Unterstützt werden unkomprimierte PCM-WAV-Dateien
 (8/16/24/32 Bit, mono oder mehrkanalig) wie die von AudioMoth; für andere
 Formate zeigt das Spektrogramm einen Hinweis, die Wiedergabe funktioniert
 trotzdem.
+
+### PNG-Export für Berichte
+
+Das PNG hat immer dieselbe Größe (16 × 8 cm, Textbreite A4, 300 dpi),
+unabhängig von der Fenstergröße, und enthält keine Abspiellinie.
+
+- **Kopfzeile:** Art (deutsch und wissenschaftlich), Datum und Uhrzeit des
+  Rufs, BirdNET-Confidence und Prüfstatus („ungeprüft“, „bestätigt“,
+  „unsicher“, „falsch“, ggf. mit korrigierter Art).
+- **Fußzeile:** Dateiname, Gerät/Standort, BirdNET-Segment mit Erklärung der
+  Markierung sowie die Spektrogramm-Einstellungen (Abtastrate, FFT-Länge,
+  Fenster, Überlappung, Frequenzauflösung).
+
+Die Uhrzeit ist der Dateistart aus dem AudioMoth-Dateinamen plus Segmentbeginn.
+Die Zeitzone (z. B. „UTC+1“) stammt aus dem Kommentar, den AudioMoth in den
+WAV-Dateikopf schreibt; fehlt er, steht die Uhrzeit ohne Zeitzone da.
+Gerät/Standort ist der Ordnername über den Tagesordnern, z. B. `MOTTE1` aus
+`…/MOTTE1/20260227/…WAV`.
+
+Der Prüfstatus kommt aus den Spalten „Prüfung“ und „Korrigierte Art“ der
+Prüfung der Erkennungen. Er wird erst beim Speichern gelesen, eine eben
+gesetzte Prüfung steht also mit drin. Fehlen die Spalten, steht „ungeprüft“
+im Bild.

@@ -4,8 +4,10 @@ import re
 import html
 import math
 import shutil
+import struct
 import subprocess
 import wave
+from collections import namedtuple
 from datetime import datetime, timedelta
 
 import numpy as np
@@ -53,6 +55,7 @@ import matplotlib
 matplotlib.use("Qt5Agg")
 
 import matplotlib.dates as mdates
+from matplotlib import ticker
 from matplotlib.colors import LinearSegmentedColormap
 from matplotlib.figure import Figure
 from matplotlib.backends.backend_qt5agg import FigureCanvasQTAgg as FigureCanvas
@@ -101,6 +104,10 @@ SPECTROGRAM_CMAP = LinearSegmentedColormap.from_list(
     "birdnet_blue",
     ["#ffffff", "#cde2fb", "#86b6ef", "#3987e5", "#1c5cab", "#0d366b"],
 )
+
+# PNG-Export des Spektrogramms: feste Größe in Textbreite (A4), 300 dpi
+EXPORT_SIZE_CM = (16.0, 8.0)
+
 PLAYBACK_LINE_COLOR = "#eb6834"
 TEXT_COLOR = "#0b0b0b"
 TEXT_SECONDARY_COLOR = "#52514e"
@@ -148,6 +155,96 @@ def extract_audiomoth_datetimes(files):
 
 def is_missing(value):
     return value is None or (isinstance(value, float) and math.isnan(value))
+
+
+def read_wav_comment(filename):
+    """
+    Kommentar (ICMT) aus dem LIST/INFO-Chunk einer WAV-Datei, bei AudioMoth z. B.
+    "Recorded at 19:01:00 27/02/2026 (UTC+1) by AudioMoth 24E1440163FA459B …".
+    Leerer Text, wenn es keinen gibt.
+    """
+
+    try:
+        with open(filename, "rb") as f:
+
+            header = f.read(12)
+
+            if len(header) < 12 or header[:4] != b"RIFF" or header[8:12] != b"WAVE":
+                return ""
+
+            while True:
+
+                chunk = f.read(8)
+
+                if len(chunk) < 8 or chunk[:4] == b"data":
+                    return ""
+
+                size = struct.unpack("<I", chunk[4:])[0]
+
+                if chunk[:4] != b"LIST":
+                    f.seek(size + (size & 1), 1)
+                    continue
+
+                body = f.read(size + (size & 1))
+                pos = 4 if body[:4] == b"INFO" else len(body)
+
+                while pos + 8 <= len(body):
+                    sub_id = body[pos:pos + 4]
+                    sub_size = struct.unpack("<I", body[pos + 4:pos + 8])[0]
+                    if sub_id == b"ICMT":
+                        text = body[pos + 8:pos + 8 + sub_size].split(b"\0")[0]
+                        return text.decode("latin-1").strip()
+                    pos += 8 + sub_size + (sub_size & 1)
+
+    except (OSError, struct.error):
+        return ""
+
+
+AUDIOMOTH_TIMEZONE_REGEX = re.compile(r"\((UTC(?:[+-]\d{1,2}(?::\d{2})?)?)\)")
+
+
+def audiomoth_timezone(filename):
+    """Zeitzone der Uhrzeit im AudioMoth-Dateinamen ("UTC", "UTC+1" …) oder ""."""
+
+    match = AUDIOMOTH_TIMEZONE_REGEX.search(read_wav_comment(filename))
+    return match.group(1) if match else ""
+
+
+DATE_FOLDER_REGEX = re.compile(r"^\d{8}$")
+
+
+def recorder_name(path):
+    """
+    Ordnername des Rekorders bzw. Standorts aus dem Pfad, Tagesordner werden
+    übersprungen: …/MOTTE1/20260227/x.WAV -> "MOTTE1".
+    """
+
+    parts = split_path_parts(os.path.dirname(str(path)))
+
+    while parts and DATE_FOLDER_REGEX.match(parts[-1]):
+        parts.pop()
+
+    return parts[-1] if parts else ""
+
+
+# Spalten der Prüfung der Erkennungen: "Prüfung" ist leer (= ungeprüft) oder
+# "bestätigt" / "falsch" / "unsicher", dazu ggf. eine korrigierte Art.
+# Fehlen die Spalten, gilt die Erkennung als ungeprüft.
+REVIEW_STATUS_COLUMN = "Prüfung"
+REVIEW_CORRECTED_COLUMN = "Korrigierte Art"
+
+
+def review_status_text(row):
+    """Prüfstatus einer Tabellenzeile als Text, z. B. "falsch, korrigiert: Waldohreule"."""
+
+    def text(column):
+        value = row.get(column, "")
+        return "" if is_missing(value) else str(value).strip()
+
+    status = text(REVIEW_STATUS_COLUMN) or "ungeprüft"
+    corrected = text(REVIEW_CORRECTED_COLUMN)
+
+    return f"{status}, korrigiert: {corrected}" if corrected else status
 
 
 # ============================================================
@@ -535,12 +632,10 @@ class NativeAudioPlayer(QObject):
 # Abbildungen als PNG speichern
 # ============================================================
 
-def save_figure_png(parent, figure, default_name, dialog_title, hidden_artists=()):
+def save_figure_png(parent, figure, default_name, dialog_title, bbox_inches="tight"):
     """
     Fragt nach einem Dateinamen und speichert die Abbildung mit 300 dpi.
-
-    hidden_artists werden nur für das Speichern ausgeblendet
-    (z. B. die Abspiellinie im Spektrogramm).
+    bbox_inches=None behält die Abbildungsgröße exakt bei.
     """
 
     filename, _ = QFileDialog.getSaveFileName(
@@ -550,12 +645,8 @@ def save_figure_png(parent, figure, default_name, dialog_title, hidden_artists=(
     if not filename:
         return
 
-    visible = [artist.get_visible() for artist in hidden_artists]
-
     try:
-        for artist in hidden_artists:
-            artist.set_visible(False)
-        figure.savefig(filename, dpi=300, bbox_inches="tight")
+        figure.savefig(filename, dpi=300, bbox_inches=bbox_inches)
     except Exception as e:
         QMessageBox.critical(
             parent,
@@ -564,8 +655,6 @@ def save_figure_png(parent, figure, default_name, dialog_title, hidden_artists=(
         )
         return
     finally:
-        for artist, was_visible in zip(hidden_artists, visible):
-            artist.set_visible(was_visible)
         # Bildschirmanzeige wieder in Bildschirmauflösung aufbauen
         figure.canvas.draw_idle()
 
@@ -629,18 +718,24 @@ def read_wav_excerpt(filename, start, end):
     return samples, rate, first / rate
 
 
+def fft_size(rate):
+    """FFT-Länge für ~20 ms Fenster als Zweierpotenz (48 kHz -> 1024 Punkte)."""
+
+    nfft = 2 ** round(math.log2(max(rate * 0.02, 1.0)))
+    return min(max(nfft, 256), 8192)
+
+
 def compute_spectrogram(samples, rate, max_frequency=0):
     """
     Kurzzeit-Fourier-Transformation mit Hann-Fenster
-    (~20 ms Fenster, 75 % Überlappung, bei 48 kHz: 1024 Punkte).
+    (Fenster laut fft_size, 75 % Überlappung).
 
     Rückgabe: (Pegel in dB [Frames × Frequenzen], Frame-Abstand in s,
     Frequenzen in Hz) oder None, wenn der Ausschnitt zu kurz ist.
     Frame i ist bei i * Frame-Abstand zentriert.
     """
 
-    nfft = 2 ** round(math.log2(max(rate * 0.02, 1.0)))
-    nfft = min(max(nfft, 256), 8192)
+    nfft = fft_size(rate)
     hop = nfft // 4
 
     if len(samples) <= nfft:
@@ -686,6 +781,113 @@ def new_figure(**kwargs):
         return Figure(constrained_layout=True, **kwargs)
 
 
+# Berechnetes Spektrogramm eines Ausschnitts (Zeiten in s, Frequenzen in Hz)
+SpectrogramData = namedtuple(
+    "SpectrogramData",
+    "db frame_step freqs rate excerpt_start excerpt_end start end top",
+)
+
+
+class GermanScalarFormatter(ticker.ScalarFormatter):
+    """Achsenzahlen mit Dezimalkomma (3,5 statt 3.5)."""
+
+    def __call__(self, x, pos=None):
+        return super().__call__(x, pos).replace(".", ",")
+
+
+def draw_spectrogram(ax, data, font_size=8):
+    """Spektrogramm samt Markierung des BirdNET-Segments in ax zeichnen."""
+
+    vmin, vmax = color_limits(data.db)
+    bin_width = data.freqs[1] - data.freqs[0]
+
+    ax.imshow(
+        data.db.T,
+        origin="lower",
+        aspect="auto",
+        cmap=SPECTROGRAM_CMAP,
+        vmin=vmin,
+        vmax=vmax,
+        extent=(
+            data.excerpt_start - data.frame_step / 2,
+            data.excerpt_start + (len(data.db) - 0.5) * data.frame_step,
+            (data.freqs[0] - bin_width / 2) / 1000,
+            (data.freqs[-1] + bin_width / 2) / 1000,
+        ),
+    )
+
+    ax.set_xlim(data.excerpt_start, data.excerpt_end)
+    ax.set_ylim(0, data.top / 1000)
+
+    # BirdNET-Segment: Kontext leicht abgedunkelt, Grenzen gestrichelt
+    for x0, x1 in ((data.excerpt_start, data.start), (data.end, data.excerpt_end)):
+        if x1 > x0:
+            ax.axvspan(x0, x1, color=TEXT_COLOR, alpha=0.10, linewidth=0)
+
+    for x in (data.start, data.end):
+        if data.excerpt_start < x < data.excerpt_end:
+            ax.axvline(x, color=TEXT_SECONDARY_COLOR, linewidth=1, linestyle=(0, (4, 3)))
+
+    ax.set_xlabel("Sekunden in der WAV-Datei", fontsize=font_size, color=TEXT_SECONDARY_COLOR)
+    ax.set_ylabel("kHz", fontsize=font_size, color=TEXT_SECONDARY_COLOR)
+    ax.tick_params(labelsize=font_size, colors=TEXT_SECONDARY_COLOR)
+    ax.xaxis.set_major_formatter(GermanScalarFormatter(useOffset=False))
+    ax.yaxis.set_major_formatter(GermanScalarFormatter(useOffset=False))
+
+    for spine in ax.spines.values():
+        spine.set_color(AXIS_COLOR)
+
+
+def de_number(value, digits=1):
+    """Zahl mit deutschem Dezimalkomma, ohne überflüssige Nachkommastellen."""
+
+    text = f"{value:.{digits}f}"
+    if "." in text:
+        text = text.rstrip("0").rstrip(".")
+    return text.replace(".", ",")
+
+
+def build_export_figure(data, header, footer_lines):
+    """
+    Abbildung für Berichte: feste Größe (EXPORT_SIZE_CM), Kopfzeile mit Art,
+    Confidence, Prüfstatus und Rufzeit, Fußzeile mit Datei und Technik.
+
+    header: {"species": …, "details": …, "time": …}
+    """
+
+    width, height = (size / 2.54 for size in EXPORT_SIZE_CM)
+    figure = Figure(figsize=(width, height), dpi=300)
+
+    # Ränder in Zoll: links Achsenbeschriftung, oben Kopf-, unten Fußzeile
+    margin = 0.08
+    left, right, top, bottom = 0.45, 0.12, 0.52, 0.95
+
+    ax = figure.add_axes([
+        left / width,
+        bottom / height,
+        1 - (left + right) / width,
+        1 - (top + bottom) / height,
+    ])
+    draw_spectrogram(ax, data, font_size=7)
+
+    def place(x, y_from_top, text, **kwargs):
+        figure.text(x / width, 1 - y_from_top / height, text, va="top", **kwargs)
+
+    place(margin, margin, header.get("species", ""),
+          fontsize=9, fontweight="bold", color=TEXT_COLOR)
+    place(width - margin, margin, header.get("time", ""),
+          ha="right", fontsize=9, fontweight="bold", color=TEXT_COLOR)
+    place(margin, margin + 0.18, header.get("details", ""),
+          fontsize=7.5, color=TEXT_COLOR)
+
+    figure.text(
+        margin / width, margin / height, "\n".join(footer_lines),
+        va="bottom", fontsize=6.5, linespacing=1.5, color=TEXT_SECONDARY_COLOR,
+    )
+
+    return figure
+
+
 class SpectrogramWidget(QWidget):
     """
     Spektrogramm des aktuellen Ausschnitts: das BirdNET-Segment plus etwas
@@ -696,6 +898,10 @@ class SpectrogramWidget(QWidget):
     jedem Timer-Tick das ganze Bild neu gerendert werden muss.
 
     Ein Klick ins Bild sendet seekRequested(Sekunde in der Datei).
+
+    header_provider liefert beim PNG-Export die Kopfzeile
+    ({"species", "details", "time"}); sie wird erst beim Speichern abgefragt,
+    damit eine inzwischen gesetzte Prüfung mit drin steht.
     """
 
     seekRequested = pyqtSignal(float)
@@ -707,6 +913,8 @@ class SpectrogramWidget(QWidget):
         self.view_start = 0.0
         self.view_end = 0.0
         self.max_frequency = SPECTROGRAM_DEFAULT_MAX_FREQUENCY
+        self.header_provider = None
+        self.data = None          # SpectrogramData des gezeichneten Ausschnitts
 
         self._request = None      # (Datei, Start, Ende, Titel, Artname)
         self._dirty = False       # Anfrage noch nicht gezeichnet
@@ -804,8 +1012,7 @@ class SpectrogramWidget(QWidget):
 
     def _on_draw(self, _event):
 
-        # Beim PNG-Export wird mit 300 dpi gezeichnet – das nicht cachen
-        if self.position_line is None or self.canvas.is_saving():
+        if self.position_line is None:
             return
 
         self._background = self.canvas.copy_from_bbox(self.figure.bbox)
@@ -828,6 +1035,7 @@ class SpectrogramWidget(QWidget):
         self._dirty = False
         self._background = None
         self.position_line = None
+        self.data = None
 
         self.figure.clear()
         self.ax = self.figure.add_subplot(111)
@@ -867,55 +1075,31 @@ class SpectrogramWidget(QWidget):
             return
 
         db, frame_step, freqs = result
-        excerpt_end = excerpt_start + len(samples) / rate
-        self.view_start, self.view_end = excerpt_start, excerpt_end
+
+        self.data = SpectrogramData(
+            db=db,
+            frame_step=frame_step,
+            freqs=freqs,
+            rate=rate,
+            excerpt_start=excerpt_start,
+            excerpt_end=excerpt_start + len(samples) / rate,
+            start=start,
+            end=end,
+            top=min(self.max_frequency or rate / 2, rate / 2),
+        )
+        self.view_start, self.view_end = self.data.excerpt_start, self.data.excerpt_end
 
         ax = self.ax
-        vmin, vmax = color_limits(db)
-        bin_width = freqs[1] - freqs[0]
-
-        ax.imshow(
-            db.T,
-            origin="lower",
-            aspect="auto",
-            cmap=SPECTROGRAM_CMAP,
-            vmin=vmin,
-            vmax=vmax,
-            extent=(
-                excerpt_start - frame_step / 2,
-                excerpt_start + (len(db) - 0.5) * frame_step,
-                (freqs[0] - bin_width / 2) / 1000,
-                (freqs[-1] + bin_width / 2) / 1000,
-            ),
-        )
-
-        top = min(self.max_frequency or rate / 2, rate / 2)
-        ax.set_xlim(excerpt_start, excerpt_end)
-        ax.set_ylim(0, top / 1000)
-
-        # BirdNET-Segment: Kontext leicht abgedunkelt, Grenzen gestrichelt
-        for x0, x1 in ((excerpt_start, start), (end, excerpt_end)):
-            if x1 > x0:
-                ax.axvspan(x0, x1, color=TEXT_COLOR, alpha=0.10, linewidth=0)
-
-        for x in (start, end):
-            if excerpt_start < x < excerpt_end:
-                ax.axvline(x, color=TEXT_SECONDARY_COLOR, linewidth=1, linestyle=(0, (4, 3)))
+        draw_spectrogram(ax, self.data)
 
         heading = f"BirdNET-Segment {start:g}–{end:g} s"
         if title:
             heading = f"{title} · {heading}"
 
         ax.set_title(heading, loc="left", fontsize=9, color=TEXT_COLOR)
-        ax.set_xlabel("Sekunden in der WAV-Datei", fontsize=8, color=TEXT_SECONDARY_COLOR)
-        ax.set_ylabel("kHz", fontsize=8, color=TEXT_SECONDARY_COLOR)
-        ax.tick_params(labelsize=8, colors=TEXT_SECONDARY_COLOR)
-
-        for spine in ax.spines.values():
-            spine.set_color(AXIS_COLOR)
 
         self.position_line = ax.axvline(
-            excerpt_start,
+            self.data.excerpt_start,
             color=PLAYBACK_LINE_COLOR,
             linewidth=2,
             solid_capstyle="butt",
@@ -950,18 +1134,49 @@ class SpectrogramWidget(QWidget):
         if menu.exec_(self.canvas.mapToGlobal(position)) == save_action:
             self.save_png()
 
+    def export_footer(self):
+        """Fußzeile: Datei, Gerät/Standort, Segment und Spektrogramm-Einstellungen."""
+
+        data = self.data
+        filename = self._request[0]
+        nfft = fft_size(data.rate)
+
+        source = f"Datei: {os.path.basename(filename)}"
+
+        recorder = recorder_name(filename)
+        if recorder:
+            source += f" · Gerät/Standort: {recorder}"
+
+        segment = (
+            f"BirdNET-Segment {de_number(data.start)}–{de_number(data.end)} s "
+            "zwischen den gestrichelten Linien, grau hinterlegt: Kontext"
+        )
+
+        technique = (
+            f"Spektrogramm: Abtastrate {de_number(data.rate / 1000)} kHz, "
+            f"FFT {nfft} Punkte ({de_number(1000 * nfft / data.rate, 0)} ms), "
+            f"Hann-Fenster, 75 % Überlappung, "
+            f"Frequenzauflösung {de_number(data.rate / nfft, 0)} Hz"
+        )
+
+        return [source, segment, technique]
+
     def save_png(self):
+        """Bericht-Abbildung in fester Größe mit Kopf- und Fußzeile speichern."""
 
         filename, start, _end, _title, name = self._request
         stem = os.path.splitext(os.path.basename(filename))[0]
         label = safe_folder_name(name).replace(" ", "_") if name else "Spektrogramm"
 
+        header = self.header_provider() if self.header_provider else {}
+        figure = build_export_figure(self.data, header, self.export_footer())
+
         save_figure_png(
             self,
-            self.figure,
+            figure,
             f"Spektrogramm_{label}_{stem}_{start:g}s.png",
             "Spektrogramm als PNG speichern",
-            hidden_artists=[self.position_line],
+            bbox_inches=None,
         )
 
 
@@ -1392,6 +1607,7 @@ class BirdNETPlayer(QMainWindow):
         self.copy_worker = None
         self.current_file_path = None
         self.chart_window = None
+        self.spectrogram_row = None   # Zeile in self.df, die das Spektrogramm zeigt
 
         self.audio = NativeAudioPlayer(self)
 
@@ -1459,6 +1675,7 @@ class BirdNETPlayer(QMainWindow):
         # Spektrogramm unter der Tabelle, Höhe per Trennlinie verstellbar
         self.spectrogram = SpectrogramWidget()
         self.spectrogram.seekRequested.connect(self.play_from_position)
+        self.spectrogram.header_provider = self.spectrogram_header
 
         self.splitter = QSplitter(Qt.Vertical)
         self.splitter.addWidget(self.table)
@@ -1789,6 +2006,7 @@ class BirdNETPlayer(QMainWindow):
         if old_model is not None:
             old_model.deleteLater()
 
+        self.spectrogram_row = None
         self.spectrogram.clear()
 
         # Sortierung zurücksetzen (ursprüngliche CSV-Reihenfolge)
@@ -1895,6 +2113,7 @@ class BirdNETPlayer(QMainWindow):
             f"Ruf: {detection_time_text}"
         )
 
+        self.spectrogram_row = row
         self.spectrogram.show_segment(
             filename,
             start,
@@ -1923,6 +2142,40 @@ class BirdNETPlayer(QMainWindow):
             self.spectrogram.set_playback_position(None)
         else:
             self.spectrogram.set_playback_position(seconds)
+
+    def spectrogram_header(self):
+        """Kopfzeile für den PNG-Export (Art, Confidence, Prüfstatus, Rufzeit)."""
+
+        row = self.spectrogram_row
+
+        if row is None or not 0 <= row < len(self.df):
+            return {}
+
+        data = self.df.iloc[row]
+        filename = str(data["File"])
+        start = float(data["Start (s)"])
+
+        confidence = data["Confidence"]
+        confidence_text = "–" if pd.isna(confidence) else de_number(confidence, 2)
+
+        # Rufzeit = Dateistart (AudioMoth-Name) + Segmentbeginn
+        file_dt = extract_audiomoth_datetime(filename)
+
+        if file_dt is not None:
+            detection_dt = file_dt + timedelta(seconds=start)
+            time_text = detection_dt.strftime("%d.%m.%Y, %H:%M:%S Uhr")
+            timezone = audiomoth_timezone(filename)
+            if timezone:
+                time_text += f" ({timezone})"
+        else:
+            time_text = "Zeitpunkt nicht aus Dateinamen lesbar"
+
+        return {
+            "species": f"{data['Common name']} ({data['Scientific name']})",
+            "details": f"BirdNET-Confidence {confidence_text} · "
+                       f"Prüfung: {review_status_text(data)}",
+            "time": time_text,
+        }
 
     def play_from_position(self, seconds):
         """Klick ins Spektrogramm: ab dort bis zum Ende des Ausschnitts abspielen."""
