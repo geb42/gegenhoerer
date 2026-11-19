@@ -253,3 +253,160 @@ def test_subtract_noise_floor_reveals_quiet_call(bp):
     assert np.unravel_index(np.argmax(excess), excess.shape)[1] == 5
     assert excess[40:60, 5].mean() > 5.0
     assert abs(excess[:, :10].mean()) < 1.0
+
+
+# ------------------------------------------------------------
+# Artenübersicht
+# ------------------------------------------------------------
+
+@pytest.fixture
+def timed(sample):
+    """sample mit Dateistart (wie aus AudioMoth-Dateinamen)."""
+
+    df = sample.copy()
+    df["File datetime"] = [
+        "2026-02-27 19:01:00",   # x1: Waldkauz (falsch -> Waldohreule)
+        "2026-02-27 19:01:00",   # x1: Waldkauz bestätigt, 19:01:12
+        "2026-02-28 01:00:00",   # x2: Waldkauz ungeprüft, 01:00:03 – noch dieselbe Nacht
+        "2026-02-28 01:00:00",   # x2: Amsel
+        "2026-03-01 21:00:00",   # x3: Motor
+    ]
+    return df
+
+
+def summary_row(summary, species):
+    rows = summary[summary["Art"] == species]
+    assert len(rows) == 1, species
+    return rows.iloc[0]
+
+
+def test_species_summary(bp, timed):
+    allowed = {bp.species_key("Strix aluco"), bp.species_key("Turdus merula")}
+    summary = bp.species_summary(timed, allowed=allowed)
+
+    # Nicht-Vogel-Klassen (Motor) sind standardmäßig ausgeblendet
+    assert summary["Art"].tolist() == ["Amsel", "Waldkauz", "Waldohreule"]
+
+    waldkauz = summary_row(summary, "Waldkauz")
+    assert waldkauz["Wissenschaftlicher Name"] == "Strix aluco"
+    assert waldkauz["Nachweis"] == bp.EVIDENCE_VERIFIED
+    assert (waldkauz["Erkennungen"], waldkauz["bestätigt"], waldkauz["ungeprüft"]) == (2, 1, 1)
+    assert waldkauz["Nächte"] == 1
+    assert waldkauz["Erster Nachweis"] == pd.Timestamp("2026-02-27 19:01:12")
+    assert waldkauz["Letzter Nachweis"] == pd.Timestamp("2026-02-28 01:00:03")
+    assert waldkauz["Max. Confidence"] == pytest.approx(0.40)
+    assert waldkauz["Gerät/Standort"] == "MOTTE1"
+    assert waldkauz["Hinweis"] == ""
+
+    # „falsch“ mit korrigierter Art zählt als bestätigte Waldohreule;
+    # der wissenschaftliche Name kommt aus artnamen_de.csv
+    waldohreule = summary_row(summary, "Waldohreule")
+    assert waldohreule["Wissenschaftlicher Name"] == "Asio otus"
+    assert waldohreule["Nachweis"] == bp.EVIDENCE_VERIFIED
+    assert waldohreule["Hinweis"] == bp.IMPLAUSIBLE_TEXT
+
+    assert summary_row(summary, "Amsel")["Nachweis"] == bp.EVIDENCE_UNVERIFIED
+
+
+def test_species_summary_options(bp, timed):
+    # Ohne korrigierte Art: die falsche Erkennung bleibt beim Waldkauz
+    summary = bp.species_summary(timed, use_corrected=False)
+    waldkauz = summary_row(summary, "Waldkauz")
+    assert (waldkauz["Erkennungen"], waldkauz["falsch"]) == (2, 1)
+    assert "Waldohreule" not in summary["Art"].tolist()
+
+    # Mindest-Confidence: bestätigte Erkennung (0,10) zählt trotzdem
+    summary = bp.species_summary(timed, min_confidence=0.45)
+    assert summary_row(summary, "Waldkauz")["Erkennungen"] == 1
+    assert summary_row(summary, "Amsel")["Erkennungen"] == 1
+
+    # Motor: nur „falsch“ -> verworfen, nie als unplausibel markiert
+    summary = bp.species_summary(timed, hide_non_species=False, allowed=set())
+    motor = summary_row(summary, "Motor")
+    assert motor["Nachweis"] == bp.EVIDENCE_REJECTED
+    assert motor["Erkennungen"] == 0
+    assert pd.isna(motor["Erster Nachweis"])
+    assert motor["Hinweis"] == ""
+
+    summary = bp.species_summary(timed, hide_non_species=False, hide_rejected=True)
+    assert "Motor" not in summary["Art"].tolist()
+
+    # Ohne Artenliste kein Hinweis
+    assert (bp.species_summary(timed)["Hinweis"] == "").all()
+
+
+def test_summary_csv_for_excel(bp, timed, tmp_path):
+    path = tmp_path / "arten.csv"
+    bp.write_summary_csv(bp.species_summary(timed), str(path))
+
+    text = path.read_text(encoding="utf-8-sig").splitlines()
+    assert text[0].split(";") == bp.SUMMARY_COLUMNS
+
+    waldkauz = next(line for line in text if line.startswith("Waldkauz;")).split(";")
+    assert waldkauz[2] == "verifiziert"
+    assert waldkauz[9:12] == ["27.02.2026 19:01", "28.02.2026 01:00", "0,40"]
+
+
+# ------------------------------------------------------------
+# Plausibilität (Artenliste)
+# ------------------------------------------------------------
+
+def test_read_species_list_formats(bp, tmp_path):
+    birdnet = tmp_path / "birdnet.txt"
+    birdnet.write_text(
+        "Strix aluco_Waldkauz\nTurdus merula_Amsel\nEngine_Engine\nHuman vocal_Human vocal\n",
+        encoding="utf-8",
+    )
+    plain = tmp_path / "eigene.txt"
+    plain.write_text("# Eulen\nBubo bubo\n\n  Athene   noctua  \n", encoding="utf-8")
+    table = tmp_path / "liste.csv"
+    table.write_text(
+        "Scientific name,Deutscher Name\nAsio otus,Waldohreule\nStart (s),End (s)\n",
+        encoding="utf-8",
+    )
+
+    assert bp.read_species_list(str(birdnet)) == {"strix aluco", "turdus merula"}
+    assert bp.read_species_list(str(plain)) == {"bubo bubo", "athene noctua"}
+    assert bp.read_species_list(str(table)) == {"asio otus"}
+
+    allowed, label, errors = bp.load_allowed_species(
+        bp.PLAUSIBILITY_FILES, [str(birdnet), str(plain), str(tmp_path / "fehlt.txt")]
+    )
+    assert allowed == {"strix aluco", "turdus merula", "bubo bubo", "athene noctua"}
+    assert label == "birdnet.txt, eigene.txt, fehlt.txt"
+    assert len(errors) == 1 and errors[0].startswith("fehlt.txt")
+
+
+def test_load_allowed_species_modes(bp, tmp_path):
+    assert bp.load_allowed_species(bp.PLAUSIBILITY_OFF, [])[0] is None
+
+    allowed, label, errors = bp.load_allowed_species(bp.PLAUSIBILITY_BUILTIN, [])
+    assert "strix aluco" in allowed
+    assert errors == []
+
+    # Leere Liste schaltet die Prüfung ab, statt alles zu markieren
+    empty = tmp_path / "leer.txt"
+    empty.write_text("Start (s),End (s)\n", encoding="utf-8")
+    allowed, _label, errors = bp.load_allowed_species(bp.PLAUSIBILITY_FILES, [str(empty)])
+    assert allowed is None
+    assert errors
+
+
+def test_implausible_mask(bp):
+    names = pd.Series(["Strix aluco", "Bubo virginianus", "Engine", "", None])
+
+    assert bp.implausible_mask(names, {"strix aluco"}).tolist() == [False, True, False, False, False]
+    assert not bp.implausible_mask(names, None).any()
+
+
+def test_builtin_list_flags_exotic_species(bp, examples):
+    raw = pd.read_csv(examples / "Card 1" / "Motte 1 BirdNET_CombinedTable.csv")
+    flagged = set(raw.loc[
+        bp.implausible_mask(raw["Scientific name"], bp.builtin_species_list()),
+        "Scientific name",
+    ])
+
+    # Nordamerikanische und australische Arten: markiert
+    assert {"Bubo virginianus", "Sitta canadensis", "Zoothera lunulata"} <= flagged
+    # Heimische Arten und Nicht-Vogel-Klassen: nicht markiert
+    assert not flagged & {"Strix aluco", "Turdus merula", "Bubo bubo", "Engine", "Siren"}

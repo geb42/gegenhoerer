@@ -258,3 +258,108 @@ def test_chart_ignores_rejected(bp, player, examples):
     player.show_chart(bp.ChartSettings())
     assert player.chart_window is not None
     player.close_chart_window()
+
+
+# ------------------------------------------------------------
+# Plausibilität und Artenübersicht
+# ------------------------------------------------------------
+
+def test_plausibility_flags_and_filter(bp, player, examples):
+    load_motte1(player, examples)
+
+    expected = bp.implausible_mask(player.df["Scientific name"], bp.builtin_species_list())
+    model = player.proxy_model.sourceModel()
+    column = player.df.columns.get_loc("Common name")
+
+    assert model.flagged_count() == int(expected.sum()) > 0
+    assert f"⚠ {int(expected.sum())} Erkennungen" in player.status_label.text()
+
+    virginiauhu = int(player.df.index[player.df["Common name"] == "Virginiauhu"][0])
+    waldkauz = int(player.df.index[player.df["Common name"] == "Waldkauz"][0])
+    assert model.data(model.index(virginiauhu, column)) == "⚠ Virginiauhu"
+    assert model.data(model.index(waldkauz, column)) == "Waldkauz"
+
+    # Filter „nur unplausible“
+    player.flagged_checkbox.setChecked(True)
+    assert player.proxy_model.rowCount() == int(expected.sum())
+    player.flagged_checkbox.setChecked(False)
+    assert player.proxy_model.rowCount() == len(player.df)
+
+
+def test_choose_species_list_file(bp, player, examples, tmp_path, monkeypatch):
+    load_motte1(player, examples)
+
+    species_list = tmp_path / "beispiel_kw09.txt"
+    species_list.write_text("Strix aluco_Waldkauz\nTurdus merula_Amsel\n", encoding="utf-8")
+
+    def accept(dialog):
+        dialog.file_list.addItem(str(species_list))
+        dialog.files_radio.setChecked(True)
+        return QDialog.Accepted
+
+    monkeypatch.setattr(bp.SpeciesListDialog, "exec_", accept)
+    player.choose_species_list()
+
+    assert player.settings.value("plausibility/mode") == bp.PLAUSIBILITY_FILES
+    assert player.species_list_label == "beispiel_kw09.txt"
+
+    # Alles außer Waldkauz, Amsel und Nicht-Vogel-Klassen ist jetzt markiert
+    expected = ~player.df["Common name"].isin(["Waldkauz", "Amsel"]) & ~player.df[
+        "Scientific name"].map(bp.is_non_species)
+    assert player.proxy_model.sourceModel().flagged_count() == int(expected.sum())
+
+    # Keine Prüfung: Markierung und Filter aus
+    player.flagged_checkbox.setChecked(True)
+    monkeypatch.setattr(
+        bp.SpeciesListDialog, "exec_",
+        lambda dialog: (dialog.off_radio.setChecked(True), QDialog.Accepted)[1],
+    )
+    player.choose_species_list()
+
+    assert player.proxy_model.sourceModel().flagged_count() == 0
+    assert not player.flagged_checkbox.isChecked()
+    assert not player.flagged_checkbox.isEnabled()
+    assert player.proxy_model.rowCount() == len(player.df)
+
+
+def test_summary_window(bp, player, examples, tmp_path):
+    load_motte1(player, examples)
+    player.show_summary()
+
+    window = player.summary_window
+    assert window is not None
+
+    def summary_rows():
+        return window.model.summary.set_index("Art")
+
+    assert len(summary_rows()) == len(
+        bp.species_summary(player.df, allowed=player.allowed_species)
+    )
+    assert summary_rows().at["Waldkauz", "Nachweis"] == bp.EVIDENCE_UNVERIFIED
+    assert summary_rows().at["Virginiauhu", "Hinweis"] == bp.IMPLAUSIBLE_TEXT
+    assert "Motor" not in summary_rows().index
+
+    # Prüfung im Hauptfenster -> Übersicht aktualisiert sich
+    show_row(player, rows_with_wav(bp, player, "Waldkauz")[0])
+    player.table.setFocus()
+    QTest.keyClick(player.table, Qt.Key_S)
+    wait_until(lambda: summary_rows().at["Waldkauz", "Nachweis"] == bp.EVIDENCE_VERIFIED)
+    assert summary_rows().at["Waldkauz", "bestätigt"] == 1
+
+    # Doppelklick auf eine Art filtert die Tabelle im Hauptfenster
+    row = list(window.model.summary["Art"]).index("Waldkauz")
+    window.row_activated(window.proxy.mapFromSource(window.model.index(row, 0)))
+    assert player.filter_edit.text() == "Waldkauz"
+    assert player.proxy_model.rowCount() == int((player.df["Common name"] == "Waldkauz").sum())
+
+    # Kopieren (Tabulatoren, für Word/Excel) und CSV
+    window.copy_to_clipboard()
+    from PyQt5.QtWidgets import QApplication
+    lines = QApplication.clipboard().text().splitlines()
+    assert lines[0].split("\t") == bp.SUMMARY_COLUMNS
+    assert len(lines) == len(summary_rows()) + 1
+
+    window.save_csv()
+    csv_files = glob.glob(str(tmp_path / "Artenuebersicht_*.csv"))
+    assert len(csv_files) == 1
+    assert open(csv_files[0], encoding="utf-8-sig").readline().startswith("Art;Wissenschaftlicher Name;")

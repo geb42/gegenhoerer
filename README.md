@@ -148,6 +148,68 @@ verschoben werden. Gespeicherte Prüfungen, die zu keiner Erkennung mehr passen
 (z. B. nach einer neuen BirdNET-Analyse mit anderen Pfaden), bleiben in der
 Prüfdatei erhalten.
 
+## Plausibilität: Artenliste
+
+Erkennungen von Arten, die nicht auf der Artenliste stehen, markiert der Player
+in der Spalte „Common name“ mit **⚠** (orange). Meist sind das
+Fehlbestimmungen: Läuft BirdNET ohne Ortsfilter, meldet es auch Arten aus
+Amerika, Asien oder Australien. In den Beispieldaten von Motte 1 sind das 90
+von 167 Arten, z. B. Virginiauhu, Rotbrustkleiber und Tasmanerddrossel.
+
+- **„⚠ nur unplausible“** zeigt nur diese Erkennungen. So lassen sie sich
+  gezielt anhören und als „falsch“ markieren. Die Zahl dahinter nennt die
+  Anzahl der markierten Erkennungen.
+- **„Artenliste …“** wählt die Liste:
+  - **Eingebaute Liste** (Standard): alle Arten aus `artnamen_de.csv`, also
+    Vögel Europas, häufige Säugetiere, Amphibien und Heuschrecken. Fehlt dort
+    eine heimische Art, einfach eine Zeile ergänzen.
+  - **Eigene Artenliste(n):** eine oder mehrere Textdateien, die
+    zusammengefasst werden. Für Ort und Jahreszeit passende Listen erzeugt
+    BirdNET-Analyzer (Artenliste für Koordinaten und Kalenderwoche, Format
+    `Strix aluco_Waldkauz`). Ebenso geht eine Datei mit einem
+    wissenschaftlichen Namen pro Zeile oder eine CSV mit dem
+    wissenschaftlichen Namen in der ersten Spalte.
+  - **Keine Prüfung.**
+- Der Dialog zeigt vorab, wie viele Arten der geöffneten CSV nicht auf der
+  gewählten Liste stehen.
+- Nicht-Vogel-Klassen (Motor, Sirene, Hund, menschliche Stimme …) werden nie
+  markiert.
+
+Die eingebaute Liste erkennt Arten aus anderen Erdteilen. Ob eine europäische
+Art an diesem Ort und zu dieser Jahreszeit zu erwarten ist (z. B. das
+Tüpfelsumpfhuhn im Februar), kann nur eine Liste für Ort und Woche beurteilen.
+
+## Artenübersicht
+
+„📋 Artenübersicht“ öffnet eine Tabelle mit einer Zeile pro Art, als
+Grundlage für die Ergebnistabelle im Gutachten. Sie aktualisiert sich bei
+jeder Prüfung.
+
+| Spalte | Inhalt |
+|---|---|
+| Nachweis | **verifiziert** (mindestens eine Erkennung bestätigt), **unsicher** (keine bestätigt, mindestens eine unsicher), **nicht verifiziert** (nur ungeprüfte), **verworfen** (alle falsch) |
+| Erkennungen | gezählte Erkennungen: alles außer „falsch“, ab der Mindest-Confidence (gilt nicht für bestätigte) |
+| bestätigt / unsicher / ungeprüft / falsch | alle Erkennungen der Art nach Prüfstatus |
+| Nächte | Nächte (12 bis 12 Uhr) mit mindestens einer gezählten Erkennung |
+| Erster / Letzter Nachweis | Rufzeit der frühesten und spätesten gezählten Erkennung |
+| Max. Confidence | höchste Confidence der gezählten Erkennungen |
+| Gerät/Standort | Ordnername über den Tagesordnern, z. B. `MOTTE1` |
+| Hinweis | ⚠ nicht auf der Artenliste |
+
+- **Korrigierte Art übernehmen** (Standard: an): wie im Diagramm. Der
+  wissenschaftliche Name korrigierter Arten kommt aus der CSV oder aus
+  `artnamen_de.csv`.
+- **Nicht-Vogel-Klassen ausblenden** (Standard: an) und **Verworfene Arten
+  ausblenden**.
+- Ein Klick auf einen Spaltenkopf sortiert. Ein Doppelklick auf eine Art
+  zeigt ihre Erkennungen in der Tabelle im Hauptfenster.
+- **Kopieren** legt die Tabelle in der angezeigten Reihenfolge in die
+  Zwischenablage. In Word wird sie als Tabelle eingefügt, in Excel in Zellen.
+- **Als CSV speichern …** schreibt eine CSV für ein deutsches Excel
+  (Semikolon, Dezimalkomma, UTF-8).
+
+Die Einstellungen werden gespeichert.
+
 ## Diagramm
 
 „📊 Diagramm“ öffnet die Diagramm-Einstellungen; im Diagrammfenster lassen
@@ -163,7 +225,8 @@ Prüfungen. Die Einstellungen werden gespeichert.
 - **Zeitachse** – Datum und Uhrzeit oder nur Uhrzeit, alle Nächte übereinander
   (12–12 Uhr), um die nächtliche Rufaktivität zu vergleichen.
 - **Artnamen** – deutsch oder deutsch und wissenschaftlich (kursiv),
-  optional mit Anzahl der Erkennungen.
+  optional mit Anzahl der Erkennungen. Für korrigierte Arten, die BirdNET nie
+  gemeldet hat, kommt der wissenschaftliche Name aus `artnamen_de.csv`.
 - **Titel** – leer lassen für ein Diagramm ohne Titel.
 
 ## Datensatz exportieren
@@ -333,10 +396,12 @@ python -m pytest
 ```
 
 - `tests/test_core.py` – WAV-Zuordnung, Prüfdatei, Auswahl nach Prüfung,
-  Export-Plan, BTO-Import, Spektrogramm-Berechnung.
+  Export-Plan, BTO-Import, Spektrogramm-Berechnung, Artenübersicht,
+  Artenlisten.
 - `tests/test_gui.py` – das Hauptfenster mit den Beispiel-CSVs und
   `testdata/`: WAV-Suche, Spektrogramm, Abspiellinie, Prüfung per Taste,
-  PNG-Export, Datensatz-Export samt Prüfdatei, BTO-Import, Diagramm.
+  PNG-Export, Datensatz-Export samt Prüfdatei, BTO-Import, Diagramm,
+  ⚠-Markierung und Filter, Wahl der Artenliste, Artenübersicht.
 
 Der xeno-canto-Zugriff wird nicht getestet (dafür bräuchte es einen
 API-Schlüssel und Internet).

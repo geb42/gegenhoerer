@@ -24,6 +24,7 @@ from PyQt5.QtCore import (
     QAbstractTableModel,
     QEvent,
     QItemSelectionModel,
+    QMimeData,
     QModelIndex,
     QObject,
     QSettings,
@@ -56,6 +57,8 @@ from PyQt5.QtWidgets import (
     QMessageBox,
     QProgressDialog,
     QPushButton,
+    QRadioButton,
+    QButtonGroup,
     QShortcut,
     QSplitter,
     QStyledItemDelegate,
@@ -914,6 +917,29 @@ class PandasModel(QAbstractTableModel):
         if self._status is not None:
             self._writable.add(self._status)
 
+        # Markierung „⚠ nicht auf der Artenliste“ (Plausibilität)
+        self._flag_column = None
+        self._flagged = frozenset()
+        self._flag_tooltip = ""
+
+    def set_flags(self, column, rows, tooltip=""):
+        """Zeilen markieren, deren Art nicht auf der Artenliste steht."""
+
+        self._flag_column = column
+        self._flagged = frozenset(rows)
+        self._flag_tooltip = tooltip
+
+        if self._row_count and column is not None:
+            self.dataChanged.emit(
+                self.index(0, column), self.index(self._row_count - 1, column)
+            )
+
+    def is_flagged(self, row):
+        return row in self._flagged
+
+    def flagged_count(self):
+        return len(self._flagged)
+
     def rowCount(self, parent=QModelIndex()):
         return 0 if parent.isValid() else self._row_count
 
@@ -930,6 +956,14 @@ class PandasModel(QAbstractTableModel):
 
         column = index.column()
         value = self._columns[column][index.row()]
+
+        if column == self._flag_column and index.row() in self._flagged:
+            if role == Qt.DisplayRole:
+                return "⚠ " + ("" if is_missing(value) else str(value))
+            if role == Qt.ForegroundRole:
+                return QColor(PLAUSIBILITY_COLOR)
+            if role == Qt.ToolTipRole:
+                return self._flag_tooltip
 
         if role == Qt.DisplayRole:
             if column == self._status:
@@ -1033,6 +1067,7 @@ class DetectionFilterProxyModel(QSortFilterProxyModel):
         self._species_columns = []
         self._review_status = None  # None = alle
         self._review_column = None
+        self._flagged_only = False
 
     def set_columns(self, species_columns, review_column):
         self._species_columns = list(species_columns)
@@ -1047,12 +1082,20 @@ class DetectionFilterProxyModel(QSortFilterProxyModel):
         self._review_status = status
         self.invalidateFilter()
 
+    def set_flagged_only(self, flagged_only):
+        """Nur Erkennungen von Arten, die nicht auf der Artenliste stehen."""
+        self._flagged_only = bool(flagged_only)
+        self.invalidateFilter()
+
     def filterAcceptsRow(self, source_row, source_parent):
 
         model = self.sourceModel()
 
         if model is None:
             return True
+
+        if self._flagged_only and not model.is_flagged(source_row):
+            return False
 
         if self._review_status is not None and self._review_column is not None:
             if model.raw_value(source_row, self._review_column) != self._review_status:
@@ -3532,11 +3575,7 @@ def chart_detections(df, settings):
     """
 
     species, status = effective_detections(df, settings.use_corrected)
-
-    times = (
-        pd.to_datetime(df["File datetime"], errors="coerce")
-        + pd.to_timedelta(df["Start (s)"], unit="s")
-    )
+    times = detection_times(df)
 
     mask = (
         review_mask(df, status, settings.statuses, settings.min_confidence)
@@ -3546,6 +3585,15 @@ def chart_detections(df, settings):
     )
 
     return pd.DataFrame({"species": species[mask], "time": times[mask]})
+
+
+def detection_times(df):
+    """Rufzeit: Dateistart (AudioMoth-Dateiname) + Start (s); NaT, wenn unbekannt."""
+
+    return (
+        pd.to_datetime(df["File datetime"], errors="coerce")
+        + pd.to_timedelta(df["Start (s)"], unit="s")
+    )
 
 
 def fold_to_night(times):
@@ -3564,6 +3612,326 @@ def italic(text):
         return r"$\mathit{" + text.replace(" ", r"\ ") + "}$"
 
     return text
+
+
+# ============================================================
+# Artenübersicht und Plausibilität (Artenliste)
+# ============================================================
+
+# Nachweisstatus einer Art – aus den Prüfungen ihrer Erkennungen
+EVIDENCE_VERIFIED = "verifiziert"          # mindestens eine bestätigt
+EVIDENCE_UNCERTAIN = "unsicher"            # keine bestätigt, mindestens eine unsicher
+EVIDENCE_UNVERIFIED = "nicht verifiziert"  # nur ungeprüfte (und ggf. falsche)
+EVIDENCE_REJECTED = "verworfen"            # alle als falsch markiert
+
+EVIDENCE_ORDER = {
+    EVIDENCE_VERIFIED: 0,
+    EVIDENCE_UNCERTAIN: 1,
+    EVIDENCE_UNVERIFIED: 2,
+    EVIDENCE_REJECTED: 3,
+}
+
+EVIDENCE_COLORS = {
+    EVIDENCE_VERIFIED: REVIEW_COLORS[STATUS_CONFIRMED],
+    EVIDENCE_UNCERTAIN: REVIEW_COLORS[STATUS_UNCERTAIN],
+    EVIDENCE_REJECTED: REVIEW_COLORS[STATUS_REJECTED],
+}
+
+# Hinweis für Arten, die nicht auf der Artenliste stehen
+IMPLAUSIBLE_TEXT = "nicht auf Artenliste"
+PLAUSIBILITY_COLOR = "#c26a00"
+
+SUMMARY_COLUMNS = [
+    "Art",
+    "Wissenschaftlicher Name",
+    "Nachweis",
+    "Erkennungen",
+    "bestätigt",
+    "unsicher",
+    "ungeprüft",
+    "falsch",
+    "Nächte",
+    "Erster Nachweis",
+    "Letzter Nachweis",
+    "Max. Confidence",
+    "Gerät/Standort",
+    "Hinweis",
+]
+
+SUMMARY_TOOLTIPS = {
+    "Nachweis": (
+        "verifiziert: mindestens eine Erkennung bestätigt\n"
+        "unsicher: keine bestätigt, mindestens eine unsicher\n"
+        "nicht verifiziert: nur ungeprüfte Erkennungen\n"
+        "verworfen: alle Erkennungen als falsch markiert"
+    ),
+    "Erkennungen": (
+        "Gezählte Erkennungen: alles außer „falsch“, mindestens die\n"
+        "Mindest-Confidence (gilt nicht für bestätigte)."
+    ),
+    "bestätigt": "Alle Erkennungen der Art nach Prüfstatus (ohne Mindest-Confidence)",
+    "unsicher": "Alle Erkennungen der Art nach Prüfstatus (ohne Mindest-Confidence)",
+    "ungeprüft": "Alle Erkennungen der Art nach Prüfstatus (ohne Mindest-Confidence)",
+    "falsch": "Alle Erkennungen der Art nach Prüfstatus (ohne Mindest-Confidence)",
+    "Nächte": "Nächte (12 bis 12 Uhr) mit mindestens einer gezählten Erkennung",
+    "Erster Nachweis": "Früheste gezählte Erkennung (Rufzeit)",
+    "Letzter Nachweis": "Späteste gezählte Erkennung (Rufzeit)",
+    "Max. Confidence": "Höchste BirdNET-Confidence der gezählten Erkennungen",
+    "Gerät/Standort": "Ordnername über den Tagesordnern, z. B. MOTTE1",
+    "Hinweis": "⚠ = Art steht nicht auf der Artenliste (Fehlbestimmung wahrscheinlich)",
+}
+
+
+def is_non_species(scientific_name):
+    """BirdNET-Klasse ohne Tierart (Motor, Sirene, Hund, menschliche Stimme …)."""
+
+    if is_missing(scientific_name):
+        return False
+
+    return str(scientific_name).strip().casefold() in BIRDNET_NON_SPECIES
+
+
+def scientific_lookup(df):
+    """
+    Deutscher Name -> wissenschaftlicher Name: aus den BirdNET-Spalten der CSV,
+    ergänzt um artnamen_de.csv (für korrigierte Arten, die BirdNET nie
+    gemeldet hat, z. B. Waldohreule).
+    """
+
+    lookup = {}
+
+    for scientific, german in german_names_with_scientific():
+        lookup.setdefault(german, scientific)
+
+    names = df.dropna(subset=["Common name", "Scientific name"])
+    lookup.update(
+        zip(names["Common name"].astype(str), names["Scientific name"].astype(str))
+    )
+
+    return lookup
+
+
+def german_names_with_scientific():
+    """(wissenschaftlicher Name, deutscher Name) aus artnamen_de.csv."""
+
+    try:
+        table = pd.read_csv(
+            GERMAN_NAMES_FILE, dtype=str, comment="#", encoding="utf-8-sig"
+        ).dropna()
+    except (OSError, ValueError, pd.errors.ParserError):
+        return []
+
+    return [
+        (" ".join(scientific.split()), german.strip())
+        for scientific, german in table.iloc[:, :2].itertuples(index=False)
+    ]
+
+
+def night_of(times):
+    """Datum des Abends, zu dem eine Rufzeit gehört (Nacht von 12 bis 12 Uhr)."""
+    return (times - pd.Timedelta(hours=12)).dt.normalize()
+
+
+def species_summary(
+    df,
+    use_corrected=True,
+    min_confidence=0.0,
+    hide_non_species=True,
+    hide_rejected=False,
+    allowed=None,
+):
+    """
+    Artenübersicht: eine Zeile pro Art (bei use_corrected die korrigierte Art)
+    mit Nachweisstatus, Anzahl Erkennungen je Prüfstatus, Nächten, erstem und
+    letztem Nachweis, höchster Confidence und Gerät/Standort.
+
+    Gezählt (Erkennungen, Nächte, Zeitraum, Confidence) wird nach denselben
+    Regeln wie im Diagramm: alles außer „falsch“, mindestens min_confidence
+    (gilt nicht für bestätigte).
+
+    allowed: Schlüssel (species_key) der Artenliste; Arten, die nicht darauf
+    stehen, bekommen den Hinweis IMPLAUSIBLE_TEXT. None = keine Prüfung.
+    """
+
+    species, status = effective_detections(df, use_corrected)
+
+    scientific = df["Scientific name"].fillna("").astype(str)
+
+    if use_corrected:
+        lookup = scientific_lookup(df)
+        corrected = df[CORRECTED_COLUMN]
+        scientific = scientific.where(
+            corrected == "", corrected.map(lambda name: lookup.get(name, ""))
+        )
+
+    times = detection_times(df)
+
+    data = pd.DataFrame({
+        "species": species,
+        "scientific": scientific,
+        "status": status,
+        "counted": review_mask(df, status, DEFAULT_STATUSES, min_confidence),
+        "time": times,
+        "night": night_of(times),
+        "confidence": df["Confidence"],
+        "recorder": df["File"].map(recorder_name),
+    })
+
+    data = data[data["species"] != ""]
+
+    if hide_non_species:
+        data = data[~data["scientific"].map(is_non_species)]
+
+    rows = []
+
+    for name, group in data.groupby("species", sort=False):
+
+        counts = group["status"].value_counts()
+        confirmed = int(counts.get(STATUS_CONFIRMED, 0))
+        uncertain = int(counts.get(STATUS_UNCERTAIN, 0))
+        unreviewed = int(counts.get(STATUS_NONE, 0))
+        rejected = int(counts.get(STATUS_REJECTED, 0))
+
+        if confirmed:
+            evidence = EVIDENCE_VERIFIED
+        elif uncertain:
+            evidence = EVIDENCE_UNCERTAIN
+        elif unreviewed:
+            evidence = EVIDENCE_UNVERIFIED
+        else:
+            evidence = EVIDENCE_REJECTED
+
+        if hide_rejected and evidence == EVIDENCE_REJECTED:
+            continue
+
+        names = group["scientific"][group["scientific"] != ""]
+        scientific_name = names.mode().iloc[0] if not names.empty else ""
+
+        counted = group[group["counted"]]
+
+        implausible = (
+            allowed is not None
+            and scientific_name != ""
+            and not is_non_species(scientific_name)
+            and species_key(scientific_name) not in allowed
+        )
+
+        rows.append({
+            "Art": name,
+            "Wissenschaftlicher Name": scientific_name,
+            "Nachweis": evidence,
+            "Erkennungen": len(counted),
+            "bestätigt": confirmed,
+            "unsicher": uncertain,
+            "ungeprüft": unreviewed,
+            "falsch": rejected,
+            "Nächte": int(counted["night"].dropna().nunique()),
+            "Erster Nachweis": counted["time"].min(),
+            "Letzter Nachweis": counted["time"].max(),
+            "Max. Confidence": counted["confidence"].max(),
+            "Gerät/Standort": ", ".join(sorted(set(counted["recorder"]) - {""})),
+            "Hinweis": IMPLAUSIBLE_TEXT if implausible else "",
+        })
+
+    summary = pd.DataFrame(rows, columns=SUMMARY_COLUMNS)
+
+    return summary.sort_values(
+        "Art", key=lambda column: column.map(german_sort_key)
+    ).reset_index(drop=True)
+
+
+def format_summary_value(column, value):
+    """Wert der Artenübersicht als Text (deutsches Datums- und Zahlenformat)."""
+
+    if column in ("Erster Nachweis", "Letzter Nachweis"):
+        return "" if pd.isna(value) else value.strftime("%d.%m.%Y %H:%M")
+
+    if column == "Max. Confidence":
+        return "" if pd.isna(value) else f"{float(value):.2f}".replace(".", ",")
+
+    if is_missing(value):
+        return ""
+
+    return str(value)
+
+
+def summary_as_text(summary):
+    """Artenübersicht als Texttabelle (für CSV, Zwischenablage)."""
+
+    return pd.DataFrame({
+        column: [format_summary_value(column, v) for v in summary[column]]
+        for column in summary.columns
+    }, columns=list(summary.columns))
+
+
+def write_summary_csv(summary, path):
+    """CSV für Excel (deutsch): Semikolon, Dezimalkomma, UTF-8 mit BOM."""
+    summary_as_text(summary).to_csv(path, sep=";", index=False, encoding="utf-8-sig")
+
+
+def read_species_list(path):
+    """
+    Artenliste lesen -> Menge von species_key.
+
+    Unterstützt: eine Art pro Zeile, BirdNET-Artenlisten
+    ("Strix aluco_Waldkauz") und CSV-/Tabellendateien mit dem
+    wissenschaftlichen Namen in der ersten Spalte (z. B. artnamen_de.csv).
+    Kopfzeilen, Kommentare (#), BirdNET-Klassen ohne Tierart (Human vocal …)
+    und Zeilen ohne wissenschaftlichen Namen werden übersprungen.
+    """
+
+    keys = set()
+
+    with open(path, encoding="utf-8-sig", errors="replace") as f:
+
+        for line in f:
+
+            line = line.strip()
+
+            if not line or line.startswith("#"):
+                continue
+
+            if "_" in line:
+                name = line.split("_", 1)[0]
+            else:
+                name = re.split(r"[,;\t]", line, maxsplit=1)[0]
+
+            name = " ".join(name.strip().strip('"').split())
+            parts = name.split()
+
+            if (
+                len(parts) < 2
+                or is_non_species(name)
+                or name.casefold() in ("scientific name", "wissenschaftlicher name")
+                or not parts[0][:1].isupper()
+                or not parts[1].replace("-", "").isalpha()
+                or not parts[1].islower()
+            ):
+                continue
+
+            keys.add(species_key(name))
+
+    return keys
+
+
+def builtin_species_list():
+    """Eingebaute Artenliste: alle Arten aus artnamen_de.csv."""
+    return set(german_names())
+
+
+def implausible_mask(scientific_names, allowed):
+    """Erkennungen, deren Art nicht auf der Artenliste steht (ohne Nicht-Vogel-Klassen)."""
+
+    if allowed is None:
+        return pd.Series(False, index=scientific_names.index)
+
+    names = scientific_names.fillna("").astype(str)
+
+    return (
+        (names != "")
+        & ~names.map(is_non_species)
+        & ~names.map(species_key).isin(allowed)
+    )
 
 
 # ============================================================
@@ -3822,10 +4190,8 @@ class BirdNETChartWindow(QMainWindow):
         self.dataframe = dataframe[CHART_COLUMNS].copy()
         self.settings = settings
 
-        names = self.dataframe.dropna(subset=["Common name", "Scientific name"])
-        self.scientific_names = dict(
-            zip(names["Common name"].astype(str), names["Scientific name"].astype(str))
-        )
+        # auch für korrigierte Arten, die BirdNET nie gemeldet hat
+        self.scientific_names = scientific_lookup(self.dataframe)
 
         self.create_chart()
 
@@ -3936,6 +4302,516 @@ class BirdNETChartWindow(QMainWindow):
         )
 
 
+
+# ============================================================
+# Artenliste (Plausibilität)
+# ============================================================
+
+PLAUSIBILITY_OFF = "off"
+PLAUSIBILITY_BUILTIN = "builtin"
+PLAUSIBILITY_FILES = "files"
+PLAUSIBILITY_DEFAULT = PLAUSIBILITY_BUILTIN
+
+BUILTIN_LIST_LABEL = "artnamen_de.csv, eingebaut"
+
+
+def load_allowed_species(mode, files):
+    """
+    Artenliste nach Einstellung laden.
+
+    Rückgabe: (Schlüsselmenge oder None = keine Prüfung, Bezeichnung, Fehler).
+    Eine leere Liste schaltet die Prüfung ab – sonst wäre jede Art markiert.
+    """
+
+    if mode == PLAUSIBILITY_OFF:
+        return None, "", []
+
+    if mode == PLAUSIBILITY_BUILTIN:
+        allowed = builtin_species_list()
+        return (allowed or None), BUILTIN_LIST_LABEL, (
+            [] if allowed else ["artnamen_de.csv fehlt oder ist leer."]
+        )
+
+    keys = set()
+    errors = []
+
+    for path in files:
+        try:
+            keys |= read_species_list(path)
+        except OSError as e:
+            errors.append(f"{os.path.basename(path)}: {e.strerror or e}")
+
+    label = ", ".join(os.path.basename(path) for path in files)
+
+    if not keys:
+        if files and not errors:
+            errors.append("In den gewählten Dateien wurden keine Arten gefunden.")
+        return None, label, errors
+
+    return keys, label, errors
+
+
+class SpeciesListDialog(QDialog):
+    """Auswahl der Artenliste für die Plausibilitätsprüfung."""
+
+    def __init__(self, mode, files, preview=None, parent=None):
+        super().__init__(parent)
+
+        self.setWindowTitle("Artenliste für die Plausibilitätsprüfung")
+        self.resize(620, 480)
+        self.preview = preview
+
+        layout = QVBoxLayout(self)
+
+        intro = QLabel(
+            "Erkennungen von Arten, die nicht auf der Artenliste stehen, werden "
+            "in der Tabelle mit ⚠ markiert – meist Fehlbestimmungen, z. B. "
+            "nordamerikanische Arten, wenn BirdNET ohne Ortsfilter lief."
+        )
+        intro.setWordWrap(True)
+        layout.addWidget(intro)
+
+        self.off_radio = QRadioButton("Keine Prüfung")
+        self.builtin_radio = QRadioButton(
+            f"Eingebaute Liste: artnamen_de.csv ({len(builtin_species_list())} Einträge – "
+            "Vögel Europas, häufige Säugetiere, Amphibien, Heuschrecken)"
+        )
+        self.files_radio = QRadioButton("Eigene Artenliste(n):")
+
+        self.group = QButtonGroup(self)
+        for radio in (self.off_radio, self.builtin_radio, self.files_radio):
+            self.group.addButton(radio)
+            layout.addWidget(radio)
+
+        self.file_list = QListWidget()
+        for path in files:
+            self.file_list.addItem(path)
+        layout.addWidget(self.file_list)
+
+        self.add_button = QPushButton("Hinzufügen …")
+        self.remove_button = QPushButton("Entfernen")
+        self.add_button.clicked.connect(self.add_files)
+        self.remove_button.clicked.connect(self.remove_file)
+
+        file_buttons = QHBoxLayout()
+        file_buttons.addWidget(self.add_button)
+        file_buttons.addWidget(self.remove_button)
+        file_buttons.addStretch()
+        layout.addLayout(file_buttons)
+
+        hint = QLabel(
+            "Eine passende Liste für Ort und Jahreszeit erzeugt BirdNET-Analyzer "
+            "(Artenliste für Koordinaten und Kalenderwoche). Mehrere Dateien "
+            "werden zusammengefasst, z. B. für mehrere Wochen.\n"
+            "Format: eine Art pro Zeile – „Strix aluco_Waldkauz“ (BirdNET), nur "
+            "der wissenschaftliche Name oder eine CSV mit dem wissenschaftlichen "
+            "Namen in der ersten Spalte."
+        )
+        hint.setWordWrap(True)
+        hint.setStyleSheet("color: gray;")
+        layout.addWidget(hint)
+
+        self.preview_label = QLabel("")
+        self.preview_label.setWordWrap(True)
+        layout.addWidget(self.preview_label)
+
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons.button(QDialogButtonBox.Cancel).setText("Abbrechen")
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+        {
+            PLAUSIBILITY_OFF: self.off_radio,
+            PLAUSIBILITY_FILES: self.files_radio,
+        }.get(mode, self.builtin_radio).setChecked(True)
+
+        self.group.buttonToggled.connect(lambda *_args: self.update_preview())
+        self.update_preview()
+
+    def mode(self):
+        if self.off_radio.isChecked():
+            return PLAUSIBILITY_OFF
+        if self.files_radio.isChecked():
+            return PLAUSIBILITY_FILES
+        return PLAUSIBILITY_BUILTIN
+
+    def files(self):
+        return [self.file_list.item(i).text() for i in range(self.file_list.count())]
+
+    def add_files(self):
+
+        paths, _ = QFileDialog.getOpenFileNames(
+            self,
+            "Artenliste wählen",
+            os.path.dirname(self.files()[-1]) if self.files() else "",
+            "Artenlisten (*.txt *.csv);;Alle Dateien (*)",
+        )
+
+        for path in paths:
+            if path not in self.files():
+                self.file_list.addItem(path)
+
+        if paths:
+            self.files_radio.setChecked(True)
+
+        self.update_preview()
+
+    def remove_file(self):
+
+        for item in self.file_list.selectedItems():
+            self.file_list.takeItem(self.file_list.row(item))
+
+        self.update_preview()
+
+    def update_preview(self):
+
+        files_mode = self.files_radio.isChecked()
+        self.file_list.setEnabled(files_mode)
+        self.add_button.setEnabled(True)
+        self.remove_button.setEnabled(files_mode)
+
+        allowed, _label, errors = load_allowed_species(self.mode(), self.files())
+
+        lines = list(errors)
+
+        if self.mode() != PLAUSIBILITY_OFF and allowed:
+            lines.insert(0, f"{len(allowed)} Arten auf der Liste.")
+
+        if self.preview is not None:
+            text = self.preview(allowed)
+            if text:
+                lines.append(text)
+
+        self.preview_label.setText("\n".join(lines))
+
+
+# ============================================================
+# Artenübersicht
+# ============================================================
+
+SUMMARY_NUMBER_COLUMNS = {
+    "Erkennungen", "bestätigt", "unsicher", "ungeprüft", "falsch", "Nächte",
+    "Max. Confidence",
+}
+
+
+class SummaryModel(QAbstractTableModel):
+    """Tabellenmodell der Artenübersicht (Werte aus species_summary)."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.summary = pd.DataFrame(columns=SUMMARY_COLUMNS)
+        self._text = self.summary
+
+    def set_summary(self, summary):
+        self.beginResetModel()
+        self.summary = summary.reset_index(drop=True)
+        self._text = summary_as_text(self.summary)
+        self.endResetModel()
+
+    def rowCount(self, parent=QModelIndex()):
+        return 0 if parent.isValid() else len(self.summary)
+
+    def columnCount(self, parent=QModelIndex()):
+        return 0 if parent.isValid() else len(SUMMARY_COLUMNS)
+
+    def data(self, index, role=Qt.DisplayRole):
+
+        if not index.isValid():
+            return None
+
+        row, column = index.row(), index.column()
+        name = SUMMARY_COLUMNS[column]
+        value = self.summary.iat[row, column]
+        text = self._text.iat[row, column]
+
+        if role == Qt.DisplayRole:
+            if name == "Hinweis" and text:
+                return "⚠ " + text
+            return text
+
+        if role == SORT_ROLE:
+            if name == "Art":
+                return german_sort_key(value)
+            if name == "Nachweis":
+                return EVIDENCE_ORDER.get(value, len(EVIDENCE_ORDER))
+            if name in ("Erster Nachweis", "Letzter Nachweis"):
+                return None if pd.isna(value) else float(value.timestamp())
+            if name in SUMMARY_NUMBER_COLUMNS:
+                return None if pd.isna(value) else float(value)
+            return text.casefold()
+
+        if role == Qt.ForegroundRole:
+            if name == "Nachweis":
+                color = EVIDENCE_COLORS.get(value)
+                return QColor(color) if color else QColor(TEXT_SECONDARY_COLOR)
+            if name == "Hinweis" and text:
+                return QColor(PLAUSIBILITY_COLOR)
+
+        if role == Qt.FontRole and name == "Wissenschaftlicher Name":
+            font = QFont()
+            font.setItalic(True)
+            return font
+
+        if role == Qt.TextAlignmentRole:
+            if name in SUMMARY_NUMBER_COLUMNS:
+                return Qt.AlignRight | Qt.AlignVCenter
+            return Qt.AlignLeft | Qt.AlignVCenter
+
+        if role == Qt.ToolTipRole and name == "Art":
+            return "Doppelklick zeigt die Erkennungen dieser Art in der Tabelle"
+
+        return None
+
+    def headerData(self, section, orientation, role=Qt.DisplayRole):
+
+        if orientation != Qt.Horizontal:
+            return str(section + 1) if role == Qt.DisplayRole else None
+
+        if role == Qt.DisplayRole:
+            return SUMMARY_COLUMNS[section]
+
+        if role == Qt.ToolTipRole:
+            return SUMMARY_TOOLTIPS.get(SUMMARY_COLUMNS[section])
+
+        return None
+
+
+class SpeciesSummaryWindow(QMainWindow):
+    """
+    Artenübersicht als eigenes Fenster: eine Zeile pro Art, für die
+    Ergebnistabelle im Gutachten. Wird bei jeder Prüfung aktualisiert.
+    """
+
+    speciesActivated = pyqtSignal(str)
+
+    def __init__(self, qsettings, parent=None):
+        super().__init__(parent, Qt.Window)
+
+        self.setWindowTitle("Artenübersicht")
+        self.resize(1400, 650)
+
+        self.qsettings = qsettings
+        self.dataframe = None
+        self.allowed = None
+        self.list_label = ""
+        self.csv_path = None
+
+        central = QWidget()
+        self.setCentralWidget(central)
+        layout = QVBoxLayout(central)
+
+        # Optionen
+        options = QHBoxLayout()
+
+        def setting(key, default):
+            return self.qsettings.value("summary/" + key, default, type=type(default))
+
+        self.corrected_checkbox = QCheckBox("Korrigierte Art übernehmen")
+        self.corrected_checkbox.setToolTip(
+            "Erkennungen mit korrigierter Art zählen für die korrigierte Art,\n"
+            "„falsch“ mit korrigierter Art zählt dabei als bestätigt."
+        )
+        self.corrected_checkbox.setChecked(setting("use_corrected", True))
+
+        self.non_species_checkbox = QCheckBox("Nicht-Vogel-Klassen ausblenden")
+        self.non_species_checkbox.setToolTip("Motor, Sirene, Hund, menschliche Stimme …")
+        self.non_species_checkbox.setChecked(setting("hide_non_species", True))
+
+        self.rejected_checkbox = QCheckBox("Verworfene Arten ausblenden")
+        self.rejected_checkbox.setToolTip("Arten, deren Erkennungen alle als falsch markiert sind")
+        self.rejected_checkbox.setChecked(setting("hide_rejected", False))
+
+        self.confidence_spin = QDoubleSpinBox()
+        self.confidence_spin.setRange(0.0, 1.0)
+        self.confidence_spin.setSingleStep(0.05)
+        self.confidence_spin.setDecimals(2)
+        self.confidence_spin.setValue(setting("min_confidence", 0.0))
+        self.confidence_spin.setToolTip("Gilt nicht für bestätigte Erkennungen.")
+
+        for checkbox in (
+            self.corrected_checkbox, self.non_species_checkbox, self.rejected_checkbox
+        ):
+            checkbox.toggled.connect(self.options_changed)
+            options.addWidget(checkbox)
+
+        options.addSpacing(12)
+        options.addWidget(QLabel("Mindest-Confidence:"))
+        options.addWidget(self.confidence_spin)
+        options.addStretch()
+        self.confidence_spin.valueChanged.connect(self.options_changed)
+
+        layout.addLayout(options)
+
+        # Tabelle
+        self.model = SummaryModel(self)
+        self.proxy = QSortFilterProxyModel(self)
+        self.proxy.setSourceModel(self.model)
+        self.proxy.setSortRole(SORT_ROLE)
+
+        self.table = QTableView()
+        self.table.setModel(self.proxy)
+        self.table.setSortingEnabled(True)
+        self.table.setSelectionBehavior(QTableView.SelectRows)
+        self.table.setAlternatingRowColors(True)
+        self.table.setWordWrap(False)
+        self.table.setEditTriggers(QTableView.NoEditTriggers)
+        self.table.verticalHeader().setVisible(False)
+        self.table.doubleClicked.connect(self.row_activated)
+        self.table.horizontalHeader().setSortIndicator(0, Qt.AscendingOrder)
+        layout.addWidget(self.table)
+
+        # Zusammenfassung und Export
+        bottom = QHBoxLayout()
+
+        self.info_label = QLabel("")
+        bottom.addWidget(self.info_label, 1)
+
+        copy_button = QPushButton("Kopieren")
+        copy_button.setToolTip(
+            "Tabelle in die Zwischenablage – lässt sich als Tabelle in Word\n"
+            "oder Excel einfügen (Reihenfolge wie angezeigt)"
+        )
+        copy_button.clicked.connect(self.copy_to_clipboard)
+
+        save_button = QPushButton("Als CSV speichern …")
+        save_button.setToolTip("CSV für Excel: Semikolon, Dezimalkomma, UTF-8")
+        save_button.clicked.connect(self.save_csv)
+
+        bottom.addWidget(copy_button)
+        bottom.addWidget(save_button)
+        layout.addLayout(bottom)
+
+    # --------------------------------------------------------
+
+    def set_data(self, dataframe, allowed, list_label, csv_path):
+        self.dataframe = dataframe
+        self.allowed = allowed
+        self.list_label = list_label
+        self.csv_path = csv_path
+        self.refresh()
+
+    def options_changed(self, *_args):
+
+        for key, value in (
+            ("use_corrected", self.corrected_checkbox.isChecked()),
+            ("hide_non_species", self.non_species_checkbox.isChecked()),
+            ("hide_rejected", self.rejected_checkbox.isChecked()),
+            ("min_confidence", round(self.confidence_spin.value(), 2)),
+        ):
+            self.qsettings.setValue("summary/" + key, value)
+
+        self.refresh()
+
+    def summary(self):
+
+        if self.dataframe is None or self.dataframe.empty:
+            return pd.DataFrame(columns=SUMMARY_COLUMNS)
+
+        return species_summary(
+            self.dataframe,
+            use_corrected=self.corrected_checkbox.isChecked(),
+            min_confidence=self.confidence_spin.value(),
+            hide_non_species=self.non_species_checkbox.isChecked(),
+            hide_rejected=self.rejected_checkbox.isChecked(),
+            allowed=self.allowed,
+        )
+
+    def refresh(self):
+
+        summary = self.summary()
+        self.model.set_summary(summary)
+
+        self.table.resizeColumnsToContents()
+        self.table.setColumnWidth(0, max(self.table.columnWidth(0), 160))
+
+        counts = summary["Nachweis"].value_counts()
+        parts = [f"{len(summary)} Arten"]
+        parts += [
+            f"{counts.get(evidence, 0)} {evidence}"
+            for evidence in EVIDENCE_ORDER
+        ]
+
+        implausible = int((summary["Hinweis"] != "").sum())
+
+        if self.allowed is not None:
+            parts.append(f"⚠ {implausible} nicht auf der Artenliste ({self.list_label})")
+        else:
+            parts.append("keine Artenliste")
+
+        self.info_label.setText(" · ".join(parts))
+
+    def visible_summary(self):
+        """Angezeigte Zeilen in der angezeigten Reihenfolge."""
+
+        rows = [
+            self.proxy.mapToSource(self.proxy.index(i, 0)).row()
+            for i in range(self.proxy.rowCount())
+        ]
+
+        return self.model.summary.iloc[rows]
+
+    def row_activated(self, index):
+        row = self.proxy.mapToSource(index).row()
+        self.speciesActivated.emit(str(self.model.summary.at[row, "Art"]))
+
+    def copy_to_clipboard(self):
+
+        text = summary_as_text(self.visible_summary())
+
+        tsv = "\n".join(
+            ["\t".join(text.columns)]
+            + ["\t".join(row) for row in text.itertuples(index=False)]
+        )
+
+        cells = lambda values, tag: "".join(
+            f"<{tag}>{html.escape(str(v))}</{tag}>" for v in values
+        )
+        table_html = (
+            "<table border=\"1\" cellspacing=\"0\" cellpadding=\"3\">"
+            f"<tr>{cells(text.columns, 'th')}</tr>"
+            + "".join(f"<tr>{cells(row, 'td')}</tr>" for row in text.itertuples(index=False))
+            + "</table>"
+        )
+
+        mime = QMimeData()
+        mime.setText(tsv)
+        mime.setHtml(table_html)
+        QApplication.clipboard().setMimeData(mime)
+
+        self.statusBar().showMessage(f"{len(text)} Arten in die Zwischenablage kopiert.", 4000)
+
+    def save_csv(self):
+
+        stem = (
+            os.path.splitext(os.path.basename(self.csv_path))[0]
+            if self.csv_path else "BirdNET"
+        )
+        directory = os.path.dirname(self.csv_path) if self.csv_path else ""
+
+        filename, _ = QFileDialog.getSaveFileName(
+            self,
+            "Artenübersicht als CSV speichern",
+            os.path.join(directory, f"Artenuebersicht_{safe_folder_name(stem)}.csv"),
+            "CSV-Dateien (*.csv)",
+        )
+
+        if not filename:
+            return
+
+        try:
+            write_summary_csv(self.visible_summary(), filename)
+        except Exception as e:
+            QMessageBox.critical(
+                self, "Fehler",
+                "Die Artenübersicht konnte nicht gespeichert werden:\n\n" + str(e),
+            )
+            return
+
+        self.statusBar().showMessage("Gespeichert: " + filename, 6000)
+
+
 # ============================================================
 # Hauptfenster
 # ============================================================
@@ -4024,6 +4900,20 @@ class BirdNETPlayer(QMainWindow):
         self.species_delegate = SpeciesDelegate(self)
         self.note_delegate = EditorDelegate(self)
 
+        # Artenübersicht (eigenes Fenster) – nach Prüfungen kurz verzögert
+        # neu berechnen, damit schnelles Durchklicken flüssig bleibt
+        self.summary_window = None
+        self.summary_timer = QTimer(self)
+        self.summary_timer.setSingleShot(True)
+        self.summary_timer.setInterval(250)
+        self.summary_timer.timeout.connect(self.refresh_summary)
+
+        # Plausibilität: Artenliste (None = keine Prüfung)
+        self.allowed_species = None
+        self.species_list_label = ""
+        self.species_list_errors = []
+        self.load_species_list_setting()
+
         self.init_ui()
 
         self.audio.positionChanged.connect(self.update_playback_marker)
@@ -4071,6 +4961,26 @@ class BirdNETPlayer(QMainWindow):
         )
         wav_folder_button.clicked.connect(self.choose_wav_folder)
 
+        self.flagged_checkbox = QCheckBox("⚠ nur unplausible")
+        self.flagged_checkbox.setFocusPolicy(Qt.NoFocus)
+        self.flagged_checkbox.toggled.connect(self.proxy_model.set_flagged_only)
+
+        species_list_button = QPushButton("Artenliste …")
+        species_list_button.setToolTip(
+            "Artenliste für die Plausibilitätsprüfung wählen: Erkennungen von\n"
+            "Arten, die nicht darauf stehen, werden mit ⚠ markiert."
+        )
+        species_list_button.setFocusPolicy(Qt.NoFocus)
+        species_list_button.clicked.connect(self.choose_species_list)
+
+        summary_button = QPushButton("📋 Artenübersicht")
+        summary_button.setToolTip(
+            "Eine Zeile pro Art mit Nachweisstatus, Anzahl, Nächten, Zeitraum –\n"
+            "zum Kopieren in die Ergebnistabelle oder als CSV"
+        )
+        summary_button.setFocusPolicy(Qt.NoFocus)
+        summary_button.clicked.connect(self.show_summary)
+
         chart_button = QPushButton("📊 Diagramm")
         chart_button.clicked.connect(lambda: self.open_chart_settings())
 
@@ -4086,6 +4996,9 @@ class BirdNETPlayer(QMainWindow):
         top_layout.addWidget(self.filter_edit)
         top_layout.addWidget(QLabel("Prüfung:"))
         top_layout.addWidget(self.review_filter)
+        top_layout.addWidget(self.flagged_checkbox)
+        top_layout.addWidget(species_list_button)
+        top_layout.addWidget(summary_button)
         top_layout.addWidget(chart_button)
         top_layout.addWidget(export_button)
         top_layout.addStretch()
@@ -4511,7 +5424,12 @@ class BirdNETPlayer(QMainWindow):
                 "(„WAV-Ordner …“ wählen)."
             )
 
+        status += self.plausibility_note()
+
         self.status_label.setText(status)
+
+        if self.summary_window is not None:
+            self.refresh_summary()
 
     @staticmethod
     def prepare_dataframe(df, csv_filename):
@@ -4686,6 +5604,9 @@ class BirdNETPlayer(QMainWindow):
 
         self.save_reviews()
         self.update_review_summary()
+
+        if self.summary_window is not None:
+            self.summary_timer.start()
 
         # Korrigierte Art eingetragen -> eine noch ungeprüfte Erkennung ist falsch.
         # Verzögert, damit der Editor erst sauber geschlossen wird.
@@ -4919,6 +5840,8 @@ class BirdNETPlayer(QMainWindow):
         self.table.setColumnWidth(self.df.columns.get_loc(REVIEW_COLUMN), 100)
         self.table.setColumnWidth(self.df.columns.get_loc(CORRECTED_COLUMN), 150)
         self.table.setColumnWidth(self.df.columns.get_loc(NOTE_COLUMN), 200)
+
+        self.apply_plausibility()
 
     # --------------------------------------------------------
     # Wiedergabe
@@ -5579,6 +6502,197 @@ class BirdNETPlayer(QMainWindow):
         self.chart_window = None
 
     # --------------------------------------------------------
+    # Plausibilität (Artenliste)
+    # --------------------------------------------------------
+
+    def species_list_setting(self):
+        mode = self.settings.value("plausibility/mode", PLAUSIBILITY_DEFAULT, type=str)
+        files = [
+            f for f in self.settings.value("plausibility/files", "", type=str).split("\n")
+            if f
+        ]
+        return mode, files
+
+    def load_species_list_setting(self):
+        mode, files = self.species_list_setting()
+        self.allowed_species, self.species_list_label, self.species_list_errors = (
+            load_allowed_species(mode, files)
+        )
+
+    def implausible_rows(self, allowed=None):
+        """Zeilen von self.df, deren Art nicht auf der Artenliste steht."""
+
+        if self.df.empty:
+            return pd.Series(dtype=bool)
+
+        return implausible_mask(
+            self.df["Scientific name"],
+            self.allowed_species if allowed is None else allowed,
+        )
+
+    def apply_plausibility(self):
+        """⚠-Markierung in der Tabelle und Zähler am Filter aktualisieren."""
+
+        model = self.proxy_model.sourceModel()
+        mask = self.implausible_rows()
+
+        rows = [] if self.allowed_species is None else list(np.flatnonzero(mask.to_numpy()))
+
+        if model is not None:
+            model.set_flags(
+                self.df.columns.get_loc("Common name"),
+                rows,
+                f"Nicht auf der Artenliste ({self.species_list_label}) – "
+                "Fehlbestimmung wahrscheinlich, bitte prüfen.",
+            )
+            # Filter „nur unplausible“ neu anwenden
+            self.proxy_model.set_flagged_only(self.flagged_checkbox.isChecked())
+
+        if self.allowed_species is None and self.flagged_checkbox.isChecked():
+            # Ohne Artenliste würde der Filter alles ausblenden
+            self.flagged_checkbox.setChecked(False)
+
+        self.flagged_checkbox.setEnabled(self.allowed_species is not None)
+        self.flagged_checkbox.setText(
+            f"⚠ nur unplausible ({len(rows)})" if self.allowed_species is not None
+            else "⚠ nur unplausible"
+        )
+        self.flagged_checkbox.setToolTip(
+            "Nur Erkennungen von Arten zeigen, die nicht auf der Artenliste stehen\n"
+            f"({self.species_list_label})" if self.allowed_species is not None
+            else "Keine Artenliste gewählt („Artenliste …“)"
+        )
+
+    def plausibility_note(self):
+        """Hinweis für die Statuszeile, z. B. „⚠ 248 Erkennungen (90 Arten) …“."""
+
+        if self.species_list_errors:
+            return " Artenliste: " + "; ".join(self.species_list_errors)
+
+        if self.allowed_species is None or self.df.empty:
+            return ""
+
+        mask = self.implausible_rows()
+
+        if not mask.any():
+            return ""
+
+        species = self.df.loc[mask, "Scientific name"].nunique()
+
+        return (
+            f" ⚠ {int(mask.sum())} Erkennungen ({species} Arten) nicht auf der "
+            f"Artenliste ({self.species_list_label})."
+        )
+
+    def species_list_preview(self, allowed):
+        """Vorschau im Artenlisten-Dialog: Wie viel wäre in der CSV markiert?"""
+
+        if self.df.empty:
+            return "Keine CSV geöffnet."
+
+        if allowed is None:
+            return "Es wird nichts markiert."
+
+        mask = self.implausible_rows(allowed)
+        total = self.df.loc[~self.df["Scientific name"].map(is_non_species), "Scientific name"]
+
+        return (
+            f"In der geöffneten CSV stehen {self.df.loc[mask, 'Scientific name'].nunique()} "
+            f"von {total.nunique()} Arten nicht auf der Liste "
+            f"({int(mask.sum())} Erkennungen)."
+        )
+
+    def choose_species_list(self):
+
+        mode, files = self.species_list_setting()
+
+        dialog = SpeciesListDialog(mode, files, self.species_list_preview, self)
+
+        if dialog.exec_() != QDialog.Accepted:
+            return
+
+        self.settings.setValue("plausibility/mode", dialog.mode())
+        self.settings.setValue("plausibility/files", "\n".join(dialog.files()))
+
+        self.load_species_list_setting()
+        self.apply_plausibility()
+
+        note = self.plausibility_note().strip()
+        self.status_label.setText(
+            note or ("Keine Plausibilitätsprüfung." if self.allowed_species is None
+                     else f"Artenliste: {self.species_list_label} – keine Auffälligkeiten.")
+        )
+
+        if self.summary_window is not None:
+            self.refresh_summary()
+
+    # --------------------------------------------------------
+    # Artenübersicht
+    # --------------------------------------------------------
+
+    def show_summary(self):
+
+        if self.df.empty:
+            QMessageBox.information(
+                self, "Artenübersicht", "Bitte zuerst eine CSV-Datei öffnen."
+            )
+            return
+
+        window = self.summary_window
+
+        if window is None:
+            window = SpeciesSummaryWindow(self.settings, self)
+            window.setAttribute(Qt.WA_DeleteOnClose, True)
+            window.destroyed.connect(self.summary_window_destroyed)
+            window.speciesActivated.connect(self.show_species)
+            self.summary_window = window
+
+        self.refresh_summary()
+        window.show()
+        window.raise_()
+        window.activateWindow()
+
+    def refresh_summary(self):
+
+        self.summary_timer.stop()
+
+        if self.summary_window is None:
+            return
+
+        try:
+            self.summary_window.set_data(
+                self.df, self.allowed_species, self.species_list_label, self.csv_path
+            )
+        except RuntimeError:
+            # C++-Objekt wurde bereits gelöscht
+            self.summary_window = None
+
+    def summary_window_destroyed(self, _obj=None):
+        self.summary_window = None
+
+    def close_summary_window(self):
+
+        if self.summary_window is not None:
+            try:
+                self.summary_window.close()
+            except RuntimeError:
+                pass
+            self.summary_window = None
+
+    def show_species(self, species):
+        """Doppelklick in der Artenübersicht: Erkennungen dieser Art zeigen."""
+
+        self.flagged_checkbox.setChecked(False)
+        self.filter_edit.setText(species)
+
+        if self.proxy_model.rowCount():
+            self.table.select_row(0)
+
+        self.raise_()
+        self.activateWindow()
+        self.table.setFocus()
+
+    # --------------------------------------------------------
     # Datensatz exportieren
     # --------------------------------------------------------
 
@@ -5817,6 +6931,7 @@ class BirdNETPlayer(QMainWindow):
         self.audio.release()
         self.reference_audio.release()
         self.close_chart_window()
+        self.close_summary_window()
         event.accept()
 
 
