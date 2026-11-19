@@ -3,7 +3,7 @@ Tool to read birdnet csv export, playback the original sounds and perform furthe
 
 ## Installation
 
-Der Player läuft derzeit nur unter macOS (Wiedergabe über AVFoundation).
+Der Player läuft unter macOS, Linux und Windows.
 
 ```bash
 pip install -r requirements.txt
@@ -15,6 +15,36 @@ python birdnet_qt_player.py
 
 `requirements.txt` enthält pandas, numpy, matplotlib, PyQt5 und unter macOS
 das PyObjC-Paket für AVFoundation.
+
+| System  | Wiedergabe                         | Datei anzeigen      | Referenz umwandeln |
+|---------|------------------------------------|---------------------|--------------------|
+| macOS   | AVFoundation (PyObjC)              | Finder              | `afconvert` (eingebaut) |
+| Windows | QtMultimedia (in PyQt5 enthalten)  | Explorer            | `ffmpeg`           |
+| Linux   | QtMultimedia über PulseAudio/PipeWire | Dateimanager (freedesktop) | `ffmpeg` |
+
+**Linux:** QtMultimedia aus PyQt5 braucht die PulseAudio-Bibliothek des
+Systems (läuft auch mit PipeWire). Unter Debian/Ubuntu:
+
+```bash
+sudo apt install libpulse-mainloop-glib0 libxcb-xinerama0 libxkbcommon-x11-0 ffmpeg
+```
+
+Fehlt sie, startet der Player trotzdem; die Statuszeile meldet dann beim
+Abspielen, warum keine Wiedergabe möglich ist.
+
+**Windows:** Python von python.org installieren, dann wie oben. `curl` ist
+ab Windows 10 eingebaut. Für Referenzrufe von xeno-canto zusätzlich `ffmpeg`
+installieren (z. B. `winget install ffmpeg`) und in den `PATH` aufnehmen.
+
+Die Wiedergabe unter Linux/Windows liest die WAV-Dateien selbst (8, 16, 24
+oder 32 Bit). Nimmt das Audiogerät die Abtastrate der Aufnahme nicht an
+(z. B. 96 kHz), wird für die Wiedergabe auf 48 bzw. 44,1 kHz umgetastet;
+Spektrogramm und Export nutzen weiter die Originaldatei.
+
+Pfade in den CSV-Dateien dürfen von einem anderen System stammen
+(z. B. `/Users/…` auf dem Mac erstellt, unter Windows geöffnet): Der Player
+sucht die WAV-Dateien dann wie unten beschrieben anhand von Dateiname und
+Ordnern.
 
 ## Beispieldaten
 
@@ -371,11 +401,16 @@ Der Schlüssel wird nur in den Einstellungen des Players gespeichert.
 ### Zwischenspeicher und Offline-Betrieb
 
 Heruntergeladene Aufnahmen werden in WAV umgewandelt (unter macOS mit dem
-eingebauten `afconvert`, sonst mit `ffmpeg`) und dauerhaft gespeichert, unter
-macOS in `~/Library/Caches/birdnet_qt_player/xeno-canto/`. Suchergebnisse
-werden 30 Tage zwischengespeichert. Einmal geladene Referenzen stehen also
-auch ohne Internet zur Verfügung, z. B. im Feld. Die Verbindung läuft über das
-`curl` von macOS, damit die Zertifikate des Systems verwendet werden.
+eingebauten `afconvert`, sonst mit `ffmpeg`) und dauerhaft gespeichert:
+
+- macOS: `~/Library/Caches/birdnet_qt_player/xeno-canto/`
+- Linux: `~/.cache/birdnet_qt_player/xeno-canto/`
+- Windows: `%LOCALAPPDATA%\cache\birdnet_qt_player\xeno-canto\`
+
+Suchergebnisse werden 30 Tage zwischengespeichert. Einmal geladene Referenzen
+stehen also auch ohne Internet zur Verfügung, z. B. im Feld. Die Verbindung
+läuft über `curl` (macOS, Windows 10+ und die meisten Linux-Systeme), damit
+die Zertifikate des Systems verwendet werden; ohne `curl` über Python selbst.
 
 ### Lizenzen
 
@@ -392,9 +427,9 @@ die aufnehmende Person. Der PNG-Export enthält deshalb keine Referenz.
 
 ## Tests
 
-Die Tests laufen ohne Bildschirm und auch ohne macOS: Fehlen die
-PyObjC-Module, setzen sie Platzhalter ein. Abgespielt wird in den Tests nie
-etwas, auch auf dem Mac nicht. Einstellungen und Prüfdateien landen in
+Die Tests laufen ohne Bildschirm unter macOS, Linux und Windows (auf GitHub
+für alle drei Systeme, siehe `.github/workflows/tests.yml`). Abgespielt wird
+in den Oberflächen-Tests nie etwas, ein Audiogerät ist nicht nötig. Einstellungen und Prüfdateien landen in
 temporären Ordnern, die echten Einstellungen des Players bleiben unberührt.
 
 ```bash
@@ -413,6 +448,9 @@ python -m pytest
   PNG-Export, Datensatz-Export samt Prüfdatei, BTO-Import, Diagramm,
   ⚠-Markierung und Filter, Wahl der Artenliste, Artenübersicht,
   Sammelbewertung und Rückgängig.
+- `tests/test_platform.py` – Wiedergabe-Datenstrom für Linux/Windows
+  (Umtasten, Kanäle, 24 Bit), Fehlermeldung ohne Audiogerät, Pfade von
+  Windows, macOS und Linux.
 
 Der xeno-canto-Zugriff wird nicht getestet (dafür bräuchte es einen
 API-Schlüssel und Internet).

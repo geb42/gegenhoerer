@@ -26,6 +26,7 @@ from PyQt5.QtCore import (
     QItemSelectionModel,
     QMimeData,
     QModelIndex,
+    QIODevice,
     QObject,
     QSettings,
     QSortFilterProxyModel,
@@ -68,8 +69,39 @@ from PyQt5.QtWidgets import (
     QWidget,
 )
 
-from Foundation import NSURL
-from AVFoundation import AVAudioPlayer
+IS_MACOS = sys.platform == "darwin"
+IS_WINDOWS = sys.platform.startswith("win")
+
+# Wiedergabe: unter macOS AVFoundation (PyObjC), sonst QtMultimedia.
+# Fehlt beides, startet der Player trotzdem – nur ohne Ton.
+try:
+    from Foundation import NSURL
+    from AVFoundation import AVAudioPlayer
+except ImportError:
+    NSURL = AVAudioPlayer = None
+
+try:
+    from PyQt5.QtMultimedia import QAudio, QAudioDeviceInfo, QAudioFormat, QAudioOutput
+    QT_MULTIMEDIA_ERROR = ""
+except ImportError as e:
+    QAudio = QAudioDeviceInfo = QAudioFormat = QAudioOutput = None
+    QT_MULTIMEDIA_ERROR = str(e)
+
+# Unter Windows für curl/ffmpeg kein Konsolenfenster aufblenden
+SUBPROCESS_OPTIONS = (
+    {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)} if IS_WINDOWS else {}
+)
+
+# Verweis auf den 🔑-Knopf in Texten im Spektrogramm: Die Schriften von
+# matplotlib unter Linux/Windows enthalten das Emoji nicht.
+KEY_BUTTON_REFERENCE = "„🔑“" if IS_MACOS else "den Schlüssel-Knopf"
+
+if IS_MACOS:
+    FILE_MANAGER_NAME = "Finder"
+elif IS_WINDOWS:
+    FILE_MANAGER_NAME = "Explorer"
+else:
+    FILE_MANAGER_NAME = "Dateimanager"
 
 import matplotlib
 matplotlib.use("Qt5Agg")
@@ -349,7 +381,8 @@ def extract_audiomoth_datetime(filename):
     if not filename:
         return None
 
-    match = AUDIOMOTH_REGEX.search(os.path.basename(str(filename)))
+    parts = split_path_parts(filename)
+    match = AUDIOMOTH_REGEX.search(parts[-1] if parts else "")
 
     if not match:
         return None
@@ -582,7 +615,7 @@ def recorder_name(path):
     übersprungen: …/MOTTE1/20260227/x.WAV -> "MOTTE1".
     """
 
-    parts = split_path_parts(os.path.dirname(str(path)))
+    parts = split_path_parts(path)[:-1]
 
     while parts and DATE_FOLDER_REGEX.match(parts[-1]):
         parts.pop()
@@ -1267,12 +1300,378 @@ class BirdNETTableView(QTableView):
 
 
 # ============================================================
-# Native macOS AudioPlayer
+# Dateimanager (Finder / Explorer / Linux-Dateimanager)
 # ============================================================
 
-class NativeAudioPlayer(QObject):
+def reveal_in_file_manager(filename):
+    """Zeigt die Datei im Dateimanager und markiert sie, wenn möglich."""
+
+    filename = os.path.abspath(filename)
+
+    if IS_MACOS:
+        subprocess.Popen(["open", "-R", filename])
+        return
+
+    if IS_WINDOWS:
+        subprocess.Popen(["explorer", "/select," + os.path.normpath(filename)])
+        return
+
+    # Linux: freedesktop-Schnittstelle (Nautilus, Dolphin, Nemo, Thunar …),
+    # sonst nur den Ordner öffnen
+    try:
+        from PyQt5.QtDBus import QDBusConnection, QDBusInterface, QDBusMessage
+
+        interface = QDBusInterface(
+            "org.freedesktop.FileManager1",
+            "/org/freedesktop/FileManager1",
+            "org.freedesktop.FileManager1",
+            QDBusConnection.sessionBus(),
+        )
+
+        if interface.isValid():
+            reply = interface.call(
+                "ShowItems", [QUrl.fromLocalFile(filename).toString()], ""
+            )
+            if reply.type() != QDBusMessage.ErrorMessage:
+                return
+    except ImportError:
+        pass
+
+    open_folder(os.path.dirname(filename))
+
+
+def open_folder(directory):
+    """Öffnet einen Ordner im Dateimanager."""
+
+    if not QDesktopServices.openUrl(QUrl.fromLocalFile(os.path.abspath(directory))):
+        raise OSError(f"Ordner konnte nicht geöffnet werden: {directory}")
+
+
+# ============================================================
+# Wiedergabe: Backends für macOS (AVFoundation) und Linux/Windows (Qt)
+# ============================================================
+
+class AudioError(Exception):
+    """Datei kann nicht abgespielt werden (Meldung für die Statuszeile)."""
+
+
+class AVFoundationBackend:
     """
-    Spielt einen Ausschnitt einer Audiodatei mit AVAudioPlayer ab.
+    Wiedergabe über AVAudioPlayer (macOS).
+
+    Hinweis: Bei PyObjC sind duration und currentTime Methoden,
+    also duration() / currentTime() statt duration / currentTime.
+    """
+
+    def __init__(self, filename):
+
+        url = NSURL.fileURLWithPath_(filename)
+        result = AVAudioPlayer.alloc().initWithContentsOfURL_error_(url, None)
+
+        # PyObjC liefert normalerweise (player, error)
+        if isinstance(result, tuple):
+            player = result[0]
+            error = result[1] if len(result) > 1 else None
+        else:
+            player, error = result, None
+
+        if error is not None or player is None:
+            raise AudioError(str(error or "AVAudioPlayer konnte nicht erstellt werden."))
+
+        player.prepareToPlay()
+
+        try:
+            self.duration = float(player.duration())
+        except Exception:
+            self.duration = 0.0
+
+        self.player = player
+
+    def position(self):
+        return float(self.player.currentTime())
+
+    def seek(self, seconds):
+        self.player.setCurrentTime_(float(seconds))
+
+    def play(self):
+        return self.player.play() is not False
+
+    def is_playing(self):
+        return bool(self.player.isPlaying())
+
+    def pause(self):
+        self.player.pause()
+
+    def stop(self):
+        self.player.stop()
+
+    def close(self):
+        self.stop()
+
+
+class WavStream(QIODevice):
+    """
+    Liefert einer QAudioOutput die PCM-Daten einer WAV-Datei ab einer
+    Startposition – blockweise, auch stundenlange Aufnahmen werden also
+    nicht ganz geladen. Gewandelt wird in 16 Bit und in die Kanalzahl und
+    Abtastrate, die das Ausgabegerät annimmt (notfalls einfaches
+    Umtasten, z. B. 96 kHz -> 48 kHz).
+    """
+
+    # höchstens so viele Frames je Lesevorgang
+    CHUNK_FRAMES = 16384
+
+    def __init__(self, filename, output_rate, output_channels, parent=None):
+
+        super().__init__(parent)
+
+        self.wav = wave.open(filename, "rb")
+        self.rate = self.wav.getframerate()
+        self.channels = self.wav.getnchannels()
+        self.sample_width = self.wav.getsampwidth()
+        self.total_frames = self.wav.getnframes()
+
+        self.output_rate = int(output_rate)
+        self.output_channels = int(output_channels)
+
+        self.start_frame = 0
+        self.output_frames = 0
+        self.at_end = False
+
+    def seek_seconds(self, seconds):
+        """Nächster Lesevorgang beginnt bei seconds (Dateizeit)."""
+
+        self.start_frame = min(max(0, int(round(seconds * self.rate))), self.total_frames)
+        self.output_frames = 0
+        self.at_end = self.start_frame >= self.total_frames
+
+    def isSequential(self):
+        return True
+
+    def bytesAvailable(self):
+        return (0 if self.at_end else self.CHUNK_FRAMES * 2) + super().bytesAvailable()
+
+    def writeData(self, data):
+        return -1
+
+    def readData(self, max_size):
+
+        bytes_per_frame = 2 * self.output_channels
+        count = min(int(max_size) // bytes_per_frame, self.CHUNK_FRAMES)
+
+        if count <= 0 or self.at_end:
+            return b""
+
+        try:
+            frames = self._read_frames(count)
+        except (OSError, EOFError, ValueError, wave.Error) as e:
+            print("Audio error:", repr(e))
+            frames = None
+
+        if frames is None or not len(frames):
+            self.at_end = True
+            return b""
+
+        self.output_frames += len(frames)
+
+        pcm = np.clip(np.round(frames * 32767.0), -32768, 32767).astype("<i2")
+        return pcm.tobytes()
+
+    def _read_frames(self, count):
+
+        if self.output_rate == self.rate:
+            first = self.start_frame + self.output_frames
+            last = min(first + count, self.total_frames)
+            indices = None
+        else:
+            # Ausgabe-Frame k entspricht Datei-Frame k * rate / output_rate
+            k = np.arange(self.output_frames, self.output_frames + count, dtype=np.int64)
+            indices = self.start_frame + (k * self.rate) // self.output_rate
+            indices = indices[indices < self.total_frames]
+            if not len(indices):
+                return None
+            first, last = int(indices[0]), int(indices[-1]) + 1
+
+        if first >= last:
+            return None
+
+        self.wav.setpos(first)
+        frames = pcm_to_frames(
+            self.wav.readframes(last - first), self.sample_width, self.channels
+        )
+
+        if indices is not None:
+            frames = frames[np.minimum(indices - first, len(frames) - 1)]
+
+        if frames.shape[1] != self.output_channels:
+            mono = frames.mean(axis=1, keepdims=True)
+            frames = np.repeat(mono, self.output_channels, axis=1)
+
+        return frames
+
+    def close(self):
+        super().close()
+        try:
+            self.wav.close()
+        except Exception:
+            pass
+
+
+def choose_audio_format(device, rate, channels):
+    """16-Bit-PCM-Format, das das Gerät annimmt – möglichst mit rate/channels."""
+
+    def make(sample_rate, channel_count):
+        fmt = QAudioFormat()
+        fmt.setCodec("audio/pcm")
+        fmt.setSampleSize(16)
+        fmt.setSampleType(QAudioFormat.SignedInt)
+        fmt.setByteOrder(QAudioFormat.LittleEndian)
+        fmt.setSampleRate(int(sample_rate))
+        fmt.setChannelCount(int(channel_count))
+        return fmt
+
+    channels = 2 if channels >= 2 else 1
+    nearest = device.nearestFormat(make(rate, channels))
+
+    candidates = [(rate, channels), (rate, 3 - channels)]
+
+    if nearest.sampleRate() > 0 and nearest.channelCount() > 0:
+        candidates.append((nearest.sampleRate(), min(nearest.channelCount(), 2)))
+
+    for fallback in (48000, 44100):
+        candidates += [(fallback, channels), (fallback, 3 - channels)]
+
+    for sample_rate, channel_count in candidates:
+        fmt = make(sample_rate, channel_count)
+        if device.isFormatSupported(fmt):
+            return fmt
+
+    return None
+
+
+class QtAudioBackend:
+    """Wiedergabe über QtMultimedia/QAudioOutput (Linux und Windows)."""
+
+    def __init__(self, filename):
+
+        if QAudioOutput is None:
+            raise AudioError(
+                "Keine Wiedergabe möglich: QtMultimedia fehlt"
+                + (f" ({QT_MULTIMEDIA_ERROR})." if QT_MULTIMEDIA_ERROR else ".")
+            )
+
+        device = QAudioDeviceInfo.defaultOutputDevice()
+
+        if device.isNull():
+            raise AudioError("Keine Wiedergabe möglich: kein Audioausgabegerät gefunden.")
+
+        try:
+            with wave.open(filename, "rb") as wav:
+                rate = wav.getframerate()
+                channels = wav.getnchannels()
+                frames = wav.getnframes()
+        except (OSError, EOFError, wave.Error) as e:
+            raise AudioError(f"WAV-Datei kann nicht gelesen werden ({e}).")
+
+        fmt = choose_audio_format(device, rate, channels)
+
+        if fmt is None:
+            raise AudioError(
+                f"Das Audiogerät „{device.deviceName()}“ unterstützt kein passendes Format."
+            )
+
+        self.duration = frames / rate if rate else 0.0
+        self.bytes_per_second = fmt.sampleRate() * fmt.channelCount() * 2
+
+        self.stream = WavStream(filename, fmt.sampleRate(), fmt.channelCount())
+        self.stream.open(QIODevice.ReadOnly)
+
+        self.output = QAudioOutput(device, fmt)
+
+        self.offset = 0.0
+        self.state = "stopped"
+
+    def position(self):
+
+        if self.state == "stopped":
+            return self.offset
+
+        # verarbeitete Daten abzüglich dessen, was noch im Puffer wartet
+        processed = self.output.processedUSecs() / 1e6
+        buffered = max(0, self.output.bufferSize() - self.output.bytesFree())
+        played = max(0.0, processed - buffered / self.bytes_per_second)
+
+        return self.offset + played
+
+    def seek(self, seconds):
+        """Neue Position; eine laufende Wiedergabe hält an (danach play())."""
+
+        self.output.stop()
+        self.state = "stopped"
+
+        self.offset = min(max(0.0, float(seconds)), self.duration)
+        self.stream.seek_seconds(self.offset)
+
+    def play(self):
+
+        if self.state == "playing":
+            return True
+
+        self.output.start(self.stream)
+
+        if self.output.error() != QAudio.NoError or self.output.state() == QAudio.StoppedState:
+            self.output.stop()
+            self.state = "stopped"
+            return False
+
+        self.state = "playing"
+        return True
+
+    def is_playing(self):
+
+        if self.state != "playing":
+            return False
+
+        state = self.output.state()
+
+        if state == QAudio.StoppedState:
+            return False
+
+        # Dateiende erreicht und Puffer leer gespielt
+        return not (state == QAudio.IdleState and self.stream.at_end)
+
+    def pause(self):
+        """Anhalten, Position bleibt erhalten (play() setzt dort fort)."""
+
+        if self.state == "playing":
+            self.seek(self.position())
+
+    def stop(self):
+        self.output.stop()
+        self.state = "stopped"
+
+    def close(self):
+        self.stop()
+        self.stream.close()
+
+
+def create_audio_backend(filename):
+    """Backend für die Plattform: AVFoundation (macOS), sonst QtMultimedia."""
+
+    if AVAudioPlayer is not None and NSURL is not None:
+        return AVFoundationBackend(filename)
+
+    return QtAudioBackend(filename)
+
+
+# ============================================================
+# AudioPlayer: Ausschnitt einer Datei abspielen
+# ============================================================
+
+class SegmentAudioPlayer(QObject):
+    """
+    Spielt einen Ausschnitt einer Audiodatei ab (Backend siehe
+    create_audio_backend).
 
     Der Player wird pro Datei zwischengespeichert: Liegen mehrere
     Erkennungen in derselben WAV-Datei, wird sie nicht jedes Mal
@@ -1280,15 +1679,15 @@ class NativeAudioPlayer(QObject):
 
     Das Signal stateChanged(bool) meldet, ob gerade abgespielt wird –
     auch wenn die Wiedergabe am Segmentende von selbst stoppt.
-
-    Hinweis: Bei PyObjC sind duration und currentTime Methoden,
-    also duration() / currentTime() statt duration / currentTime.
+    errorOccurred(str) meldet, warum eine Wiedergabe nicht startet.
     """
 
     stateChanged = pyqtSignal(bool)
 
     # Abspielposition in Sekunden (Dateizeit), -1 wenn nichts läuft
     positionChanged = pyqtSignal(float)
+
+    errorOccurred = pyqtSignal(str)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -1323,6 +1722,10 @@ class NativeAudioPlayer(QObject):
         """Loop auch während einer laufenden Wiedergabe ein-/ausschalten."""
         self.loop = bool(loop)
 
+    def _error(self, message):
+        print("Audio error:", message)
+        self.errorOccurred.emit(str(message))
+
     def _load(self, filename):
         """Lädt die Datei, falls sie nicht bereits geladen ist."""
 
@@ -1332,33 +1735,18 @@ class NativeAudioPlayer(QObject):
         self.release()
 
         if not os.path.exists(filename):
-            print("Audio file not found:", filename)
+            self._error(f"Audiodatei nicht gefunden: {filename}")
             return False
-
-        url = NSURL.fileURLWithPath_(filename)
-        result = AVAudioPlayer.alloc().initWithContentsOfURL_error_(url, None)
-
-        # PyObjC liefert normalerweise (player, error)
-        if isinstance(result, tuple):
-            player = result[0]
-            error = result[1] if len(result) > 1 else None
-        else:
-            player, error = result, None
-
-        if error is not None or player is None:
-            print("Audio error:", error or "AVAudioPlayer konnte nicht erstellt werden.")
-            return False
-
-        player.prepareToPlay()
 
         try:
-            duration = float(player.duration())
-        except Exception:
-            duration = 0.0
+            player = create_audio_backend(filename)
+        except AudioError as e:
+            self._error(str(e))
+            return False
 
         self.player = player
         self.filename = filename
-        self.duration = duration
+        self.duration = float(player.duration or 0.0)
 
         return True
 
@@ -1392,24 +1780,24 @@ class NativeAudioPlayer(QObject):
                 end = min(end, self.duration)
 
             if end <= start:
-                print("Audio error: Ungültiger Wiedergabebereich.")
+                self._error("Ungültiger Wiedergabebereich.")
                 return False
 
             self.start_offset = start
             self.end_offset = end
             self.loop = bool(loop)
 
-            self.player.setCurrentTime_(start)
+            self.player.seek(start)
 
-            if self.player.play() is False:
-                print("Audio error: AVAudioPlayer.play() fehlgeschlagen.")
+            if not self.player.play():
+                self._error("Wiedergabe konnte nicht gestartet werden.")
                 return False
 
             self.timer.start()
             return True
 
         except Exception as e:
-            print("Audio error:", repr(e))
+            self._error(repr(e))
             self.release()
             return False
 
@@ -1423,15 +1811,15 @@ class NativeAudioPlayer(QObject):
 
             # Segmentende erreicht – oder der Player hat am Dateiende
             # selbst gestoppt (dann springt currentTime auf 0 zurück).
-            position = float(self.player.currentTime())
-            finished = not self.player.isPlaying() or position >= self.end_offset
+            position = float(self.player.position())
+            finished = not self.player.is_playing() or position >= self.end_offset
 
             if not finished:
                 self.positionChanged.emit(position)
                 return
 
             if self.loop:
-                self.player.setCurrentTime_(self.start_offset)
+                self.player.seek(self.start_offset)
                 self.player.play()
                 self.positionChanged.emit(self.start_offset)
             else:
@@ -1466,7 +1854,7 @@ class NativeAudioPlayer(QObject):
 
         if self.player is not None:
             try:
-                self.player.stop()
+                self.player.close()
             except Exception:
                 pass
 
@@ -1517,8 +1905,8 @@ def save_figure_png(parent, figure, default_name, dialog_title, bbox_inches="tig
 # Spektrogramm
 # ============================================================
 
-def pcm_to_float(data, sample_width, channels):
-    """PCM-Rohdaten aus dem wave-Modul -> Mono-Array (float32, -1 … 1)."""
+def pcm_to_frames(data, sample_width, channels):
+    """PCM-Rohdaten aus dem wave-Modul -> Array [Frames × Kanäle] (float32, -1 … 1)."""
 
     if sample_width == 1:
         # 8 Bit ist vorzeichenlos
@@ -1538,11 +1926,18 @@ def pcm_to_float(data, sample_width, channels):
     else:
         raise ValueError(f"{8 * sample_width}-Bit-Audio wird nicht unterstützt.")
 
-    if channels > 1:
-        samples = samples[: len(samples) - len(samples) % channels]
-        samples = samples.reshape(-1, channels).mean(axis=1)
+    channels = max(1, int(channels))
+    samples = samples[: len(samples) - len(samples) % channels]
 
-    return samples / scale
+    return samples.reshape(-1, channels) / scale
+
+
+def pcm_to_float(data, sample_width, channels):
+    """PCM-Rohdaten aus dem wave-Modul -> Mono-Array (float32, -1 … 1)."""
+
+    frames = pcm_to_frames(data, sample_width, channels)
+
+    return frames[:, 0] if frames.shape[1] == 1 else frames.mean(axis=1)
 
 
 def read_wav_excerpt(filename, start, end):
@@ -2649,8 +3044,9 @@ def http_get(url, output_path=None, timeout=30):
     GET-Anfrage -> (HTTP-Status, Inhalt). Mit output_path wird der Inhalt in
     die Datei geschrieben (Rückgabe dann b"").
 
-    Bevorzugt das curl von macOS: Es nutzt die Zertifikate des Systems, die
-    einer python.org-Installation ohne „Install Certificates“ fehlen. Die URL
+    Bevorzugt curl (macOS, Windows 10+ und die meisten Linux-Systeme): Es
+    nutzt die Zertifikate des Systems, die z. B. einer python.org-Installation
+    unter macOS ohne „Install Certificates“ fehlen. Die URL
     (mit API-Schlüssel) geht über stdin, damit sie nicht in der Prozessliste
     auftaucht.
     """
@@ -2679,6 +3075,7 @@ def http_get(url, output_path=None, timeout=30):
                 input=f'url = "{url}"\n'.encode("utf-8"),
                 capture_output=True,
                 timeout=timeout + 15,
+                **SUBPROCESS_OPTIONS,
             )
         except (OSError, subprocess.SubprocessError) as e:
             raise ReferenceLoadError(f"Keine Verbindung zu xeno-canto ({e}).")
@@ -2777,7 +3174,9 @@ def convert_to_wav(source, target):
         )
 
     try:
-        process = subprocess.run(command, capture_output=True, timeout=180)
+        process = subprocess.run(
+            command, capture_output=True, timeout=180, **SUBPROCESS_OPTIONS
+        )
     except (OSError, subprocess.SubprocessError) as e:
         raise ReferenceLoadError(f"Umwandlung der Referenz fehlgeschlagen ({e}).")
 
@@ -2789,7 +3188,12 @@ def convert_to_wav(source, target):
 
 
 def reference_cache_directory():
-    """~/Library/Caches/birdnet_qt_player/xeno-canto (macOS)."""
+    """
+    Zwischenspeicher für Referenzrufe:
+    macOS ~/Library/Caches/birdnet_qt_player/xeno-canto,
+    Linux ~/.cache/birdnet_qt_player/xeno-canto,
+    Windows %LOCALAPPDATA%\\cache\\birdnet_qt_player\\xeno-canto.
+    """
 
     base = QStandardPaths.writableLocation(QStandardPaths.GenericCacheLocation)
 
@@ -4895,11 +5299,11 @@ class BirdNETPlayer(QMainWindow):
         self.review_save_failed = False
         self.review_save_error_shown = False
 
-        self.audio = NativeAudioPlayer(self)
+        self.audio = SegmentAudioPlayer(self)
 
         # Referenzruf (xeno-canto): eigener Player, damit die WAV-Datei der
         # Erkennung geladen bleibt
-        self.reference_audio = NativeAudioPlayer(self)
+        self.reference_audio = SegmentAudioPlayer(self)
         self.reference_signals = ReferenceSignals(self)
         self.reference_signals.done.connect(self.reference_result)
         self.reference_busy = False
@@ -5299,6 +5703,8 @@ class BirdNETPlayer(QMainWindow):
 
         self.audio.stateChanged.connect(self.update_transport_buttons)
         self.reference_audio.stateChanged.connect(self.update_transport_buttons)
+        self.audio.errorOccurred.connect(self.show_audio_error)
+        self.reference_audio.errorOccurred.connect(self.show_audio_error)
         self.update_transport_buttons()
 
         # Gespeicherte Spektrogramm-Einstellungen
@@ -5348,7 +5754,7 @@ class BirdNETPlayer(QMainWindow):
         self.current_file_label.setTextInteractionFlags(Qt.TextBrowserInteraction)
         self.current_file_label.setOpenExternalLinks(False)
         self.current_file_label.linkActivated.connect(self.file_link_clicked)
-        self.current_file_label.setToolTip("Klicken, um die Datei im Finder anzuzeigen")
+        self.current_file_label.setToolTip(f"Klicken, um die Datei im {FILE_MANAGER_NAME} anzuzeigen")
         main_layout.addWidget(self.current_file_label)
 
         # Status
@@ -6434,7 +6840,8 @@ class BirdNETPlayer(QMainWindow):
         if not self.api_key():
             self.reference_requested = None
             self.show_reference_message(
-                "Für Referenzrufe fehlt der xeno-canto-API-Schlüssel – über „🔑“ eintragen."
+                "Für Referenzrufe fehlt der xeno-canto-API-Schlüssel – über "
+                f"{KEY_BUTTON_REFERENCE} eintragen."
             )
             return
 
@@ -6601,15 +7008,18 @@ class BirdNETPlayer(QMainWindow):
             self.spectrogram.set_reference_position(seconds)
 
     # --------------------------------------------------------
-    # Finder-Link
+    # Link zur Datei (Finder / Explorer / Dateimanager)
     # --------------------------------------------------------
+
+    def show_audio_error(self, message):
+        self.status_label.setText(f"Wiedergabe: {message}")
 
     def file_link_clicked(self, _link):
 
         if self.current_file_path:
-            self.open_file_in_finder(self.current_file_path)
+            self.open_file_in_file_manager(self.current_file_path)
 
-    def open_file_in_finder(self, filename):
+    def open_file_in_file_manager(self, filename):
 
         if not filename:
             return
@@ -6623,9 +7033,11 @@ class BirdNETPlayer(QMainWindow):
             return
 
         try:
-            subprocess.Popen(["open", "-R", filename])
+            reveal_in_file_manager(filename)
         except Exception as e:
-            QMessageBox.warning(self, "Finder konnte nicht geöffnet werden", str(e))
+            QMessageBox.warning(
+                self, f"{FILE_MANAGER_NAME} konnte nicht geöffnet werden", str(e)
+            )
 
     # --------------------------------------------------------
     # Diagramm erstellen
@@ -7100,15 +7512,17 @@ class BirdNETPlayer(QMainWindow):
             box.setWindowTitle("Export")
             box.setIcon(QMessageBox.Warning if errors or cancelled else QMessageBox.Information)
             box.setText("\n".join(lines))
-            finder_button = box.addButton("Im Finder zeigen", QMessageBox.ActionRole)
+            finder_button = box.addButton(f"Im {FILE_MANAGER_NAME} zeigen", QMessageBox.ActionRole)
             box.addButton(QMessageBox.Ok)
             box.exec_()
 
             if box.clickedButton() == finder_button:
                 try:
-                    subprocess.Popen(["open", target_directory])
+                    open_folder(target_directory)
                 except Exception as e:
-                    QMessageBox.warning(self, "Finder konnte nicht geöffnet werden", str(e))
+                    QMessageBox.warning(
+                        self, f"{FILE_MANAGER_NAME} konnte nicht geöffnet werden", str(e)
+                    )
 
             self.status_label.setText(
                 f"Export: {copied} Dateien nach {target_directory} kopiert."
@@ -7146,6 +7560,12 @@ class BirdNETPlayer(QMainWindow):
 # ============================================================
 
 def main():
+
+    # Windows/Linux: Skalierung bei hochauflösenden Bildschirmen (macOS macht
+    # das selbst); muss vor dem Erzeugen der QApplication gesetzt werden
+    if not IS_MACOS:
+        QApplication.setAttribute(Qt.AA_EnableHighDpiScaling, True)
+        QApplication.setAttribute(Qt.AA_UseHighDpiPixmaps, True)
 
     app = QApplication(sys.argv)
     window = BirdNETPlayer()

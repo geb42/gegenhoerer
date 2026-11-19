@@ -83,12 +83,12 @@ def test_spectrogram_and_playback(bp, player, examples):
     assert (player.audio.start_offset, player.audio.end_offset) == (26.0, 30.0)
 
     # Abspiellinie folgt der Position
-    player.audio.player.setCurrentTime_(28.5)
+    player.audio.player.seek(28.5)
     player.audio.check_playback()
     assert player.spectrogram.position_line.get_visible()
 
     # Am Segmentende stoppt die Wiedergabe
-    player.audio.player.setCurrentTime_(30.0)
+    player.audio.player.seek(30.0)
     player.audio.check_playback()
     assert not player.audio.is_playing()
 

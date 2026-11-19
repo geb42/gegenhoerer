@@ -1,11 +1,11 @@
 """
 Gemeinsame Vorbereitung der Tests.
 
-- Die Tests laufen ohne Bildschirm (QT_QPA_PLATFORM=offscreen) und auch
-  ohne macOS: Fehlen die PyObjC-Module (Foundation, AVFoundation), werden
-  Platzhalter eingesetzt.
+- Die Tests laufen ohne Bildschirm (QT_QPA_PLATFORM=offscreen) unter
+  macOS, Linux und Windows.
 - Die Wiedergabe ist in den Oberflächen-Tests immer ein stiller
-  Platzhalter – auch auf dem Mac spielt also nichts ab.
+  Platzhalter (statt AVFoundation bzw. QtMultimedia) – es spielt also
+  nichts ab, ein Audiogerät ist nicht nötig.
 - Einstellungen und Zwischenspeicher landen in einem temporären Ordner,
   nicht in den echten Einstellungen des Players.
 - Die Beispiel-CSVs werden in einen temporären Ordner kopiert, ihre
@@ -14,11 +14,9 @@ Gemeinsame Vorbereitung der Tests.
   dem die Originalaufnahmen unter den Pfaden aus der CSV liegen.
 """
 
-import importlib
 import os
 import shutil
 import sys
-import types
 import wave
 
 import pytest
@@ -35,47 +33,33 @@ MOTTE1_CSV = os.path.join("Card 1", "Motte 1 BirdNET_CombinedTable.csv")
 MOTTE2_CSV = os.path.join("Card 2", "Motte 2 BirdNET_CombinedTable.csv")
 
 
-class FakeNSURL:
-    @staticmethod
-    def fileURLWithPath_(path):
-        return path
-
-
 class SilentAudioPlayer:
-    """Platzhalter für AVAudioPlayer: merkt sich nur Position und Zustand."""
+    """
+    Platzhalter für das Wiedergabe-Backend (create_audio_backend):
+    merkt sich nur Position und Zustand, spielt nichts ab.
+    """
 
     instances = []
 
-    @classmethod
-    def alloc(cls):
-        return cls()
-
-    def initWithContentsOfURL_error_(self, path, _error):
+    def __init__(self, path):
         self.path = path
-        self.position = 0.0
+        self.position_seconds = 0.0
         self.playing = False
         with wave.open(path, "rb") as wav:
-            self._duration = wav.getnframes() / wav.getframerate()
+            self.duration = wav.getnframes() / wav.getframerate()
         SilentAudioPlayer.instances.append(self)
-        return self, None
 
-    def prepareToPlay(self):
-        pass
+    def position(self):
+        return self.position_seconds
 
-    def duration(self):
-        return self._duration
-
-    def currentTime(self):
-        return self.position
-
-    def setCurrentTime_(self, seconds):
-        self.position = float(seconds)
+    def seek(self, seconds):
+        self.position_seconds = float(seconds)
 
     def play(self):
         self.playing = True
         return True
 
-    def isPlaying(self):
+    def is_playing(self):
         return self.playing
 
     def pause(self):
@@ -84,18 +68,8 @@ class SilentAudioPlayer:
     def stop(self):
         self.playing = False
 
-
-try:
-    importlib.import_module("Foundation")
-    importlib.import_module("AVFoundation")
-except ImportError:
-    for name, attribute, value in (
-        ("Foundation", "NSURL", FakeNSURL),
-        ("AVFoundation", "AVAudioPlayer", SilentAudioPlayer),
-    ):
-        module = types.ModuleType(name)
-        setattr(module, attribute, value)
-        sys.modules[name] = module
+    def close(self):
+        self.playing = False
 
 
 @pytest.fixture(scope="session")
@@ -174,8 +148,7 @@ def player(bp, qapp, monkeypatch, tmp_path, messages):
     monkeypatch.setattr(
         bp, "QSettings", lambda *args, **kwargs: QSettings(settings_file, QSettings.IniFormat)
     )
-    monkeypatch.setattr(bp, "AVAudioPlayer", SilentAudioPlayer)
-    monkeypatch.setattr(bp, "NSURL", FakeNSURL)
+    monkeypatch.setattr(bp, "create_audio_backend", SilentAudioPlayer)
     monkeypatch.setattr(
         bp, "reference_cache_directory", lambda: str(tmp_path / "cache" / "xeno-canto")
     )
