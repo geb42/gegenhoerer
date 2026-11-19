@@ -34,18 +34,30 @@ starten; beim Abspielen einer fehlenden Datei wird ebenfalls nachgefragt.
 
 ## Erkennungen prüfen
 
-Jede Erkennung lässt sich beim Durchhören bewerten, per Taste in der Tabelle
-oder über die Buttons unter der Tabelle:
+Jede Erkennung lässt sich beim Durchhören bewerten. Alle Tasten liegen für die
+linke Hand auf der Grundreihe, der Daumen auf der Leertaste – die Hand muss
+nicht wandern (QWERTZ und QWERTY gleich):
 
-| Taste | Prüfung      | Bedeutung                                                  |
-|-------|--------------|------------------------------------------------------------|
-| B     | ✔ bestätigt  | Die von BirdNET angegebene Art ist im Ausschnitt zu hören. |
-| F     | ✘ falsch     | Die angegebene Art ist nicht zu hören (Fehlbestimmung).    |
-| U     | ? unsicher   | Nicht eindeutig zuzuordnen.                                |
-| ⌫     | (leer)       | Prüfstatus entfernen.                                      |
+```
+  A          S           D           F          G
+  ← zurück   ✔ sicher    ? unsicher  ✘ falsch   → weiter
 
-Nach dem Bewerten springt der Player zur nächsten Erkennung und spielt sie ab
-(abschaltbar über „Danach nächste Erkennung“).
+              [         Leertaste: ▶ / ■         ]
+```
+
+| Taste      | Aktion                                                                 |
+|------------|------------------------------------------------------------------------|
+| S          | ✔ **bestätigt** – die von BirdNET angegebene Art ist zu hören          |
+| D          | ? **unsicher** – nicht eindeutig zuzuordnen                            |
+| F          | ✘ **falsch** – die angegebene Art ist nicht zu hören (Fehlbestimmung)  |
+| A / G      | vorherige / nächste Erkennung abspielen (wie ↑ / ↓)                    |
+| Leertaste  | aktuelle Erkennung abspielen bzw. stoppen                              |
+| ⌫          | Prüfstatus entfernen                                                   |
+
+Nach S, D oder F springt der Player zur nächsten Erkennung und spielt sie ab
+(abschaltbar über „Danach nächste Erkennung“). Im Normalfall reicht also eine
+Taste pro Erkennung. Andere Buchstaben lösen nichts aus, damit ein Vertipper
+nicht in eine andere Zeile springt.
 
 - **Korrigierte Art** und **Notiz** per Doppelklick bearbeiten. Wird eine
   andere Art eingetragen, gilt eine noch ungeprüfte Erkennung als „falsch“.
@@ -60,3 +72,21 @@ wissenschaftlichen Artnamen. Sie bleibt also erhalten, wenn die WAV-Dateien
 verschoben werden. Gespeicherte Prüfungen, die zu keiner Erkennung mehr passen
 (z. B. nach einer neuen BirdNET-Analyse mit anderen Pfaden), bleiben in der
 Prüfdatei erhalten.
+
+## Diagramm
+
+„📊 Diagramm“ öffnet die Diagramm-Einstellungen; im Diagrammfenster lassen
+sie sich über „Einstellungen …“ ändern, „Aktualisieren“ übernimmt neue
+Prüfungen. Die Einstellungen werden gespeichert.
+
+- **Arten** – mit Suchfeld; abgewählte Arten (z. B. Motor, Siren) bleiben
+  auch für andere CSV-Dateien abgewählt.
+- **Prüfung** – welche Erkennungen zählen; Standard: alles außer „falsch“.
+- **Korrigierte Art übernehmen** – Erkennungen mit korrigierter Art zählen für
+  die korrigierte Art; „falsch“ mit korrigierter Art gilt dabei als bestätigt.
+- **Mindest-Confidence** – gilt nicht für bestätigte Erkennungen.
+- **Zeitachse** – Datum und Uhrzeit oder nur Uhrzeit, alle Nächte übereinander
+  (12–12 Uhr), um die nächtliche Rufaktivität zu vergleichen.
+- **Artnamen** – deutsch oder deutsch und wissenschaftlich (kursiv),
+  optional mit Anzahl der Erkennungen.
+- **Titel** – leer lassen für ein Diagramm ohne Titel.

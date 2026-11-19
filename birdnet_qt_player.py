@@ -20,11 +20,15 @@ from PyQt5.QtCore import (
 )
 from PyQt5.QtGui import QColor
 from PyQt5.QtWidgets import (
+    QAction,
     QApplication,
     QCheckBox,
     QComboBox,
     QDialog,
+    QDoubleSpinBox,
     QFileDialog,
+    QFormLayout,
+    QGroupBox,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -36,6 +40,7 @@ from PyQt5.QtWidgets import (
     QPushButton,
     QStyledItemDelegate,
     QTableView,
+    QToolBar,
     QVBoxLayout,
     QWidget,
 )
@@ -97,13 +102,26 @@ REVIEW_SORT_ORDER = {
     STATUS_REJECTED: 3,
 }
 
-# Tastenkürzel in der Tabelle
+# Tastenkürzel in der Tabelle – linke Hand auf der Grundreihe, Daumen auf
+# der Leertaste (auf QWERTZ und QWERTY gleich):
+#
+#   A          S          D          F          G
+#   ← zurück   ✔ sicher   ? unsicher ✘ falsch   → weiter
+#
+#   Leertaste: abspielen / stoppen
 REVIEW_KEYS = {
-    Qt.Key_B: STATUS_CONFIRMED,
+    Qt.Key_S: STATUS_CONFIRMED,
+    Qt.Key_D: STATUS_UNCERTAIN,
     Qt.Key_F: STATUS_REJECTED,
-    Qt.Key_U: STATUS_UNCERTAIN,
     Qt.Key_Backspace: STATUS_NONE,
     Qt.Key_Delete: STATUS_NONE,
+}
+
+NAVIGATION_KEYS = {
+    Qt.Key_Up: -1,
+    Qt.Key_A: -1,
+    Qt.Key_Down: 1,
+    Qt.Key_G: 1,
 }
 
 # Prüfdatei neben der CSV: "<CSV-Name>.pruefung.csv"
@@ -509,7 +527,7 @@ class PandasModel(QAbstractTableModel):
 
         if orientation == Qt.Horizontal and role == Qt.ToolTipRole:
             if section == self._status:
-                return "B = bestätigt, F = falsch, U = unsicher, ⌫ = zurücksetzen"
+                return "S = bestätigt, D = unsicher, F = falsch, ⌫ = zurücksetzen"
             if section in self._editable:
                 return "Doppelklick zum Bearbeiten"
             return None
@@ -612,6 +630,7 @@ class BirdNETTableView(QTableView):
 
     rowActivated = pyqtSignal(int)
     reviewKeyPressed = pyqtSignal(str)
+    playToggleRequested = pyqtSignal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -637,41 +656,57 @@ class BirdNETTableView(QTableView):
         )
         self.scrollTo(index, QTableView.PositionAtCenter)
 
+    def keyboardSearch(self, search):
+        # Abgeschaltet: Ein vertippter Buchstabe soll nicht in eine andere
+        # Zeile springen, während die linke Hand auf den Tastenkürzeln liegt.
+        pass
+
+    def move_current(self, step):
+        """Eine Zeile vor/zurück und abspielen."""
+
+        model = self.model()
+
+        if model is None or model.rowCount() == 0:
+            return
+
+        current = self.currentIndex()
+
+        if current.isValid():
+            row = min(max(current.row() + step, 0), model.rowCount() - 1)
+            if row == current.row():
+                return
+        else:
+            row = 0
+
+        self.select_row(row)
+        self.rowActivated.emit(row)
+
     def keyPressEvent(self, event):
 
         key = event.key()
-        model = self.model()
 
-        status = REVIEW_KEYS.get(key)
         modifiers = event.modifiers() & (
             Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier
         )
 
-        if status is not None and not modifiers:
+        if modifiers:
+            super().keyPressEvent(event)
+            return
+
+        status = REVIEW_KEYS.get(key)
+
+        if status is not None:
             self.reviewKeyPressed.emit(status)
             return
 
-        if key in (Qt.Key_Up, Qt.Key_Down):
+        step = NAVIGATION_KEYS.get(key)
 
-            current = self.currentIndex()
+        if step is not None:
+            self.move_current(step)
+            return
 
-            if model is None or not current.isValid():
-                super().keyPressEvent(event)
-                return
-
-            row_count = model.rowCount()
-
-            if row_count == 0:
-                return
-
-            step = -1 if key == Qt.Key_Up else 1
-            row = min(max(current.row() + step, 0), row_count - 1)
-
-            if row == current.row():
-                return
-
-            self.select_row(row)
-            self.rowActivated.emit(row)
+        if key == Qt.Key_Space:
+            self.playToggleRequested.emit()
             return
 
         if key in (Qt.Key_Return, Qt.Key_Enter):
@@ -822,6 +857,10 @@ class NativeAudioPlayer:
             print("Playback error:", repr(e))
             self.release()
 
+    def is_playing(self):
+        # Der Timer läuft genau so lange, wie ein Segment abgespielt wird
+        return self.timer.isActive()
+
     def stop(self):
         """Stoppt die Wiedergabe, behält die Datei aber geladen."""
 
@@ -850,65 +889,391 @@ class NativeAudioPlayer:
 
 
 # ============================================================
-# Artenauswahl für Diagramm
+# Diagramm: Einstellungen und Datenauswahl
 # ============================================================
 
-class SpeciesSelectionDialog(QDialog):
+_GERMAN_SORT = str.maketrans({"ä": "a", "ö": "o", "ü": "u"})
 
-    def __init__(self, species, parent=None):
+
+def german_sort_key(text):
+    """Alphabetisch mit Umlauten wie Grundbuchstaben (Ä wie A)."""
+    return str(text).casefold().translate(_GERMAN_SORT)
+
+
+# Reihenfolge und Bezeichnung der Prüfstatus im Dialog
+STATUS_LABELS = {
+    STATUS_CONFIRMED: "bestätigt",
+    STATUS_UNCERTAIN: "unsicher",
+    STATUS_NONE: "ungeprüft",
+    STATUS_REJECTED: "falsch",
+}
+
+CHART_COLUMNS = [
+    "Common name",
+    "Scientific name",
+    "Confidence",
+    "Start (s)",
+    "File datetime",
+    REVIEW_COLUMN,
+    CORRECTED_COLUMN,
+]
+
+# Bezugsdatum für die Darstellung „alle Nächte übereinander“
+NIGHT_BASE = pd.Timestamp("2000-01-01")
+
+
+class ChartSettings:
+    """Einstellungen für das Diagramm; werden in QSettings gespeichert."""
+
+    TIME_AXES = {
+        "datetime": "Datum und Uhrzeit",
+        "night": "Uhrzeit – alle Nächte übereinander (12–12 Uhr)",
+    }
+
+    NAME_STYLES = {
+        "common": "deutsch",
+        "both": "deutsch und wissenschaftlich",
+    }
+
+    def __init__(self):
+        self.statuses = {STATUS_CONFIRMED, STATUS_UNCERTAIN, STATUS_NONE}
+        self.use_corrected = True
+        self.min_confidence = 0.0
+        self.time_axis = "datetime"
+        self.names = "common"
+        self.show_counts = False
+        self.title = "BirdNET – Rufaktivität"
+        # Abgewählte Arten bleiben für alle CSV-Dateien abgewählt
+        self.excluded_species = set()
+
+    @classmethod
+    def load(cls, qsettings):
+
+        settings = cls()
+
+        def get(key, kind):
+            key = "chart/" + key
+            if not qsettings.contains(key):
+                return None
+            try:
+                return qsettings.value(key, type=kind)
+            except TypeError:
+                return None
+
+        labels = {label: status for status, label in STATUS_LABELS.items()}
+        statuses = get("statuses", str)
+
+        if statuses is not None:
+            parsed = {labels[t] for t in statuses.split(",") if t in labels}
+            if parsed:
+                settings.statuses = parsed
+
+        for attribute, kind in (
+            ("use_corrected", bool),
+            ("min_confidence", float),
+            ("show_counts", bool),
+            ("title", str),
+        ):
+            value = get(attribute, kind)
+            if value is not None:
+                setattr(settings, attribute, value)
+
+        time_axis = get("time_axis", str)
+        if time_axis in cls.TIME_AXES:
+            settings.time_axis = time_axis
+
+        names = get("names", str)
+        if names in cls.NAME_STYLES:
+            settings.names = names
+
+        excluded = get("excluded_species", str)
+        if excluded:
+            settings.excluded_species = set(excluded.split("\n"))
+
+        return settings
+
+    def save(self, qsettings):
+
+        qsettings.setValue(
+            "chart/statuses",
+            ",".join(STATUS_LABELS[s] for s in STATUS_LABELS if s in self.statuses),
+        )
+        qsettings.setValue("chart/use_corrected", self.use_corrected)
+        qsettings.setValue("chart/min_confidence", float(self.min_confidence))
+        qsettings.setValue("chart/time_axis", self.time_axis)
+        qsettings.setValue("chart/names", self.names)
+        qsettings.setValue("chart/show_counts", self.show_counts)
+        qsettings.setValue("chart/title", self.title)
+        qsettings.setValue(
+            "chart/excluded_species", "\n".join(sorted(self.excluded_species))
+        )
+
+
+def chart_detections(df, settings):
+    """
+    Erkennungen für das Diagramm nach den Einstellungen auswählen.
+
+    - Korrigierte Art übernehmen: Die Erkennung zählt für die korrigierte Art;
+      eine als „falsch“ markierte Erkennung mit korrigierter Art gilt dabei
+      als bestätigt (die tatsächliche Art wurde ja bestimmt).
+    - Die Mindest-Confidence gilt nicht für bestätigte Erkennungen.
+
+    Rückgabe: DataFrame mit den Spalten "species" und "time".
+    """
+
+    species = df["Common name"].fillna("").astype(str)
+    status = df[REVIEW_COLUMN]
+
+    if settings.use_corrected:
+        corrected = df[CORRECTED_COLUMN]
+        has_corrected = corrected != ""
+        species = species.where(~has_corrected, corrected)
+        status = status.where(
+            ~(has_corrected & (status == STATUS_REJECTED)), STATUS_CONFIRMED
+        )
+
+    times = (
+        pd.to_datetime(df["File datetime"], errors="coerce")
+        + pd.to_timedelta(df["Start (s)"], unit="s")
+    )
+
+    confident = df["Confidence"].fillna(0) >= settings.min_confidence
+
+    mask = (
+        status.isin(settings.statuses)
+        & ~species.isin(settings.excluded_species)
+        & (species != "")
+        & (confident | (status == STATUS_CONFIRMED))
+        & times.notna()
+    )
+
+    return pd.DataFrame({"species": species[mask], "time": times[mask]})
+
+
+def fold_to_night(times):
+    """Nur die Uhrzeit, Nacht durchgehend von 12 Uhr bis 12 Uhr."""
+
+    seconds = (times - times.dt.normalize()).dt.total_seconds()
+    seconds = seconds.where(seconds >= 12 * 3600, seconds + 24 * 3600)
+
+    return NIGHT_BASE + pd.to_timedelta(seconds, unit="s")
+
+
+def italic(text):
+    """Kursiv über Mathtext (gleiche Schriftfamilie wie der übrige Text)."""
+
+    if re.fullmatch(r"[A-Za-z][A-Za-z .]*", text):
+        return r"$\mathit{" + text.replace(" ", r"\ ") + "}$"
+
+    return text
+
+
+# ============================================================
+# Dialog: Diagramm-Einstellungen
+# ============================================================
+
+class ChartSettingsDialog(QDialog):
+
+    def __init__(self, species, settings, parent=None, accept_text="Diagramm erstellen"):
         super().__init__(parent)
 
-        self.setWindowTitle("Arten für Diagramm auswählen")
-        self.resize(420, 500)
+        self.setWindowTitle("Diagramm-Einstellungen")
+        self.resize(760, 560)
+
+        self.species = list(species)
+        self.settings = settings
 
         layout = QVBoxLayout(self)
+        columns = QHBoxLayout()
+        layout.addLayout(columns)
 
-        layout.addWidget(QLabel(
-            "Bitte wähle die Arten aus, die im Diagramm dargestellt werden:"
-        ))
+        # ---------------- Arten ----------------
+        species_box = QGroupBox("Arten")
+        species_layout = QVBoxLayout(species_box)
+
+        self.species_search = QLineEdit()
+        self.species_search.setPlaceholderText("Art suchen …")
+        self.species_search.setClearButtonEnabled(True)
+        self.species_search.textChanged.connect(self._filter_species)
+        species_layout.addWidget(self.species_search)
 
         self.list_widget = QListWidget()
-        layout.addWidget(self.list_widget)
+        species_layout.addWidget(self.list_widget)
 
-        for name in species:
+        for name in self.species:
             item = QListWidgetItem(name)
             item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
-            item.setCheckState(Qt.Checked)
+            item.setCheckState(
+                Qt.Unchecked if name in settings.excluded_species else Qt.Checked
+            )
             self.list_widget.addItem(item)
 
         select_all = QPushButton("Alle")
         select_none = QPushButton("Keine")
-        cancel_button = QPushButton("Abbrechen")
-        ok_button = QPushButton("Diagramm erstellen")
-        ok_button.setDefault(True)
-
         select_all.clicked.connect(lambda: self._set_all(Qt.Checked))
         select_none.clicked.connect(lambda: self._set_all(Qt.Unchecked))
+
+        species_buttons = QHBoxLayout()
+        species_buttons.addWidget(select_all)
+        species_buttons.addWidget(select_none)
+        species_buttons.addStretch()
+        species_layout.addLayout(species_buttons)
+
+        species_layout.addWidget(self._hint(
+            "„Alle“ / „Keine“ gelten für die angezeigten Arten.\n"
+            "Abgewählte Arten bleiben auch für andere CSV-Dateien abgewählt."
+        ))
+
+        columns.addWidget(species_box, 1)
+
+        right = QVBoxLayout()
+        columns.addLayout(right, 1)
+
+        # ---------------- Erkennungen ----------------
+        detections_box = QGroupBox("Erkennungen")
+        detections_layout = QVBoxLayout(detections_box)
+
+        detections_layout.addWidget(QLabel("Prüfung:"))
+
+        self.status_checkboxes = {}
+        status_layout = QHBoxLayout()
+
+        for status, label in STATUS_LABELS.items():
+            checkbox = QCheckBox(REVIEW_DISPLAY.get(status, label))
+            checkbox.setChecked(status in settings.statuses)
+            self.status_checkboxes[status] = checkbox
+            status_layout.addWidget(checkbox)
+
+        status_layout.addStretch()
+        detections_layout.addLayout(status_layout)
+
+        self.corrected_checkbox = QCheckBox("Korrigierte Art übernehmen")
+        self.corrected_checkbox.setChecked(settings.use_corrected)
+        detections_layout.addWidget(self.corrected_checkbox)
+        detections_layout.addWidget(self._hint(
+            "Erkennungen mit korrigierter Art zählen für die korrigierte Art,\n"
+            "„falsch“ mit korrigierter Art zählt dabei als bestätigt."
+        ))
+
+        confidence_layout = QHBoxLayout()
+        confidence_layout.addWidget(QLabel("Mindest-Confidence:"))
+
+        self.confidence_spin = QDoubleSpinBox()
+        self.confidence_spin.setRange(0.0, 1.0)
+        self.confidence_spin.setSingleStep(0.05)
+        self.confidence_spin.setDecimals(2)
+        self.confidence_spin.setValue(settings.min_confidence)
+        confidence_layout.addWidget(self.confidence_spin)
+        confidence_layout.addStretch()
+
+        detections_layout.addLayout(confidence_layout)
+        detections_layout.addWidget(self._hint(
+            "Gilt nicht für bestätigte Erkennungen."
+        ))
+
+        right.addWidget(detections_box)
+
+        # ---------------- Darstellung ----------------
+        display_box = QGroupBox("Darstellung")
+        display_layout = QFormLayout(display_box)
+
+        self.time_axis_combo = self._combo(ChartSettings.TIME_AXES, settings.time_axis)
+        display_layout.addRow("Zeitachse:", self.time_axis_combo)
+
+        self.names_combo = self._combo(ChartSettings.NAME_STYLES, settings.names)
+        display_layout.addRow("Artnamen:", self.names_combo)
+
+        self.counts_checkbox = QCheckBox("Anzahl der Erkennungen anzeigen")
+        self.counts_checkbox.setChecked(settings.show_counts)
+        display_layout.addRow("", self.counts_checkbox)
+
+        self.title_edit = QLineEdit(settings.title)
+        self.title_edit.setPlaceholderText("ohne Titel")
+        display_layout.addRow("Titel:", self.title_edit)
+
+        right.addWidget(display_box)
+        right.addStretch()
+
+        # ---------------- Buttons ----------------
+        cancel_button = QPushButton("Abbrechen")
+        ok_button = QPushButton(accept_text)
+        ok_button.setDefault(True)
         cancel_button.clicked.connect(self.reject)
         ok_button.clicked.connect(self.accept)
 
         button_layout = QHBoxLayout()
-        button_layout.addWidget(select_all)
-        button_layout.addWidget(select_none)
         button_layout.addStretch()
         button_layout.addWidget(cancel_button)
         button_layout.addWidget(ok_button)
-
         layout.addLayout(button_layout)
+
+    @staticmethod
+    def _hint(text):
+        label = QLabel(text)
+        label.setStyleSheet("color: gray;")
+        return label
+
+    @staticmethod
+    def _combo(options, current):
+        combo = QComboBox()
+        for key, label in options.items():
+            combo.addItem(label, key)
+        combo.setCurrentIndex(max(0, combo.findData(current)))
+        return combo
 
     def _items(self):
         return (self.list_widget.item(i) for i in range(self.list_widget.count()))
 
     def _set_all(self, state):
         for item in self._items():
-            item.setCheckState(state)
+            if not item.isHidden():
+                item.setCheckState(state)
 
-    def selected_species(self):
-        return [
-            item.text()
-            for item in self._items()
-            if item.checkState() == Qt.Checked
-        ]
+    def _filter_species(self, text):
+        text = text.strip().casefold()
+        for item in self._items():
+            item.setHidden(bool(text) and text not in item.text().casefold())
+
+    def accept(self):
+
+        if all(item.checkState() != Qt.Checked for item in self._items()):
+            QMessageBox.information(
+                self, "Diagramm", "Bitte mindestens eine Art auswählen."
+            )
+            return
+
+        if not any(c.isChecked() for c in self.status_checkboxes.values()):
+            QMessageBox.information(
+                self, "Diagramm", "Bitte mindestens einen Prüfstatus auswählen."
+            )
+            return
+
+        super().accept()
+
+    def chart_settings(self):
+
+        settings = ChartSettings()
+
+        unchecked = {
+            item.text() for item in self._items() if item.checkState() != Qt.Checked
+        }
+
+        # Abwahlen von Arten, die in dieser CSV nicht vorkommen, bleiben erhalten
+        settings.excluded_species = (
+            self.settings.excluded_species - set(self.species)
+        ) | unchecked
+
+        settings.statuses = {
+            status for status, c in self.status_checkboxes.items() if c.isChecked()
+        }
+        settings.use_corrected = self.corrected_checkbox.isChecked()
+        settings.min_confidence = round(self.confidence_spin.value(), 2)
+        settings.time_axis = self.time_axis_combo.currentData()
+        settings.names = self.names_combo.currentData()
+        settings.show_counts = self.counts_checkbox.isChecked()
+        settings.title = self.title_edit.text().strip()
+
+        return settings
 
 
 # ============================================================
@@ -917,85 +1282,134 @@ class SpeciesSelectionDialog(QDialog):
 
 class BirdNETChartWindow(QMainWindow):
 
-    def __init__(self, dataframe, selected_species, parent=None):
+    settingsRequested = pyqtSignal()
+    refreshRequested = pyqtSignal()
+
+    def __init__(self, parent=None):
         super().__init__(parent, Qt.Window)
 
         self.setWindowTitle("BirdNET – Rufaktivität")
         self.resize(1200, 750)
 
-        self.selected_species = list(selected_species)
-
-        # Nur die benötigten Spalten und Zeilen übernehmen
-        self.dataframe = dataframe.loc[
-            dataframe["Common name"].isin(self.selected_species),
-            ["Common name", "Start (s)", "File datetime"],
-        ]
+        self.dataframe = pd.DataFrame(columns=CHART_COLUMNS)
+        self.settings = ChartSettings()
+        self.scientific_names = {}
 
         self.figure = Figure()
         self.canvas = FigureCanvas(self.figure)
         self.setCentralWidget(self.canvas)
 
+        self.settings_action = QAction("Einstellungen …", self)
+        self.settings_action.triggered.connect(self.settingsRequested.emit)
+
+        self.refresh_action = QAction("Aktualisieren", self)
+        self.refresh_action.setToolTip("Mit den aktuellen Prüfungen neu zeichnen")
+        self.refresh_action.triggered.connect(self.refreshRequested.emit)
+
+        self.save_action = QAction("Als PNG speichern …", self)
+        self.save_action.triggered.connect(self.save_png)
+
+        toolbar = QToolBar("Diagramm")
+        toolbar.setMovable(False)
+        toolbar.addAction(self.settings_action)
+        toolbar.addAction(self.refresh_action)
+        toolbar.addAction(self.save_action)
+        self.addToolBar(toolbar)
+
         self.canvas.setContextMenuPolicy(Qt.CustomContextMenu)
         self.canvas.customContextMenuRequested.connect(self.show_context_menu)
+
+    def set_data(self, dataframe, settings):
+
+        self.dataframe = dataframe[CHART_COLUMNS].copy()
+        self.settings = settings
+
+        names = self.dataframe.dropna(subset=["Common name", "Scientific name"])
+        self.scientific_names = dict(
+            zip(names["Common name"].astype(str), names["Scientific name"].astype(str))
+        )
 
         self.create_chart()
 
     def _show_message(self, ax, text):
+        ax.set_axis_off()
         ax.text(0.5, 0.5, text, ha="center", va="center", transform=ax.transAxes)
         self.canvas.draw()
+
+    def species_label(self, name, count):
+
+        label = name
+
+        if self.settings.names == "both":
+            scientific = self.scientific_names.get(name, "")
+            if scientific and scientific != name:
+                label += f" ({italic(scientific)})"
+
+        if self.settings.show_counts:
+            label += f", n = {count}"
+
+        return label
 
     def create_chart(self):
 
         self.figure.clear()
         ax = self.figure.add_subplot(111)
 
-        df = self.dataframe
+        settings = self.settings
 
-        if df.empty:
-            self._show_message(ax, "Keine Daten für die ausgewählten Arten.")
+        # Tatsächliche Rufzeit: Dateistart (AudioMoth-Dateiname) + Start (s)
+        data = chart_detections(self.dataframe, settings)
+
+        if data.empty:
+            self._show_message(ax, "Keine Erkennungen für die gewählten Einstellungen.")
             return
 
-        # ----------------------------------------------------
-        # Tatsächliche Rufzeit:
-        #     Dateistart (AudioMoth-Dateiname) + Start (s) (BirdNET)
-        # ----------------------------------------------------
+        species = sorted(data["species"].unique(), key=german_sort_key)
+        counts = data["species"].value_counts()
 
-        detection_times = (
-            pd.to_datetime(df["File datetime"], errors="coerce")
-            + pd.to_timedelta(df["Start (s)"], unit="s")
-        )
+        times = data["time"]
 
-        valid = detection_times.notna()
-        names = df.loc[valid, "Common name"]
-        detection_times = detection_times[valid]
+        if settings.time_axis == "night":
+            times = fold_to_night(times)
 
-        if detection_times.empty:
-            self._show_message(ax, "Keine gültigen Zeitangaben gefunden.")
-            return
-
-        species = self.selected_species
-        groups = detection_times.groupby(names)
+        groups = times.groupby(data["species"])
 
         for y, name in enumerate(species):
-
-            if name not in groups.groups:
-                continue
-
-            times = groups.get_group(name)
-            ax.scatter(times, [y] * len(times), s=28, alpha=0.75, label=name)
+            values = groups.get_group(name)
+            ax.scatter(values, [y] * len(values), s=28, alpha=0.75)
 
         ax.set_yticks(range(len(species)))
-        ax.set_yticklabels(species)
+        ax.set_yticklabels([self.species_label(n, counts[n]) for n in species])
 
-        ax.set_xlabel("Datum und Uhrzeit des Rufs")
+        # Alphabetisch von oben nach unten
+        ax.set_ylim(len(species) - 0.5, -0.5)
+
         ax.set_ylabel("Art")
-        ax.set_title("BirdNET – Rufaktivität")
         ax.grid(True, axis="x", alpha=0.3)
 
-        # X-Achse Datum/Uhrzeit
+        if settings.title:
+            ax.set_title(settings.title)
+
         locator = mdates.AutoDateLocator()
         ax.xaxis.set_major_locator(locator)
-        ax.xaxis.set_major_formatter(mdates.ConciseDateFormatter(locator))
+
+        if settings.time_axis == "night":
+            ax.set_xlabel("Uhrzeit des Rufs (alle Nächte übereinander)")
+            ax.xaxis.set_major_formatter(mdates.DateFormatter("%H:%M"))
+        else:
+            # Deutsches Datumsformat; das Jahr steht in der Achsenbeschriftung
+            ax.xaxis.set_major_formatter(mdates.ConciseDateFormatter(
+                locator,
+                formats=["%Y", "%m.%Y", "%d.%m.", "%H:%M", "%H:%M", "%S"],
+                zero_formats=["", "%Y", "%d.%m.", "%d.%m.", "%H:%M", "%H:%M"],
+                show_offset=False,
+            ))
+
+            years = sorted(data["time"].dt.year.unique())
+            year_text = (
+                str(years[0]) if len(years) == 1 else f"{years[0]}–{years[-1]}"
+            )
+            ax.set_xlabel(f"Datum und Uhrzeit des Rufs ({year_text})")
 
         self.figure.autofmt_xdate(rotation=45)
         self.figure.tight_layout()
@@ -1004,15 +1418,14 @@ class BirdNETChartWindow(QMainWindow):
     def show_context_menu(self, position):
 
         menu = QMenu(self)
-        save_action = menu.addAction("Als PNG speichern …")
+        menu.addAction(self.settings_action)
+        menu.addAction(self.refresh_action)
+        menu.addSeparator()
+        menu.addAction(self.save_action)
         menu.addSeparator()
         close_action = menu.addAction("Fenster schließen")
 
-        action = menu.exec_(self.canvas.mapToGlobal(position))
-
-        if action == save_action:
-            self.save_png()
-        elif action == close_action:
+        if menu.exec_(self.canvas.mapToGlobal(position)) == close_action:
             self.close()
 
     def save_png(self):
@@ -1122,7 +1535,7 @@ class BirdNETPlayer(QMainWindow):
         wav_folder_button.clicked.connect(self.choose_wav_folder)
 
         chart_button = QPushButton("📊 Diagramm")
-        chart_button.clicked.connect(self.create_chart)
+        chart_button.clicked.connect(lambda: self.open_chart_settings())
 
         top_layout.addWidget(open_button)
         top_layout.addWidget(wav_folder_button)
@@ -1139,29 +1552,30 @@ class BirdNETPlayer(QMainWindow):
         self.table.setModel(self.proxy_model)
         self.table.rowActivated.connect(self.play_proxy_row)
         self.table.reviewKeyPressed.connect(self.set_review_status)
+        self.table.playToggleRequested.connect(self.toggle_playback)
         self.table.clicked.connect(lambda index: self.play_proxy_row(index.row()))
         main_layout.addWidget(self.table)
 
-        # Prüfung
+        # Prüfung – Buttons in derselben Reihenfolge wie die Tasten S, D, F
         review_layout = QHBoxLayout()
         review_layout.addWidget(QLabel("Prüfung:"))
 
         for label, status, tooltip in (
             (
-                "✔ Bestätigt (B)",
+                "✔ Bestätigt (S)",
                 STATUS_CONFIRMED,
                 "Die von BirdNET angegebene Art ist im Ausschnitt zu hören.",
+            ),
+            (
+                "? Unsicher (D)",
+                STATUS_UNCERTAIN,
+                "Nicht eindeutig zuzuordnen.",
             ),
             (
                 "✘ Falsch (F)",
                 STATUS_REJECTED,
                 "Die angegebene Art ist nicht zu hören (Fehlbestimmung).\n"
                 "Die tatsächliche Art kann unter „Korrigierte Art“ eingetragen werden.",
-            ),
-            (
-                "? Unsicher (U)",
-                STATUS_UNCERTAIN,
-                "Nicht eindeutig zuzuordnen.",
             ),
             (
                 "Zurücksetzen (⌫)",
@@ -1191,6 +1605,14 @@ class BirdNETPlayer(QMainWindow):
         )
         review_layout.addWidget(self.advance_checkbox)
 
+        keys_hint = QLabel("A ← zurück   G → weiter   Leertaste ▶/■")
+        keys_hint.setStyleSheet("color: gray;")
+        keys_hint.setToolTip(
+            "Linke Hand auf der Grundreihe:\n"
+            "A  zurück · S  bestätigt · D  unsicher · F  falsch · G  weiter\n"
+            "Leertaste  abspielen/stoppen · ⌫  Prüfstatus entfernen\n"
+            "Pfeiltasten ↑ ↓ und Enter funktionieren weiterhin."
+        )
         review_layout.addStretch()
 
         self.review_summary_label = QLabel("")
@@ -1202,16 +1624,24 @@ class BirdNETPlayer(QMainWindow):
         audio_layout = QHBoxLayout()
 
         play_button = QPushButton("▶ Abspielen")
+        play_button.setToolTip("Leertaste: abspielen / stoppen")
         play_button.clicked.connect(self.play_current)
 
         stop_button = QPushButton("■ Stop")
+        stop_button.setToolTip("Leertaste: abspielen / stoppen")
         stop_button.clicked.connect(self.audio.stop)
 
         self.loop_checkbox = QCheckBox("Playback Loop")
 
+        # Fokus bleibt in der Tabelle, damit die Tastenkürzel weiter greifen
+        for widget in (play_button, stop_button, self.loop_checkbox):
+            widget.setFocusPolicy(Qt.NoFocus)
+
         audio_layout.addWidget(play_button)
         audio_layout.addWidget(stop_button)
         audio_layout.addWidget(self.loop_checkbox)
+        audio_layout.addSpacing(16)
+        audio_layout.addWidget(keys_hint)
         audio_layout.addStretch()
         main_layout.addLayout(audio_layout)
 
@@ -1304,6 +1734,12 @@ class BirdNETPlayer(QMainWindow):
 
         self.load_table()
         self.update_review_summary()
+
+        # Erste Zeile wählen, damit sofort per Tastatur gearbeitet werden kann
+        if self.proxy_model.rowCount():
+            self.table.select_row(0)
+
+        self.table.setFocus()
 
         status = f"{len(self.df)} Erkennungen geladen."
 
@@ -1741,6 +2177,13 @@ class BirdNETPlayer(QMainWindow):
         if source_index.isValid():
             self.play_dataframe_row(source_index.row())
 
+    def toggle_playback(self):
+
+        if self.audio.is_playing():
+            self.audio.stop()
+        else:
+            self.play_current()
+
     def play_current(self):
 
         current = self.table.currentIndex()
@@ -1859,7 +2302,8 @@ class BirdNETPlayer(QMainWindow):
     # Diagramm erstellen
     # --------------------------------------------------------
 
-    def create_chart(self):
+    def open_chart_settings(self, dialog_parent=None):
+        """Einstellungsdialog zeigen, danach Diagramm erstellen bzw. neu zeichnen."""
 
         if self.df.empty:
             QMessageBox.information(
@@ -1867,35 +2311,59 @@ class BirdNETPlayer(QMainWindow):
             )
             return
 
-        species = sorted(self.df["Common name"].dropna().astype(str).unique())
+        species = sorted(
+            (
+                set(self.df["Common name"].dropna().astype(str))
+                | set(self.df[CORRECTED_COLUMN])
+            )
+            - {""},
+            key=german_sort_key,
+        )
 
         if not species:
             QMessageBox.information(self, "Diagramm", "Keine Arten gefunden.")
             return
 
-        dialog = SpeciesSelectionDialog(species, self)
+        dialog = ChartSettingsDialog(
+            species,
+            ChartSettings.load(self.settings),
+            dialog_parent or self,
+            "Übernehmen" if self.chart_window is not None else "Diagramm erstellen",
+        )
 
         if dialog.exec_() != QDialog.Accepted:
             return
 
-        selected_species = dialog.selected_species()
+        settings = dialog.chart_settings()
+        settings.save(self.settings)
 
-        if not selected_species:
-            QMessageBox.information(
-                self, "Diagramm", "Bitte mindestens eine Art auswählen."
-            )
+        self.show_chart(settings)
+
+    def show_chart(self, settings=None):
+        """Diagramm mit den aktuellen Daten zeigen (vorhandenes Fenster wird neu gezeichnet)."""
+
+        if self.df.empty:
             return
 
-        # Vorhandenes Diagramm schließen
-        self.close_chart_window()
+        if settings is None:
+            settings = ChartSettings.load(self.settings)
 
-        # Neues Diagramm
-        self.chart_window = BirdNETChartWindow(self.df, selected_species, self)
-        self.chart_window.setAttribute(Qt.WA_DeleteOnClose, True)
-        self.chart_window.destroyed.connect(self.chart_window_destroyed)
-        self.chart_window.show()
-        self.chart_window.raise_()
-        self.chart_window.activateWindow()
+        window = self.chart_window
+
+        if window is None:
+            window = BirdNETChartWindow(self)
+            window.setAttribute(Qt.WA_DeleteOnClose, True)
+            window.destroyed.connect(self.chart_window_destroyed)
+            window.settingsRequested.connect(
+                lambda: self.open_chart_settings(self.chart_window)
+            )
+            window.refreshRequested.connect(lambda: self.show_chart())
+            self.chart_window = window
+
+        window.set_data(self.df, settings)
+        window.show()
+        window.raise_()
+        window.activateWindow()
 
     def close_chart_window(self):
 
