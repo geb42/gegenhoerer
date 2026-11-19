@@ -2,10 +2,16 @@ import sys
 import os
 import re
 import html
+import json
 import math
 import shutil
 import struct
 import subprocess
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
 import wave
 from collections import namedtuple
 from datetime import datetime, timedelta
@@ -22,17 +28,20 @@ from PyQt5.QtCore import (
     QObject,
     QSettings,
     QSortFilterProxyModel,
+    QStandardPaths,
     QThread,
     QTimer,
+    QUrl,
     pyqtSignal,
 )
-from PyQt5.QtGui import QColor, QFont, QFontMetrics, QKeySequence
+from PyQt5.QtGui import QColor, QDesktopServices, QFont, QFontMetrics, QKeySequence
 from PyQt5.QtWidgets import (
     QAction,
     QApplication,
     QCheckBox,
     QComboBox,
     QDialog,
+    QDialogButtonBox,
     QDoubleSpinBox,
     QFileDialog,
     QFormLayout,
@@ -66,6 +75,7 @@ import matplotlib.dates as mdates
 from matplotlib import ticker
 from matplotlib.colors import LinearSegmentedColormap
 from matplotlib.figure import Figure
+from matplotlib.transforms import Affine2D
 from matplotlib.backends.backend_qt5agg import FigureCanvasQTAgg as FigureCanvas
 
 
@@ -122,6 +132,7 @@ REVIEW_SORT_ORDER = {
 #   ← zurück   ✔ sicher   ? unsicher ✘ falsch   → weiter
 #
 #   Leertaste: abspielen / stoppen
+#   R (über F): Referenzruf abspielen / stoppen
 REVIEW_KEYS = {
     Qt.Key_S: STATUS_CONFIRMED,
     Qt.Key_D: STATUS_UNCERTAIN,
@@ -211,7 +222,19 @@ QPushButton#stopButton[active="true"] {
 QPushButton#stopButton[active="true"]:pressed {
     background-color: #37474f;
 }
+QPushButton#referenceButton[active="true"] {
+    background-color: #c2185b;
+    border-color: #880e4f;
+    color: white;
+    font-weight: bold;
+}
+QPushButton#referenceButton[active="true"]:pressed {
+    background-color: #880e4f;
+}
 """
+
+REFERENCE_PLAY_TEXT_IDLE = "▶ Referenz (R)"
+REFERENCE_PLAY_TEXT_PLAYING = "▶ Referenz spielt …"
 
 # Spektrogramm: Sekunden Kontext links und rechts vom BirdNET-Segment
 # (mindestens der Vorlauf, damit die Abspiellinie immer im Bild ist)
@@ -244,6 +267,51 @@ PLAYBACK_LINE_COLOR = "#eb6834"
 TEXT_COLOR = "#0b0b0b"
 TEXT_SECONDARY_COLOR = "#52514e"
 AXIS_COLOR = "#c3c2b7"
+
+# ------------------------------------------------------------
+# Referenzruf von xeno-canto
+# ------------------------------------------------------------
+
+XENO_CANTO_API_URL = "https://xeno-canto.org/api/3/recordings"
+XENO_CANTO_ACCOUNT_URL = "https://xeno-canto.org/account"
+XENO_CANTO_USER_AGENT = "BirdNET-CSV-Player/1.0"
+
+# Auswahl der Lautäußerung (Anzeige, xeno-canto-Suchbegriff für type:)
+REFERENCE_TYPES = [
+    ("alle Laute", ""),
+    ("Ruf (call)", "call"),
+    ("Gesang (song)", "song"),
+]
+
+# Länge des Referenzausschnitts in Sekunden (= BirdNET-Segmentlänge)
+REFERENCE_EXCERPT_SECONDS = 3.0
+
+# So viele Aufnahmen stehen pro Art zur Auswahl
+REFERENCE_MAX_CANDIDATES = 10
+
+# Von langen Aufnahmen wird nur der Anfang ausgewertet
+REFERENCE_MAX_ANALYSIS_SECONDS = 120.0
+
+# Suchergebnisse werden so lange zwischengespeichert, Audiodateien dauerhaft
+REFERENCE_SEARCH_MAX_AGE_DAYS = 30
+
+# Frequenzen unter dieser Grenze (Wind, Verkehr) zählen bei der Suche nach
+# dem Ruf nicht mit
+REFERENCE_MIN_FREQUENCY = 150.0
+
+# Overlay: Himbeerrot – hebt sich vom blauen Spektrogramm und der orangen
+# Abspiellinie ab
+REFERENCE_COLOR = "#c2185b"
+
+# Overlay-Kontur: halber Pegel des Rufs über dem Rauschteppich, mindestens
+# REFERENCE_CONTOUR_MIN_DB (sonst würde in ruhigen Aufnahmen Rauschen umrandet)
+REFERENCE_CONTOUR_LEVEL = 0.5
+REFERENCE_CONTOUR_MIN_DB = 10.0
+
+# Ab dieser Mausbewegung (Pixel) ist ein Klick ein Ziehen
+DRAG_THRESHOLD_PIXELS = 4
+
+REFERENCE_QUALITY_ORDER = {"A": 0, "B": 1, "C": 2, "D": 3, "E": 4}
 
 
 # ============================================================
@@ -830,6 +898,7 @@ class BirdNETTableView(QTableView):
 
     rowActivated = pyqtSignal(int)
     reviewKeyPressed = pyqtSignal(str)
+    referenceKeyPressed = pyqtSignal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -902,6 +971,11 @@ class BirdNETTableView(QTableView):
 
         if step is not None:
             self.move_current(step)
+            return
+
+        if key == Qt.Key_R:
+            if not event.isAutoRepeat():
+                self.referenceKeyPressed.emit()
             return
 
         super().keyPressEvent(event)
@@ -1384,11 +1458,17 @@ class SpectrogramWidget(QWidget):
     Spektrogramm des aktuellen Ausschnitts: das BirdNET-Segment plus etwas
     Kontext davor und danach.
 
-    Die Abspiellinie wird per Blitting gezeichnet (Hintergrund einmal
-    zwischenspeichern, dann nur die Linie darüberlegen), damit nicht bei
+    Optional rechts daneben ein Referenzruf von xeno-canto im selben Maßstab
+    (gleiche kHz- und Sekundenskala) und dessen Kontur als verschiebbares
+    Overlay über dem Spektrogramm.
+
+    Die Abspiellinien werden per Blitting gezeichnet (Hintergrund einmal
+    zwischenspeichern, dann nur die Linien darüberlegen), damit nicht bei
     jedem Timer-Tick das ganze Bild neu gerendert werden muss.
 
-    Ein Klick ins Bild sendet seekRequested(Sekunde in der Datei).
+    Maus: Klick sendet seekRequested bzw. referenceSeekRequested (Sekunde in
+    der jeweiligen Datei); Ziehen verschiebt das Overlay bzw. den
+    Referenzausschnitt.
 
     header_provider liefert beim PNG-Export die Kopfzeile
     ({"species", "details", "time"}); sie wird erst beim Speichern abgefragt,
@@ -1396,6 +1476,7 @@ class SpectrogramWidget(QWidget):
     """
 
     seekRequested = pyqtSignal(float)
+    referenceSeekRequested = pyqtSignal(float)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -1407,11 +1488,24 @@ class SpectrogramWidget(QWidget):
         self.header_provider = None
         self.data = None          # SpectrogramData des gezeichneten Ausschnitts
 
+        # Referenzruf
+        self.reference_enabled = False
+        self.overlay_enabled = True
+        self.reference = None           # ReferenceData oder None
+        self.reference_message = ""     # Hinweis, solange keine Referenz da ist
+        self.reference_view_start = 0.0
+        self.overlay_offset = None      # Dateizeit des Referenzbeginns; None = automatisch
+        self._overlay_shift = Affine2D()
+        self._overlay_drawn = False
+
         self._request = None      # (Datei, Start, Ende, Titel, Artname)
         self._dirty = False       # Anfrage noch nicht gezeichnet
-        self._background = None   # Bild ohne Abspiellinie
+        self._background = None   # Bild ohne Abspiellinien
+        self._press = None        # gedrückte Maustaste (Klick oder Ziehen)
         self.ax = None
+        self.ax_reference = None
         self.position_line = None
+        self.reference_line = None
 
         self.figure = new_figure(figsize=(8, 2.5))
         self.canvas = FigureCanvas(self.figure)
@@ -1419,11 +1513,13 @@ class SpectrogramWidget(QWidget):
         # Fokus bleibt bei der Tabelle, damit die Pfeiltasten weiter funktionieren
         self.canvas.setFocusPolicy(Qt.NoFocus)
         self.canvas.setMinimumHeight(160)
-        self.canvas.setToolTip("Klicken, um ab dieser Stelle abzuspielen")
         self.canvas.setContextMenuPolicy(Qt.CustomContextMenu)
         self.canvas.customContextMenuRequested.connect(self.show_context_menu)
         self.canvas.mpl_connect("draw_event", self._on_draw)
-        self.canvas.mpl_connect("button_press_event", self._on_click)
+        self.canvas.mpl_connect("button_press_event", self._on_press)
+        self.canvas.mpl_connect("motion_notify_event", self._on_motion)
+        self.canvas.mpl_connect("button_release_event", self._on_release)
+        self._update_tooltip()
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -1443,6 +1539,8 @@ class SpectrogramWidget(QWidget):
 
     def show_segment(self, filename, start, end, title="", name=""):
         self._request = (filename, float(start), float(end), title, name)
+        # Neues Segment: Overlay wieder automatisch ausrichten
+        self.overlay_offset = None
         self._invalidate()
 
     def clear(self):
@@ -1453,19 +1551,77 @@ class SpectrogramWidget(QWidget):
         self.max_frequency = frequency or 0
         self._invalidate()
 
+    def set_reference_enabled(self, enabled):
+        self.reference_enabled = bool(enabled)
+        self._update_tooltip()
+        self._invalidate()
+
+    def set_overlay_enabled(self, enabled):
+        self.overlay_enabled = bool(enabled)
+        self._invalidate()
+
+    def set_reference(self, reference, message=""):
+        """Referenz (ReferenceData) anzeigen oder mit None einen Hinweis zeigen."""
+
+        if reference is not None and (
+            self.reference is None or self.reference.wav != reference.wav
+        ):
+            # Neue Aufnahme: an der lautesten Stelle beginnen
+            self.reference_view_start = reference.best_start
+            self.overlay_offset = None
+
+        self.reference = reference
+        self.reference_message = message
+        self._invalidate()
+
+    def reference_window_length(self):
+        if self.reference is None:
+            return REFERENCE_EXCERPT_SECONDS
+        return min(REFERENCE_EXCERPT_SECONDS, self.reference.duration)
+
+    def reference_window(self):
+        """Gezeigter Referenzausschnitt (Start, Ende) in Sekunden der Aufnahme."""
+        start = self.reference_view_start
+        return start, start + self.reference_window_length()
+
     def is_ready(self):
         """Bild ist gezeichnet und passt zur letzten Anfrage."""
         return self.position_line is not None and not self._dirty
 
+    def has_reference(self):
+        """Referenz ist geladen und zu sehen."""
+        return self.is_ready() and self.reference_line is not None
+
     def set_playback_position(self, seconds):
         """Abspiellinie setzen (Sekunden in der Datei) oder mit None ausblenden."""
+        self._set_line(self.position_line, seconds, self.view_start, self.view_end)
 
-        line = self.position_line
+    def set_reference_position(self, seconds):
+        """Abspiellinie im Referenzfeld (Sekunden in der Referenzaufnahme)."""
+        self._set_line(self.reference_line, seconds, *self.reference_window())
+
+    # --------------------------------------------------------
+    # Zeichnen
+    # --------------------------------------------------------
+
+    def _update_tooltip(self):
+
+        text = "Klicken, um ab dieser Stelle abzuspielen"
+
+        if self.reference_enabled:
+            text += (
+                "\nZiehen im Spektrogramm verschiebt das Referenz-Overlay,"
+                "\nZiehen in der Referenz wählt einen anderen Ausschnitt."
+            )
+
+        self.canvas.setToolTip(text)
+
+    def _set_line(self, line, seconds, low, high):
 
         if line is None or self._background is None or not self.isVisible():
             return
 
-        visible = seconds is not None and self.view_start <= seconds <= self.view_end
+        visible = seconds is not None and low <= seconds <= high
 
         if not visible and not line.get_visible():
             return
@@ -1475,21 +1631,30 @@ class SpectrogramWidget(QWidget):
         if visible:
             line.set_xdata([seconds, seconds])
 
+        self._blit()
+
+    def _animated_lines(self):
+        return [line for line in (self.position_line, self.reference_line) if line is not None]
+
+    def _blit(self):
+
         # Ganze Abbildung wiederherstellen: Das Linienende ragt um einen Pixel
         # über die Achsenfläche hinaus und hinterließe sonst eine Spur.
         self.canvas.restore_region(self._background)
-        self.ax.draw_artist(line)
-        self.canvas.blit(self.figure.bbox)
 
-    # --------------------------------------------------------
-    # Zeichnen
-    # --------------------------------------------------------
+        for line in self._animated_lines():
+            if line.get_visible():
+                line.axes.draw_artist(line)
+
+        self.canvas.blit(self.figure.bbox)
 
     def _invalidate(self):
 
-        # Alte Abspiellinie weg, bis das neue Bild steht
+        # Alte Abspiellinien weg, bis das neue Bild steht
         self.set_playback_position(None)
+        self.set_reference_position(None)
         self._background = None
+        self._press = None
         self._dirty = True
 
         if self.isVisible():
@@ -1503,20 +1668,25 @@ class SpectrogramWidget(QWidget):
 
     def _on_draw(self, _event):
 
-        if self.position_line is None:
+        lines = self._animated_lines()
+
+        if not lines:
             return
 
         self._background = self.canvas.copy_from_bbox(self.figure.bbox)
 
-        if self.position_line.get_visible():
-            self.ax.draw_artist(self.position_line)
+        for line in lines:
+            if line.get_visible():
+                line.axes.draw_artist(line)
 
-    def _show_message(self, text):
-        self.ax.set_axis_off()
-        self.ax.text(
+    def _show_message(self, text, ax=None):
+        ax = ax or self.ax
+        ax.set_axis_off()
+        ax.text(
             0.5, 0.5, text,
-            ha="center", va="center", transform=self.ax.transAxes,
-            color=TEXT_SECONDARY_COLOR, fontsize=10,
+            ha="center", va="center", transform=ax.transAxes,
+            color=TEXT_SECONDARY_COLOR, fontsize=10 if ax is self.ax else 9,
+            wrap=True,
         )
         self.canvas.draw_idle()
 
@@ -1525,7 +1695,11 @@ class SpectrogramWidget(QWidget):
         self._render_timer.stop()
         self._dirty = False
         self._background = None
+        self._press = None
         self.position_line = None
+        self.reference_line = None
+        self.ax_reference = None
+        self._overlay_drawn = False
         self.data = None
 
         self.figure.clear()
@@ -1580,6 +1754,18 @@ class SpectrogramWidget(QWidget):
         )
         self.view_start, self.view_end = self.data.excerpt_start, self.data.excerpt_end
 
+        if self.reference_enabled:
+            # Breiten im Verhältnis der Dauer -> gleiche Sekunden pro Pixel
+            self.figure.clear()
+            self.ax, self.ax_reference = self.figure.subplots(
+                1, 2,
+                sharey=True,
+                gridspec_kw={"width_ratios": [
+                    self.view_end - self.view_start,
+                    self.reference_window_length(),
+                ]},
+            )
+
         ax = self.ax
         draw_spectrogram(ax, self.data)
 
@@ -1598,23 +1784,242 @@ class SpectrogramWidget(QWidget):
             visible=False,
         )
 
+        if self.ax_reference is not None:
+            self._draw_reference()
+
+            if self.overlay_enabled and self.reference is not None:
+                self._draw_overlay()
+
         self.canvas.draw_idle()
 
+    def _reference_band(self):
+        """Frequenzen der Referenz bis zur oberen Grenze des Spektrogramms."""
+        return self.reference.freqs <= self.data.top
+
+    def _draw_reference(self):
+
+        ax = self.ax_reference
+        reference = self.reference
+
+        if reference is None:
+            ax.set_axis_off()
+            ax.text(
+                0.5, 0.5, self.reference_message or "Keine Referenz.",
+                ha="center", va="center", transform=ax.transAxes,
+                color=TEXT_SECONDARY_COLOR, fontsize=9, wrap=True,
+            )
+            return
+
+        band = self._reference_band()
+        db = reference.db[:, band]
+        freqs = reference.freqs[band]
+        step = reference.frame_step
+        start, end = self.reference_window()
+
+        # Farbskala am gezeigten Ausschnitt verankern (wie beim Spektrogramm)
+        low, high = frame_range(step, start, end, len(db))
+        vmin, vmax = color_limits(db[low:high] if high > low else db)
+        bin_width = freqs[1] - freqs[0]
+
+        ax.imshow(
+            db.T,
+            origin="lower",
+            aspect="auto",
+            cmap=SPECTROGRAM_CMAP,
+            vmin=vmin,
+            vmax=vmax,
+            extent=(
+                -step / 2,
+                (len(db) - 0.5) * step,
+                (freqs[0] - bin_width / 2) / 1000,
+                (freqs[-1] + bin_width / 2) / 1000,
+            ),
+        )
+        ax.set_xlim(start, end)
+
+        candidate = reference.candidate
+        details = [candidate.get("type"), candidate.get("cnt")]
+        if candidate.get("q"):
+            details.append(f"Qualität {candidate['q']}")
+
+        ax.set_title(
+            " · ".join([f"Referenz XC{candidate['id']}"] + [d for d in details if d]),
+            loc="left", fontsize=9, color=REFERENCE_COLOR,
+        )
+
+        # Pflichtangaben der Lizenz direkt am Bild
+        ax.set_xlabel(
+            f"© {candidate.get('rec') or 'unbekannt'} · "
+            f"{license_label(candidate.get('lic'))} · xeno-canto.org",
+            fontsize=7, color=TEXT_SECONDARY_COLOR,
+        )
+        ax.tick_params(labelsize=8, colors=TEXT_SECONDARY_COLOR, labelleft=False)
+        ax.xaxis.set_major_formatter(GermanScalarFormatter(useOffset=False))
+
+        for spine in ax.spines.values():
+            spine.set_color(REFERENCE_COLOR)
+
+        self.reference_line = ax.axvline(
+            start,
+            color=PLAYBACK_LINE_COLOR,
+            linewidth=2,
+            solid_capstyle="butt",
+            animated=True,
+            visible=False,
+        )
+
+    def _draw_overlay(self):
+        """Kontur der lauten Anteile des Referenzausschnitts über dem Spektrogramm."""
+
+        reference = self.reference
+        band = self._reference_band()
+        start, end = self.reference_window()
+        low, high = frame_range(reference.frame_step, start, end, len(reference.db))
+
+        if high - low < 3 or band.sum() < 3:
+            return
+
+        values = reference.excess[low:high][:, band]
+        level = max(
+            REFERENCE_CONTOUR_MIN_DB,
+            REFERENCE_CONTOUR_LEVEL * float(np.percentile(values, 99.9)),
+        )
+
+        if values.max() <= level:
+            return
+
+        if self.overlay_offset is None:
+            self.overlay_offset = self._auto_overlay_offset(low, high)
+
+        # Kontur in Referenzzeit (0 = Ausschnittbeginn) zeichnen und über eine
+        # veränderliche Transformation verschieben -> Ziehen ohne Neuberechnung
+        x = np.arange(low, high) * reference.frame_step - start
+        y = reference.freqs[band] / 1000
+
+        self._overlay_shift.clear().translate(self.overlay_offset, 0)
+        transform = self._overlay_shift + self.ax.transData
+
+        try:
+            self.ax.contourf(
+                x, y, values.T,
+                levels=[level, values.max() + 1.0],
+                colors=[REFERENCE_COLOR], alpha=0.16, transform=transform,
+            )
+            self.ax.contour(
+                x, y, values.T,
+                levels=[level],
+                colors=[REFERENCE_COLOR], linewidths=1.2, transform=transform,
+            )
+        except (ValueError, TypeError):
+            return
+
+        self._overlay_drawn = True
+
+    def _auto_overlay_offset(self, low, high):
+        """
+        Dateizeit, an der der Referenzausschnitt am besten zum Spektrogramm
+        passt. Ohne Übereinstimmung beginnt er mit dem BirdNET-Segment.
+        """
+
+        data = self.data
+        reference = self.reference
+
+        band = data.freqs >= REFERENCE_MIN_FREQUENCY
+        frames = max(1, int(round((high - low) * reference.frame_step / data.frame_step)))
+
+        pattern = resample_to_grid(
+            reference.excess[low:high], reference.frame_step, reference.freqs,
+            data.frame_step, data.freqs, frames,
+        )
+        lag, score = best_alignment(noise_excess(data.db)[:, band], pattern[:, band])
+
+        if score <= 0:
+            return data.start
+
+        first_frame_time = low * reference.frame_step - self.reference_view_start
+        return data.excerpt_start + lag * data.frame_step - first_frame_time
+
     # --------------------------------------------------------
-    # Maus
+    # Maus: Klick = abspielen, Ziehen = verschieben
     # --------------------------------------------------------
 
-    def _on_click(self, event):
+    def _on_press(self, event):
 
-        if (
-            event.button != 1
-            or event.inaxes is not self.ax
-            or event.xdata is None
-            or not self.is_ready()
+        if event.button != 1 or not self.is_ready() or event.inaxes is None:
+            return
+
+        if event.inaxes is not self.ax and not (
+            event.inaxes is self.ax_reference and self.reference_line is not None
         ):
             return
 
-        self.seekRequested.emit(float(event.xdata))
+        self._press = {
+            "axes": event.inaxes,
+            "x": event.x,
+            "xdata": event.xdata,
+            "dragging": False,
+            "offset": self.overlay_offset,
+            "start": self.reference_view_start,
+        }
+
+    def _on_motion(self, event):
+
+        press = self._press
+
+        if press is None or event.x is None:
+            return
+
+        axes = press["axes"]
+        dx = event.x - press["x"]
+
+        if not press["dragging"]:
+
+            if abs(dx) < DRAG_THRESHOLD_PIXELS:
+                return
+
+            # Ohne Overlay gibt es im Spektrogramm nichts zu verschieben
+            if axes is self.ax and not self._overlay_drawn:
+                return
+
+            press["dragging"] = True
+
+        low, high = axes.get_xlim()
+        seconds_per_pixel = (high - low) / max(axes.bbox.width, 1.0)
+
+        if axes is self.ax:
+            self.overlay_offset = press["offset"] + dx * seconds_per_pixel
+            self._overlay_shift.clear().translate(self.overlay_offset, 0)
+        else:
+            window = self.reference_window_length()
+            start = press["start"] - dx * seconds_per_pixel
+            start = min(max(start, 0.0), max(self.reference.duration - window, 0.0))
+            self.reference_view_start = start
+            axes.set_xlim(start, start + window)
+
+        self.canvas.draw_idle()
+
+    def _on_release(self, event):
+
+        press = self._press
+        self._press = None
+
+        if press is None or event.button != 1:
+            return
+
+        if press["dragging"]:
+            if press["axes"] is self.ax_reference:
+                # Neuer Referenzausschnitt: Farbskala und Overlay neu berechnen
+                self.overlay_offset = None
+                self._invalidate()
+            return
+
+        if press["xdata"] is None or not self.is_ready():
+            return
+
+        if press["axes"] is self.ax:
+            self.seekRequested.emit(float(press["xdata"]))
+        elif press["axes"] is self.ax_reference:
+            self.referenceSeekRequested.emit(float(press["xdata"]))
 
     def show_context_menu(self, position):
 
@@ -1622,8 +2027,27 @@ class SpectrogramWidget(QWidget):
         save_action = menu.addAction("Als PNG speichern …")
         save_action.setEnabled(self.is_ready())
 
-        if menu.exec_(self.canvas.mapToGlobal(position)) == save_action:
+        align_action = open_action = None
+
+        if self.reference_enabled:
+            menu.addSeparator()
+            align_action = menu.addAction("Overlay automatisch ausrichten")
+            align_action.setEnabled(self._overlay_drawn)
+            open_action = menu.addAction("Referenz auf xeno-canto öffnen")
+            open_action.setEnabled(self.reference is not None)
+
+        chosen = menu.exec_(self.canvas.mapToGlobal(position))
+
+        if chosen is None:
+            return
+
+        if chosen == save_action:
             self.save_png()
+        elif chosen == align_action:
+            self.overlay_offset = None
+            self._invalidate()
+        elif chosen == open_action:
+            QDesktopServices.openUrl(QUrl(self.reference.candidate["url"]))
 
     def export_footer(self):
         """Fußzeile: Datei, Gerät/Standort, Segment und Spektrogramm-Einstellungen."""
@@ -1669,6 +2093,667 @@ class SpectrogramWidget(QWidget):
             "Spektrogramm als PNG speichern",
             bbox_inches=None,
         )
+
+
+# ============================================================
+# Referenzruf von xeno-canto
+# ============================================================
+
+class ReferenceLoadError(Exception):
+    """Fehler beim Laden einer Referenz – Text ist für die Anzeige gedacht."""
+
+
+# BirdNET-Klassen ohne Tierart (in der CSV steht der Klassenname auch als
+# „Scientific name“)
+BIRDNET_NON_SPECIES = {
+    "dog", "engine", "environmental", "fireworks", "gun", "human non-vocal",
+    "human vocal", "human whistle", "noise", "power tools", "siren",
+}
+
+
+def reference_species(scientific_name):
+    """
+    "Strix aluco" -> ("Strix", "aluco"); None für BirdNET-Klassen ohne
+    Artnamen (Engine, Siren, Human vocal, …).
+    """
+
+    if is_missing(scientific_name):
+        return None
+
+    if str(scientific_name).strip().lower() in BIRDNET_NON_SPECIES:
+        return None
+
+    parts = str(scientific_name).split()
+
+    if len(parts) < 2 or not parts[0][:1].isupper() or not parts[1].islower():
+        return None
+
+    if not all(part.replace("-", "").isalpha() for part in parts[:2]):
+        return None
+
+    return parts[0], parts[1]
+
+
+def reference_queries(genus, epithet, sound_type=""):
+    """
+    Suchanfragen für xeno-canto in absteigender Strenge: zuerst Qualität A
+    aus Europa, dann jede Qualität aus Europa, dann weltweit.
+    """
+
+    base = f"gen:{genus} sp:{epithet}"
+
+    if sound_type:
+        base += f' type:"{sound_type}"'
+
+    return [
+        f"{base} q:A area:europe",
+        f"{base} area:europe",
+        f"{base} q:A",
+        base,
+    ]
+
+
+def absolute_url(url):
+    """xeno-canto liefert URLs teils ohne Protokoll ("//xeno-canto.org/…")."""
+
+    url = str(url or "").strip()
+
+    if url.startswith("//"):
+        return "https:" + url
+
+    return url
+
+
+def parse_length(value):
+    """Aufnahmedauer "1:02" / "1:02:03" / "42" -> Sekunden (0 wenn unbekannt)."""
+
+    try:
+        seconds = 0.0
+        for part in str(value).strip().split(":"):
+            seconds = seconds * 60 + float(part)
+        return seconds
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def format_length(seconds):
+    seconds = int(round(seconds))
+    return f"{seconds // 60}:{seconds % 60:02d}"
+
+
+def license_label(url):
+    """
+    "//creativecommons.org/licenses/by-nc-sa/4.0/" -> "CC BY-NC-SA 4.0"
+    """
+
+    url = str(url or "")
+
+    match = re.search(r"licenses/([a-z\-]+)/([\d.]+)", url)
+    if match:
+        return f"CC {match.group(1).upper()} {match.group(2)}"
+
+    match = re.search(r"publicdomain/zero/([\d.]+)", url)
+    if match:
+        return f"CC0 {match.group(1)}"
+
+    return url or "Lizenz unbekannt"
+
+
+def is_restricted_recording(recording):
+    """Bei geschützten Arten gibt xeno-canto keine Audiodatei heraus."""
+
+    redacted = (recording.get("_meta") or {}).get("redacted_fields") or {}
+    file_url = recording.get("file")
+
+    return "file" in redacted or not file_url or file_url == "restricted_species"
+
+
+def reference_candidates(recordings):
+    """
+    Aufnahmen aus der xeno-canto-Antwort -> (Kandidaten, Anzahl gesperrter).
+
+    Sortierung: Qualität, typische Laute vor untypischen (aberrant,
+    Nachahmung), ohne Hintergrundarten zuerst, 5–90 s lang (schnell geladen,
+    Ruf leicht zu finden), Deutschland zuerst, Länge.
+    """
+
+    candidates = []
+    restricted = 0
+
+    for recording in recordings or []:
+
+        if not isinstance(recording, dict):
+            continue
+
+        number = str(recording.get("id", "")).strip()
+
+        if not number.isdigit():
+            continue
+
+        if is_restricted_recording(recording):
+            restricted += 1
+            continue
+
+        also = recording.get("also") or []
+        if isinstance(also, str):
+            also = [also]
+
+        candidates.append({
+            "id": number,
+            "file": absolute_url(recording.get("file")),
+            "file_name": str(recording.get("file-name") or ""),
+            "url": absolute_url(recording.get("url") or f"//xeno-canto.org/{number}"),
+            "gen": str(recording.get("gen") or ""),
+            "sp": str(recording.get("sp") or ""),
+            "en": str(recording.get("en") or ""),
+            "rec": str(recording.get("rec") or ""),
+            "cnt": str(recording.get("cnt") or ""),
+            "loc": str(recording.get("loc") or ""),
+            "type": str(recording.get("type") or ""),
+            "q": str(recording.get("q") or ""),
+            "length": parse_length(recording.get("length")),
+            "lic": absolute_url(recording.get("lic")),
+            "also": [str(name) for name in also if str(name).strip()],
+        })
+
+    def sort_key(candidate):
+        length = candidate["length"]
+        atypical = any(
+            word in candidate["type"].lower()
+            for word in ("aberrant", "imitation", "mimicry")
+        )
+        return (
+            REFERENCE_QUALITY_ORDER.get(candidate["q"], 5),
+            1 if atypical else 0,
+            1 if candidate["also"] else 0,
+            0 if 5 <= length <= 90 else 1,
+            0 if candidate["cnt"] == "Germany" else 1,
+            length,
+        )
+
+    candidates.sort(key=sort_key)
+
+    return candidates, restricted
+
+
+def candidate_label(candidate):
+    """Eintrag in der Auswahlliste der Referenzaufnahmen."""
+
+    parts = [f"XC{candidate['id']}"]
+
+    for key in ("type", "cnt"):
+        if candidate.get(key):
+            parts.append(candidate[key])
+
+    if candidate.get("q"):
+        parts.append(f"Qualität {candidate['q']}")
+
+    if candidate.get("length"):
+        parts.append(format_length(candidate["length"]))
+
+    return " · ".join(parts)
+
+
+def candidate_attribution(candidate):
+    """Pflichtangaben laut xeno-canto: Aufnehmer, Katalognummer, Lizenz."""
+
+    return (
+        f"XC{candidate['id']} · © {candidate.get('rec') or 'unbekannt'} · "
+        f"{license_label(candidate.get('lic'))} · xeno-canto.org"
+    )
+
+
+def api_error_message(data):
+    """Fehlermeldung aus einer xeno-canto-Antwort (beide bekannten Formen)."""
+
+    if not isinstance(data, dict):
+        return None
+
+    error = data.get("error")
+
+    if isinstance(error, dict):
+        return str(error.get("message") or error.get("code") or "unbekannter Fehler")
+
+    if error:
+        return str(data.get("message") or error)
+
+    return None
+
+
+def http_get(url, output_path=None, timeout=30):
+    """
+    GET-Anfrage -> (HTTP-Status, Inhalt). Mit output_path wird der Inhalt in
+    die Datei geschrieben (Rückgabe dann b"").
+
+    Bevorzugt das curl von macOS: Es nutzt die Zertifikate des Systems, die
+    einer python.org-Installation ohne „Install Certificates“ fehlen. Die URL
+    (mit API-Schlüssel) geht über stdin, damit sie nicht in der Prozessliste
+    auftaucht.
+    """
+
+    if any(ch in url for ch in '"\\\n\r'):
+        raise ReferenceLoadError("Ungültige Adresse.")
+
+    curl = shutil.which("curl")
+
+    if curl:
+
+        command = [
+            curl, "--silent", "--show-error", "--location",
+            "--max-time", str(timeout),
+            "--user-agent", XENO_CANTO_USER_AGENT,
+            "--config", "-",
+            "--write-out", "\n%{http_code}",
+        ]
+
+        if output_path:
+            command += ["--output", output_path]
+
+        try:
+            process = subprocess.run(
+                command,
+                input=f'url = "{url}"\n'.encode("utf-8"),
+                capture_output=True,
+                timeout=timeout + 15,
+            )
+        except (OSError, subprocess.SubprocessError) as e:
+            raise ReferenceLoadError(f"Keine Verbindung zu xeno-canto ({e}).")
+
+        if process.returncode != 0:
+            detail = process.stderr.decode("utf-8", "replace").strip()
+            raise ReferenceLoadError(
+                "Keine Verbindung zu xeno-canto"
+                + (f":\n{detail}" if detail else f" (curl-Fehler {process.returncode}).")
+            )
+
+        body, _, code = process.stdout.rpartition(b"\n")
+
+        try:
+            return int(code), body
+        except ValueError:
+            return 0, process.stdout
+
+    request = urllib.request.Request(url, headers={"User-Agent": XENO_CANTO_USER_AGENT})
+
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            status, body = response.status, response.read()
+    except urllib.error.HTTPError as e:
+        status, body = e.code, e.read()
+    except (urllib.error.URLError, OSError) as e:
+        raise ReferenceLoadError(f"Keine Verbindung zu xeno-canto ({e}).")
+
+    if output_path:
+        with open(output_path, "wb") as f:
+            f.write(body)
+        body = b""
+
+    return status, body
+
+
+def search_xeno_canto(api_key, genus, epithet, sound_type="", api_url=XENO_CANTO_API_URL):
+    """
+    Sucht Aufnahmen einer Art -> (Kandidaten, Anzahl gesperrter Aufnahmen).
+    Die Anfragen werden gelockert, bis etwas gefunden wird.
+    """
+
+    restricted_total = 0
+
+    for query in reference_queries(genus, epithet, sound_type):
+
+        url = api_url + "?" + urllib.parse.urlencode(
+            {"query": query, "key": api_key, "per_page": 100, "page": 1}
+        )
+
+        status, body = http_get(url)
+
+        try:
+            data = json.loads(body.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError):
+            raise ReferenceLoadError(f"Unerwartete Antwort von xeno-canto (HTTP {status}).")
+
+        message = api_error_message(data)
+
+        if message or status >= 400:
+            hint = ""
+            if status in (401, 403) or "key" in str(message).lower():
+                hint = "\nAPI-Schlüssel über „🔑“ prüfen."
+            raise ReferenceLoadError(
+                f"xeno-canto meldet: {message or f'HTTP {status}'}{hint}"
+            )
+
+        candidates, restricted = reference_candidates(data.get("recordings"))
+        restricted_total += restricted
+
+        if candidates:
+            return candidates[:REFERENCE_MAX_CANDIDATES], restricted_total
+
+    return [], restricted_total
+
+
+def convert_to_wav(source, target):
+    """
+    Beliebiges Audioformat -> 16-Bit-PCM-WAV, damit Spektrogramm (wave-Modul)
+    und Wiedergabe dieselbe Datei nutzen. macOS: afconvert, sonst ffmpeg.
+    """
+
+    afconvert = shutil.which("afconvert")
+    ffmpeg = shutil.which("ffmpeg")
+
+    if afconvert:
+        command = [afconvert, "-f", "WAVE", "-d", "LEI16", source, target]
+    elif ffmpeg:
+        command = [
+            ffmpeg, "-nostdin", "-loglevel", "error", "-y", "-i", source,
+            "-acodec", "pcm_s16le", target,
+        ]
+    else:
+        raise ReferenceLoadError(
+            "Die Referenz kann nicht umgewandelt werden (afconvert/ffmpeg fehlt)."
+        )
+
+    try:
+        process = subprocess.run(command, capture_output=True, timeout=180)
+    except (OSError, subprocess.SubprocessError) as e:
+        raise ReferenceLoadError(f"Umwandlung der Referenz fehlgeschlagen ({e}).")
+
+    if process.returncode != 0 or not os.path.isfile(target):
+        detail = process.stderr.decode("utf-8", "replace").strip()
+        raise ReferenceLoadError(
+            "Umwandlung der Referenz fehlgeschlagen" + (f":\n{detail}" if detail else ".")
+        )
+
+
+def reference_cache_directory():
+    """~/Library/Caches/birdnet_qt_player/xeno-canto (macOS)."""
+
+    base = QStandardPaths.writableLocation(QStandardPaths.GenericCacheLocation)
+
+    if not base:
+        base = os.path.join(os.path.expanduser("~"), ".cache")
+
+    return os.path.join(base, "birdnet_qt_player", "xeno-canto")
+
+
+ReferenceRequest = namedtuple("ReferenceRequest", "genus epithet sound_type index")
+
+
+class ReferenceSignals(QObject):
+    """Meldet das Ergebnis von fetch_reference aus dem Hintergrund-Thread."""
+
+    done = pyqtSignal(object)
+
+
+def cached_search(request, api_key, cache_directory, api_url=XENO_CANTO_API_URL):
+    """
+    Suchergebnisse einer Art (Kandidaten, Anzahl gesperrter, Hinweis) –
+    zwischengespeichert für REFERENCE_SEARCH_MAX_AGE_DAYS Tage.
+    """
+
+    directory = os.path.join(cache_directory, "search")
+    name = f"{request.genus}_{request.epithet}_{request.sound_type or 'alle'}.json"
+    path = os.path.join(directory, name)
+
+    cached = None
+
+    try:
+        with open(path, encoding="utf-8") as f:
+            cached = json.load(f)
+    except (OSError, ValueError):
+        pass
+
+    if cached is not None:
+        age = time.time() - float(cached.get("fetched", 0))
+        if 0 <= age < REFERENCE_SEARCH_MAX_AGE_DAYS * 86400:
+            return cached.get("candidates", []), cached.get("restricted", 0), None
+
+    try:
+        candidates, restricted = search_xeno_canto(
+            api_key, request.genus, request.epithet, request.sound_type, api_url,
+        )
+    except ReferenceLoadError as e:
+        # Offline oder Störung: ältere Suchergebnisse sind besser als nichts
+        if cached is not None and cached.get("candidates"):
+            return cached["candidates"], cached.get("restricted", 0), (
+                f"ältere Suchergebnisse, xeno-canto nicht erreichbar ({e})"
+            )
+        raise
+
+    os.makedirs(directory, exist_ok=True)
+    temporary = path + ".tmp"
+
+    with open(temporary, "w", encoding="utf-8") as f:
+        json.dump(
+            {"fetched": time.time(), "candidates": candidates, "restricted": restricted},
+            f, ensure_ascii=False, indent=1,
+        )
+
+    os.replace(temporary, path)
+
+    return candidates, restricted, None
+
+
+def download_reference(candidate, cache_directory):
+    """Aufnahme herunterladen und als WAV ablegen (dauerhaft zwischengespeichert)."""
+
+    directory = os.path.join(cache_directory, "audio")
+    target = os.path.join(directory, f"XC{candidate['id']}.wav")
+
+    if os.path.isfile(target):
+        return target
+
+    os.makedirs(directory, exist_ok=True)
+
+    extension = os.path.splitext(candidate.get("file_name") or "")[1].lower()
+    if not re.fullmatch(r"\.[a-z0-9]{1,5}", extension):
+        extension = ".mp3"
+
+    source = os.path.join(directory, f"XC{candidate['id']}.download{extension}")
+    temporary = os.path.join(directory, f"XC{candidate['id']}.tmp.wav")
+
+    try:
+        status, _body = http_get(candidate["file"], output_path=source, timeout=180)
+
+        if status >= 400 or not os.path.isfile(source) or os.path.getsize(source) == 0:
+            raise ReferenceLoadError(
+                f"Download von XC{candidate['id']} fehlgeschlagen (HTTP {status})."
+            )
+
+        convert_to_wav(source, temporary)
+        os.replace(temporary, target)
+
+    finally:
+        for path in (source, temporary):
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+
+    return target
+
+
+def fetch_reference(request, api_key, cache_directory, api_url=XENO_CANTO_API_URL):
+    """
+    Suche -> gewählte Aufnahme laden. Läuft im Hintergrund-Thread.
+
+    Rückgabe: {request, candidates, restricted, candidate, wav, error, notice}
+    """
+
+    result = {
+        "request": request,
+        "candidates": [],
+        "restricted": 0,
+        "candidate": None,
+        "wav": None,
+        "error": None,
+        "notice": None,
+    }
+
+    try:
+        candidates, restricted, notice = cached_search(
+            request, api_key, cache_directory, api_url
+        )
+        result.update(candidates=candidates, restricted=restricted, notice=notice)
+
+        if candidates:
+            index = min(max(request.index, 0), len(candidates) - 1)
+            result["candidate"] = candidates[index]
+            result["wav"] = download_reference(candidates[index], cache_directory)
+
+    except ReferenceLoadError as e:
+        result["error"] = str(e)
+    except Exception as e:
+        result["error"] = f"Referenz konnte nicht geladen werden ({e!r})."
+
+    return result
+
+
+# Ausgewertete Referenzaufnahme (Zeiten in s ab Aufnahmebeginn)
+ReferenceData = namedtuple(
+    "ReferenceData",
+    "db excess frame_step freqs rate duration best_start candidate wav",
+)
+
+
+def box_smooth(values, frames=7, bins=3):
+    """
+    Gleitender Mittelwert über frames Zeitschritte (~35 ms) und bins
+    Frequenzstufen – über kumulierte Summen, also auch für lange Aufnahmen
+    schnell.
+    """
+
+    out = np.asarray(values, dtype=np.float64)
+
+    for axis, size in ((0, frames), (1, bins)):
+
+        if size <= 1 or out.shape[axis] < size:
+            continue
+
+        pad = [(0, 0), (0, 0)]
+        pad[axis] = (size // 2, size - 1 - size // 2)
+        padded = np.pad(out, pad, mode="edge")
+
+        cumulative = np.cumsum(padded, axis=axis)
+        zero = np.zeros_like(np.take(cumulative, [0], axis=axis))
+        cumulative = np.concatenate([zero, cumulative], axis=axis)
+
+        n = out.shape[axis]
+        out = (
+            np.take(cumulative, np.arange(size, size + n), axis=axis)
+            - np.take(cumulative, np.arange(0, n), axis=axis)
+        ) / size
+
+    return out
+
+
+def noise_excess(db):
+    """
+    Pegel über dem Rauschteppich in dB, geglättet. Der Rauschteppich ist der
+    Median je Frequenz – gleichmäßiges Rauschen (Wind, Verkehr) fällt so
+    heraus, auch wenn es lauter ist als der Ruf.
+    """
+
+    excess = np.maximum(db - np.median(db, axis=0, keepdims=True), 0.0)
+    return box_smooth(excess)
+
+
+def loudest_window(excess, frame_step, freqs, window_seconds):
+    """
+    Beginn (s) des Fensters mit der meisten Energie über dem Rauschteppich –
+    dort liegt in der Regel der Ruf. Tiefe Frequenzen (Wind) zählen nicht mit.
+    """
+
+    frames = max(1, int(round(window_seconds / frame_step)))
+
+    if len(excess) <= frames:
+        return 0.0
+
+    band = freqs >= REFERENCE_MIN_FREQUENCY
+    energy = excess[:, band].sum(axis=1)
+
+    cumulative = np.concatenate([[0.0], np.cumsum(energy)])
+    sums = cumulative[frames:] - cumulative[:-frames]
+
+    return float(np.argmax(sums)) * frame_step
+
+
+def load_reference_data(wav, candidate):
+    """Referenz-WAV lesen und Spektrogramm über alle Frequenzen berechnen."""
+
+    samples, rate, _start = read_wav_excerpt(wav, 0.0, REFERENCE_MAX_ANALYSIS_SECONDS)
+    result = compute_spectrogram(samples, rate)
+
+    if result is None:
+        raise ValueError("Die Referenzaufnahme ist zu kurz.")
+
+    db, frame_step, freqs = result
+    excess = noise_excess(db)
+    duration = len(samples) / rate
+    window = min(REFERENCE_EXCERPT_SECONDS, duration)
+
+    return ReferenceData(
+        db=db,
+        excess=excess,
+        frame_step=frame_step,
+        freqs=freqs,
+        rate=rate,
+        duration=duration,
+        best_start=loudest_window(excess, frame_step, freqs, window),
+        candidate=candidate,
+        wav=wav,
+    )
+
+
+def frame_range(frame_step, start, end, count):
+    """Frame-Indizes, deren Mitte zwischen start und end (s) liegt."""
+
+    first = int(math.ceil(start / frame_step - 1e-9))
+    last = int(math.floor(end / frame_step + 1e-9))
+
+    return max(0, first), min(count, last + 1)
+
+
+def resample_to_grid(values, frame_step, freqs, target_step, target_freqs, frames):
+    """
+    values [Frames × Frequenzen] auf ein anderes Zeit-/Frequenzraster
+    (nächster Nachbar) – z. B. Referenz mit 44,1 kHz auf eine 48-kHz-Aufnahme.
+    Frequenzen über dem Bereich der Quelle werden 0.
+    """
+
+    times = np.arange(frames) * target_step
+    t_index = np.clip(np.round(times / frame_step).astype(int), 0, len(values) - 1)
+
+    bin_width = freqs[1] - freqs[0]
+    f_index = np.clip(np.round(target_freqs / bin_width).astype(int), 0, len(freqs) - 1)
+
+    out = values[t_index][:, f_index]
+    out[:, target_freqs > freqs[-1] + bin_width / 2] = 0.0
+
+    return out
+
+
+def best_alignment(target, pattern):
+    """
+    Verschiebung (in Frames), bei der pattern am besten in target passt
+    (Kreuzkorrelation über die Zeit, summiert über alle Frequenzen).
+    Rückgabe: (Verschiebung, Güte) – Güte 0 heißt: keine Übereinstimmung.
+    """
+
+    n_target, n_pattern = len(target), len(pattern)
+
+    if n_target == 0 or n_pattern == 0:
+        return 0, 0.0
+
+    if n_pattern > n_target:
+        pattern = pattern[:n_target]
+        n_pattern = n_target
+
+    n = n_target + n_pattern
+    spectrum = np.fft.rfft(target, n, axis=0) * np.conj(np.fft.rfft(pattern, n, axis=0))
+    correlation = np.fft.irfft(spectrum.sum(axis=1), n)[: n_target - n_pattern + 1]
+
+    lag = int(np.argmax(correlation))
+    return lag, float(max(correlation[lag], 0.0))
 
 
 # ============================================================
@@ -2521,6 +3606,44 @@ class BirdNETChartWindow(QMainWindow):
 # Hauptfenster
 # ============================================================
 
+class XenoCantoKeyDialog(QDialog):
+    """Eingabe des kostenlosen xeno-canto-API-Schlüssels."""
+
+    def __init__(self, key="", parent=None):
+        super().__init__(parent)
+
+        self.setWindowTitle("xeno-canto-API-Schlüssel")
+
+        text = QLabel(
+            "Für Referenzrufe braucht der Player einen kostenlosen API-Schlüssel "
+            "von xeno-canto:<br><br>"
+            f'1. Unter <a href="{XENO_CANTO_ACCOUNT_URL}">xeno-canto.org/account</a> '
+            "ein Konto anlegen bzw. anmelden.<br>"
+            "2. Die E-Mail-Adresse bestätigen.<br>"
+            "3. Den Schlüssel von der Kontoseite hier einfügen.<br><br>"
+            "Der Schlüssel wird nur in den Einstellungen dieses Programms gespeichert."
+        )
+        text.setTextFormat(Qt.RichText)
+        text.setOpenExternalLinks(True)
+        text.setWordWrap(True)
+
+        self.edit = QLineEdit(key)
+        self.edit.setPlaceholderText("API-Schlüssel")
+        self.edit.setMinimumWidth(360)
+
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+
+        layout = QVBoxLayout(self)
+        layout.addWidget(text)
+        layout.addWidget(self.edit)
+        layout.addWidget(buttons)
+
+    def key(self):
+        return self.edit.text().strip()
+
+
 class BirdNETPlayer(QMainWindow):
 
     def __init__(self):
@@ -2546,6 +3669,19 @@ class BirdNETPlayer(QMainWindow):
 
         self.audio = NativeAudioPlayer(self)
 
+        # Referenzruf (xeno-canto): eigener Player, damit die WAV-Datei der
+        # Erkennung geladen bleibt
+        self.reference_audio = NativeAudioPlayer(self)
+        self.reference_signals = ReferenceSignals(self)
+        self.reference_signals.done.connect(self.reference_result)
+        self.reference_busy = False
+        self.reference_requested = None   # ReferenceRequest, die gezeigt werden soll
+        self.reference_loaded = None      # ReferenceRequest, die gezeigt wird
+        self.reference_choice = {}        # (Gattung, Art, Typ) -> gewählte Aufnahme
+        self.reference_data_cache = {}    # WAV-Pfad -> ReferenceData
+        self.reference_cache_directory = reference_cache_directory()
+        self.reference_api_url = XENO_CANTO_API_URL
+
         self.settings = QSettings("birdnet_qt_player", "BirdNETPlayer")
 
         self.proxy_model = DetectionFilterProxyModel(self)
@@ -2557,6 +3693,7 @@ class BirdNETPlayer(QMainWindow):
         self.init_ui()
 
         self.audio.positionChanged.connect(self.update_playback_marker)
+        self.reference_audio.positionChanged.connect(self.update_reference_marker)
 
     # --------------------------------------------------------
     # UI
@@ -2625,11 +3762,13 @@ class BirdNETPlayer(QMainWindow):
         self.table.setModel(self.proxy_model)
         self.table.rowActivated.connect(self.play_proxy_row)
         self.table.reviewKeyPressed.connect(self.set_review_status)
+        self.table.referenceKeyPressed.connect(self.toggle_reference_playback)
         self.table.clicked.connect(lambda index: self.play_proxy_row(index.row()))
 
         # Spektrogramm unter der Tabelle, Höhe per Trennlinie verstellbar
         self.spectrogram = SpectrogramWidget()
         self.spectrogram.seekRequested.connect(self.play_from_position)
+        self.spectrogram.referenceSeekRequested.connect(self.play_reference_from)
         self.spectrogram.header_provider = self.spectrogram_header
 
         self.splitter = QSplitter(Qt.Vertical)
@@ -2695,12 +3834,13 @@ class BirdNETPlayer(QMainWindow):
         )
         review_layout.addWidget(self.advance_checkbox)
 
-        keys_hint = QLabel("A ← zurück   G → weiter   Leertaste ▶/■")
+        keys_hint = QLabel("A ← zurück   G → weiter   Leertaste ▶/■   R Referenz")
         keys_hint.setStyleSheet("color: gray;")
         keys_hint.setToolTip(
             "Linke Hand auf der Grundreihe:\n"
             "A  zurück · S  bestätigt · D  unsicher · F  falsch · G  weiter\n"
             "Leertaste oder Enter  abspielen/stoppen · ⌫  Prüfstatus entfernen\n"
+            "R (über F)  Referenzruf abspielen/stoppen\n"
             "Pfeiltasten ↑ ↓ funktionieren weiterhin."
         )
         review_layout.addStretch()
@@ -2719,7 +3859,7 @@ class BirdNETPlayer(QMainWindow):
 
         self.stop_button = QPushButton()
         self.stop_button.setObjectName("stopButton")
-        self.stop_button.clicked.connect(self.audio.stop)
+        self.stop_button.clicked.connect(self.stop_all)
 
         # Breite fest an der längsten (fetten) Beschriftung ausrichten,
         # damit die Buttons beim Zustandswechsel nicht springen.
@@ -2777,8 +3917,77 @@ class BirdNETPlayer(QMainWindow):
         audio_layout.addStretch()
         main_layout.addLayout(audio_layout)
 
+        # Referenzruf von xeno-canto
+        reference_layout = QHBoxLayout()
+
+        self.reference_checkbox = QCheckBox("Referenzruf von xeno-canto")
+        self.reference_checkbox.setToolTip(
+            "Rechts neben dem Spektrogramm eine Referenzaufnahme der von BirdNET\n"
+            "angegebenen Art zeigen – im selben Maßstab (kHz und Sekunden)."
+        )
+
+        self.reference_type_combo = QComboBox()
+        self.reference_type_combo.setToolTip("Welche Lautäußerung als Referenz gesucht wird")
+        for label, sound_type in REFERENCE_TYPES:
+            self.reference_type_combo.addItem(label, sound_type)
+
+        self.reference_candidate_combo = QComboBox()
+        self.reference_candidate_combo.setToolTip(
+            "Andere Aufnahme dieser Art wählen (beste Qualität zuerst)"
+        )
+        self.reference_candidate_combo.setSizeAdjustPolicy(
+            QComboBox.AdjustToMinimumContentsLengthWithIcon
+        )
+        self.reference_candidate_combo.setMinimumContentsLength(34)
+
+        self.overlay_checkbox = QCheckBox("Overlay")
+        self.overlay_checkbox.setToolTip(
+            "Kontur des Referenzrufs über dem Spektrogramm zeigen.\n"
+            "Sie wird automatisch ausgerichtet und lässt sich mit der Maus\n"
+            "waagerecht verschieben; die Frequenz bleibt fest."
+        )
+
+        self.reference_play_button = QPushButton()
+        self.reference_play_button.setObjectName("referenceButton")
+        self.reference_play_button.setStyleSheet(TRANSPORT_BUTTON_STYLE)
+        self.reference_play_button.clicked.connect(self.toggle_reference_playback)
+        self.reference_play_button.setMinimumWidth(max(
+            metrics.horizontalAdvance(text)
+            for text in (REFERENCE_PLAY_TEXT_IDLE, REFERENCE_PLAY_TEXT_PLAYING)
+        ) + 40)
+
+        key_button = QPushButton("🔑")
+        key_button.setToolTip("xeno-canto-API-Schlüssel eingeben")
+        key_button.clicked.connect(lambda: self.edit_api_key())
+
+        self.reference_info_label = QLabel("")
+        self.reference_info_label.setTextFormat(Qt.RichText)
+        self.reference_info_label.setOpenExternalLinks(True)
+        self.reference_info_label.setStyleSheet("color: gray;")
+
+        for widget in (
+            self.reference_checkbox,
+            self.reference_type_combo,
+            self.reference_candidate_combo,
+            self.overlay_checkbox,
+            self.reference_play_button,
+            key_button,
+        ):
+            widget.setFocusPolicy(Qt.NoFocus)
+
+        reference_layout.addWidget(self.reference_checkbox)
+        reference_layout.addWidget(self.reference_type_combo)
+        reference_layout.addWidget(self.reference_candidate_combo)
+        reference_layout.addWidget(self.overlay_checkbox)
+        reference_layout.addWidget(self.reference_play_button)
+        reference_layout.addWidget(key_button)
+        reference_layout.addSpacing(8)
+        reference_layout.addWidget(self.reference_info_label, 1)
+        main_layout.addLayout(reference_layout)
+
         self.audio.stateChanged.connect(self.update_transport_buttons)
-        self.update_transport_buttons(self.audio.is_playing())
+        self.reference_audio.stateChanged.connect(self.update_transport_buttons)
+        self.update_transport_buttons()
 
         # Gespeicherte Spektrogramm-Einstellungen
         index = self.max_frequency_combo.findData(
@@ -2792,6 +4001,26 @@ class BirdNETPlayer(QMainWindow):
         visible = self.settings.value("spectrogram_visible", True, type=bool)
         self.spectrogram_checkbox.setChecked(visible)
         self.toggle_spectrogram(visible)
+
+        # Gespeicherte Referenz-Einstellungen (ohne beim Start nach dem
+        # Schlüssel zu fragen)
+        index = self.reference_type_combo.findData(
+            self.settings.value("reference_type", "", type=str)
+        )
+        self.reference_type_combo.setCurrentIndex(max(index, 0))
+
+        overlay = self.settings.value("reference_overlay", True, type=bool)
+        self.overlay_checkbox.setChecked(overlay)
+        self.spectrogram.set_overlay_enabled(overlay)
+
+        enabled = self.settings.value("reference_enabled", False, type=bool)
+        self.reference_checkbox.setChecked(enabled)
+        self.reference_toggled(enabled, ask=False)
+
+        self.reference_checkbox.toggled.connect(self.reference_toggled)
+        self.reference_type_combo.currentIndexChanged.connect(self.reference_type_changed)
+        self.reference_candidate_combo.activated.connect(self.reference_candidate_chosen)
+        self.overlay_checkbox.toggled.connect(self.overlay_toggled)
 
         # Aktuelle Datei
         main_layout.addWidget(QLabel("Aktuelle WAV-Datei:"))
@@ -3349,8 +4578,8 @@ class BirdNETPlayer(QMainWindow):
     def toggle_playback(self):
         """Leertaste/Enter: laufende Wiedergabe stoppen, sonst aktuelle Zeile abspielen."""
 
-        if self.audio.is_playing():
-            self.audio.stop()
+        if self.audio.is_playing() or self.reference_audio.is_playing():
+            self.stop_all()
             return
 
         current = self.table.currentIndex()
@@ -3444,8 +4673,10 @@ class BirdNETPlayer(QMainWindow):
                   f"Confidence {confidence_text}",
             name=str(data["Common name"]),
         )
+        self.request_reference()
 
         # Etwas vor dem BirdNET-Segment starten
+        self.reference_audio.stop()
         self.audio.play_segment(
             filename,
             max(0.0, start - PRE_ROLL_SECONDS),
@@ -3456,17 +4687,28 @@ class BirdNETPlayer(QMainWindow):
     def loop_toggled(self, checked):
 
         self.audio.set_loop(checked)
-        self.update_transport_buttons(self.audio.is_playing())
+        self.reference_audio.set_loop(checked)
+        self.update_transport_buttons()
 
-    def update_transport_buttons(self, playing):
+    def stop_all(self):
+        """Erkennung und Referenz stoppen."""
+
+        self.audio.stop()
+        self.reference_audio.stop()
+
+    def update_transport_buttons(self, _playing=None):
         """Hebt den Button des aktuellen Zustands (spielt / gestoppt) hervor."""
+
+        playing = self.audio.is_playing()
+        reference_playing = self.reference_audio.is_playing()
+        stopped = not (playing or reference_playing)
 
         if playing:
             play_text = PLAY_TEXT_LOOP if self.audio.loop else PLAY_TEXT_PLAYING
-            stop_text = STOP_TEXT_IDLE
         else:
             play_text = PLAY_TEXT_IDLE
-            stop_text = STOP_TEXT_STOPPED
+
+        stop_text = STOP_TEXT_STOPPED if stopped else STOP_TEXT_IDLE
 
         self.play_button.setText(play_text)
         self.stop_button.setText(stop_text)
@@ -3479,13 +4721,22 @@ class BirdNETPlayer(QMainWindow):
             + shortcut_hint
         )
         self.stop_button.setToolTip(
-            ("Wiedergabe stoppen" if playing else "Keine Wiedergabe aktiv")
+            ("Keine Wiedergabe aktiv" if stopped else "Wiedergabe stoppen")
             + shortcut_hint
+        )
+
+        self.reference_play_button.setText(
+            REFERENCE_PLAY_TEXT_PLAYING if reference_playing else REFERENCE_PLAY_TEXT_IDLE
+        )
+        self.reference_play_button.setToolTip(
+            "Referenzausschnitt abspielen bzw. stoppen (Taste R).\n"
+            "Ein Klick in die Referenz spielt ab dieser Stelle."
         )
 
         for button, active in (
             (self.play_button, playing),
-            (self.stop_button, not playing),
+            (self.stop_button, stopped),
+            (self.reference_play_button, reference_playing),
         ):
             button.setProperty("active", active)
             # Dynamische Property -> Stylesheet neu anwenden
@@ -3546,6 +4797,7 @@ class BirdNETPlayer(QMainWindow):
         if not filename or file_missing(filename):
             return
 
+        self.reference_audio.stop()
         self.audio.play_segment(
             filename,
             seconds,
@@ -3564,6 +4816,280 @@ class BirdNETPlayer(QMainWindow):
         frequency = self.max_frequency_combo.currentData()
         self.spectrogram.set_max_frequency(frequency)
         self.settings.setValue("spectrogram_max_frequency", frequency)
+
+    # --------------------------------------------------------
+    # Referenzruf (xeno-canto)
+    # --------------------------------------------------------
+
+    def api_key(self):
+        return str(self.settings.value("xeno_canto_api_key", "", type=str) or "").strip()
+
+    def edit_api_key(self):
+        """Schlüssel abfragen; True, wenn danach einer gespeichert ist."""
+
+        dialog = XenoCantoKeyDialog(self.api_key(), self)
+
+        if dialog.exec_() != QDialog.Accepted:
+            return bool(self.api_key())
+
+        self.settings.setValue("xeno_canto_api_key", dialog.key())
+
+        # Mit neuem Schlüssel erneut suchen
+        self.reference_requested = None
+        self.reference_loaded = None
+        self.request_reference()
+
+        return bool(dialog.key())
+
+    def reference_toggled(self, checked, ask=True):
+
+        if checked and ask and not self.api_key() and not self.edit_api_key():
+            self.reference_checkbox.blockSignals(True)
+            self.reference_checkbox.setChecked(False)
+            self.reference_checkbox.blockSignals(False)
+            checked = False
+
+        self.settings.setValue("reference_enabled", checked)
+
+        for widget in (
+            self.reference_type_combo,
+            self.reference_candidate_combo,
+            self.overlay_checkbox,
+            self.reference_play_button,
+        ):
+            widget.setEnabled(checked)
+
+        self.spectrogram.set_reference_enabled(checked)
+
+        if checked:
+            self.request_reference()
+            return
+
+        self.reference_audio.stop()
+        self.reference_requested = None
+        self.reference_loaded = None
+        self.reference_candidate_combo.clear()
+        self.reference_info_label.setText("")
+        self.spectrogram.set_reference(None)
+
+    def reference_type_changed(self, _index=None):
+        self.settings.setValue("reference_type", self.reference_type_combo.currentData())
+        self.request_reference()
+
+    def reference_candidate_chosen(self, index):
+
+        request = self.reference_requested
+
+        if request is None or index < 0:
+            return
+
+        self.reference_choice[(request.genus, request.epithet, request.sound_type)] = index
+        self.request_reference()
+
+    def overlay_toggled(self, checked):
+        self.settings.setValue("reference_overlay", checked)
+        self.spectrogram.set_overlay_enabled(checked)
+
+    def show_reference_message(self, text):
+        """Statt einer Referenz einen Hinweis im Referenzfeld zeigen."""
+
+        self.reference_loaded = None
+        self.reference_audio.stop()
+        self.reference_candidate_combo.clear()
+        self.reference_info_label.setText("")
+        self.spectrogram.set_reference(None, text)
+
+    def request_reference(self):
+        """Referenz für die Art der angezeigten Erkennung anfordern."""
+
+        if not self.reference_checkbox.isChecked():
+            return
+
+        row = self.spectrogram_row
+
+        if row is None or not 0 <= row < len(self.df):
+            self.reference_requested = None
+            self.show_reference_message("Zeile auswählen, um eine Referenz zu laden.")
+            return
+
+        data = self.df.iloc[row]
+        species = reference_species(data["Scientific name"])
+
+        if species is None:
+            self.reference_requested = None
+            self.show_reference_message(
+                f"Für „{data['Common name']}“ gibt es keine Referenz (keine Tierart)."
+            )
+            return
+
+        if not self.api_key():
+            self.reference_requested = None
+            self.show_reference_message(
+                "Für Referenzrufe fehlt der xeno-canto-API-Schlüssel – über „🔑“ eintragen."
+            )
+            return
+
+        sound_type = self.reference_type_combo.currentData() or ""
+        index = self.reference_choice.get((*species, sound_type), 0)
+        request = ReferenceRequest(species[0], species[1], sound_type, index)
+
+        # Lädt schon oder wird schon gezeigt (z. B. nächste Erkennung derselben Art)
+        if request == self.reference_requested:
+            return
+
+        same_species = (
+            self.reference_loaded is not None
+            and self.reference_loaded[:3] == request[:3]
+        )
+
+        if same_species:
+            # Andere Aufnahme derselben Art: alte bleibt sichtbar, bis die neue da ist
+            self.reference_info_label.setText("Referenz wird geladen …")
+        else:
+            self.show_reference_message(
+                f"Referenz für {species[0]} {species[1]} wird geladen …"
+            )
+
+        self.reference_requested = request
+        self.start_reference_loading()
+
+    def start_reference_loading(self):
+        """Lädt die angeforderte Referenz im Hintergrund (immer nur eine zugleich)."""
+
+        request = self.reference_requested
+
+        if self.reference_busy or request is None:
+            return
+
+        self.reference_busy = True
+
+        api_key = self.api_key()
+        cache_directory = self.reference_cache_directory
+        api_url = self.reference_api_url
+        signals = self.reference_signals
+
+        def work():
+            result = fetch_reference(request, api_key, cache_directory, api_url)
+            try:
+                signals.done.emit(result)
+            except RuntimeError:
+                pass   # Fenster wurde inzwischen geschlossen
+
+        # Daemon-Thread: ein laufender Download hält das Beenden nicht auf
+        threading.Thread(target=work, daemon=True).start()
+
+    def reference_result(self, result):
+
+        self.reference_busy = False
+        request = result["request"]
+
+        if request == self.reference_requested:
+            self.apply_reference_result(result)
+        elif self.reference_requested is not None:
+            # Inzwischen wurde eine andere Art angefordert
+            self.start_reference_loading()
+
+    def apply_reference_result(self, result):
+
+        request = result["request"]
+        candidates = result["candidates"]
+        species = f"{request.genus} {request.epithet}"
+
+        combo = self.reference_candidate_combo
+        combo.clear()
+        for candidate in candidates:
+            combo.addItem(candidate_label(candidate))
+        if candidates:
+            combo.setCurrentIndex(min(request.index, len(candidates) - 1))
+
+        if result["error"]:
+            self.reference_loaded = None
+            self.reference_audio.stop()
+            self.reference_info_label.setText("")
+            self.spectrogram.set_reference(None, result["error"])
+            return
+
+        if not candidates:
+            if result["restricted"]:
+                text = (
+                    f"xeno-canto gibt für {species} keine Audiodateien heraus "
+                    "(geschützte Art)."
+                )
+            else:
+                kind = self.reference_type_combo.currentText() if request.sound_type else ""
+                text = f"Keine Aufnahme von {species} bei xeno-canto gefunden"
+                text += f" ({kind})." if kind else "."
+            self.show_reference_message(text)
+            return
+
+        candidate = result["candidate"]
+        wav = result["wav"]
+
+        try:
+            reference = self.reference_data_cache.get(wav)
+            if reference is None:
+                reference = load_reference_data(wav, candidate)
+                if len(self.reference_data_cache) >= 20:
+                    self.reference_data_cache.pop(next(iter(self.reference_data_cache)))
+                self.reference_data_cache[wav] = reference
+        except (wave.Error, EOFError, OSError, ValueError) as e:
+            self.reference_loaded = None
+            self.spectrogram.set_reference(
+                None, f"Referenz XC{candidate['id']} nicht lesbar:\n{e}"
+            )
+            return
+
+        if self.reference_audio.filename != wav:
+            self.reference_audio.stop()
+
+        self.reference_loaded = request
+        self.spectrogram.set_reference(reference)
+
+        info = (
+            f'<a href="{html.escape(candidate["url"], quote=True)}">'
+            f"{html.escape(candidate_attribution(candidate))}</a>"
+        )
+        if result["notice"]:
+            info += " · " + html.escape(result["notice"])
+
+        self.reference_info_label.setText(info)
+
+    def toggle_reference_playback(self):
+        """Taste R / Button: Referenzausschnitt abspielen bzw. stoppen."""
+
+        if self.reference_audio.is_playing():
+            self.reference_audio.stop()
+            return
+
+        self.play_reference_from(None)
+
+    def play_reference_from(self, seconds):
+        """Referenz ab seconds (None = Ausschnittbeginn) bis Ausschnittende abspielen."""
+
+        reference = self.spectrogram.reference
+
+        if not self.reference_checkbox.isChecked() or reference is None:
+            return
+
+        start, end = self.spectrogram.reference_window()
+
+        if seconds is not None:
+            start = min(max(float(seconds), start), end)
+
+        self.audio.stop()
+        self.reference_audio.play_segment(
+            reference.wav, start, end, self.loop_checkbox.isChecked()
+        )
+
+    def update_reference_marker(self, seconds):
+        """Abspielposition der Referenz -> Linie im Referenzfeld."""
+
+        reference = self.spectrogram.reference
+
+        if seconds < 0 or reference is None or self.reference_audio.filename != reference.wav:
+            self.spectrogram.set_reference_position(None)
+        else:
+            self.spectrogram.set_reference_position(seconds)
 
     # --------------------------------------------------------
     # Finder-Link
@@ -3877,6 +5403,7 @@ class BirdNETPlayer(QMainWindow):
             self.settings.setValue("splitter_state", self.splitter.saveState())
 
         self.audio.release()
+        self.reference_audio.release()
         self.close_chart_window()
         event.accept()
 

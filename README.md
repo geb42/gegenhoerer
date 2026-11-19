@@ -38,6 +38,8 @@ Alle Tasten liegen für die linke Hand auf der Grundreihe, der Daumen auf der
 Leertaste – die Hand muss nicht wandern (QWERTZ und QWERTY gleich):
 
 ```
+                                     R
+                                     Referenz ▶ / ■
   A          S           D           F          G
   ← zurück   ✔ sicher    ? unsicher  ✘ falsch   → weiter
 
@@ -51,8 +53,10 @@ Leertaste – die Hand muss nicht wandern (QWERTZ und QWERTY gleich):
 | F                 | ✘ **falsch** – die angegebene Art ist nicht zu hören (Fehlbestimmung)    |
 | A / G, ↑ / ↓      | vorherige / nächste Erkennung auswählen und abspielen                    |
 | Leertaste / Enter | Wiedergabe der aktuellen Zeile starten bzw. stoppen (ohne Auswahl: erste Zeile) |
+| R                 | Referenzruf abspielen bzw. stoppen (siehe „Referenzruf von xeno-canto“)  |
 | ⌫                 | Prüfstatus entfernen                                                     |
 
+R liegt direkt über F, der Zeigefinger erreicht es ohne die Hand zu bewegen.
 Andere Buchstaben lösen nichts aus, damit ein Vertipper nicht in eine andere
 Zeile springt. Im Filterfeld bleibt die Leertaste normale Texteingabe; Enter
 startet/stoppt auch dort die Wiedergabe. Beim Bearbeiten von „Korrigierte Art“
@@ -107,6 +111,7 @@ das BirdNET-Segment plus je eine Sekunde davor und danach.
 - Die orange Linie zeigt die aktuelle Abspielposition.
 - Ein Klick ins Spektrogramm spielt ab dieser Stelle bis zum Ende des
   Ausschnitts ab.
+- Rechts daneben lässt sich ein Referenzruf einblenden (siehe unten).
 - **„bis …“** legt die obere Frequenzgrenze fest (2 / 4 / 8 / 12 kHz oder
   alles). Für Eulen eignet sich 4 kHz.
 - Rechtsklick → **„Als PNG speichern …“** exportiert eine Abbildung für
@@ -127,7 +132,8 @@ trotzdem.
 ### PNG-Export für Berichte
 
 Das PNG hat immer dieselbe Größe (16 × 8 cm, Textbreite A4, 300 dpi),
-unabhängig von der Fenstergröße, und enthält keine Abspiellinie.
+unabhängig von der Fenstergröße, und enthält keine Abspiellinie und keinen
+Referenzruf (zu den Lizenzen siehe unten).
 
 - **Kopfzeile:** Art (deutsch und wissenschaftlich), Datum und Uhrzeit des
   Rufs, BirdNET-Confidence und Prüfstatus („ungeprüft“, „bestätigt“,
@@ -146,3 +152,73 @@ Der Prüfstatus kommt aus den Spalten „Prüfung“ und „Korrigierte Art“ d
 Prüfung der Erkennungen. Er wird erst beim Speichern gelesen, eine eben
 gesetzte Prüfung steht also mit drin. Fehlen die Spalten, steht „ungeprüft“
 im Bild.
+
+## Referenzruf von xeno-canto
+
+Zum Vergleich zeigt der Player rechts neben dem Spektrogramm eine
+Referenzaufnahme der von BirdNET angegebenen Art von
+[xeno-canto](https://xeno-canto.org). Eingeschaltet wird sie über
+**„Referenzruf von xeno-canto“** in der Zeile unter den Wiedergabe-Buttons.
+
+- **Gleicher Maßstab:** Das Referenzfeld hat dieselbe kHz-Achse und dieselben
+  Sekunden pro Pixel wie das Spektrogramm. Ein Ruf, der in beiden gleich lang
+  ist, ist also auch gleich breit.
+- **Ausschnitt:** 3 Sekunden, automatisch an der lautesten Stelle der
+  Aufnahme. Ziehen mit der Maus im Referenzfeld zeigt einen anderen Teil der
+  Aufnahme.
+- **Overlay:** Die Kontur der lauten Anteile des Referenzausschnitts liegt
+  himbeerrot über dem Spektrogramm. Der Player richtet sie automatisch am
+  besten passenden Zeitpunkt aus. Sie lässt sich mit der Maus waagerecht
+  verschieben, die Frequenz bleibt fest. Rechtsklick → „Overlay automatisch
+  ausrichten“ stellt die Ausrichtung wieder her. Ein Klick ohne Ziehen spielt
+  wie gewohnt ab.
+- **Abhören:** **R** oder der Button **„▶ Referenz (R)“** spielt den
+  Referenzausschnitt ab, ein Klick ins Referenzfeld ab dieser Stelle. So lassen
+  sich Erkennung (Leertaste) und Referenz (R) im Wechsel vergleichen; es läuft
+  immer nur eines von beiden. „Playback Loop“ gilt für beide.
+- **Typ:** „alle Laute“, „Ruf (call)“ oder „Gesang (song)“. Beim Waldkauz
+  ist z. B. das „Huhuhu“ des Männchens bei xeno-canto als *song* eingetragen,
+  das „Ku-witt“ als *call*.
+- **Aufnahme:** Pro Art stehen bis zu 10 Aufnahmen zur Wahl. Zuerst kommen
+  Qualität A, typische Laute (keine „aberrant“-Gesänge oder Nachahmungen),
+  Aufnahmen ohne Hintergrundarten, Aufnahmen von 5 bis 90 Sekunden (laden
+  schnell), Aufnahmen aus Deutschland. Gesucht wird zuerst in Europa, bei zu wenigen Treffern
+  weltweit. Die gewählte Aufnahme merkt sich der Player je Art.
+
+Für BirdNET-Klassen ohne Tierart (Motor, Sirene, menschliche Stimme …) gibt
+es keine Referenz. Bei manchen geschützten Arten gibt xeno-canto keine
+Audiodateien heraus, das Referenzfeld zeigt dann einen Hinweis.
+
+### API-Schlüssel
+
+xeno-canto verlangt seit Oktober 2025 einen kostenlosen API-Schlüssel:
+
+1. Unter [xeno-canto.org/account](https://xeno-canto.org/account) ein Konto
+   anlegen bzw. anmelden und die E-Mail-Adresse bestätigen.
+2. Den Schlüssel von der Kontoseite kopieren.
+3. Im Player auf **„🔑“** klicken und einfügen. Beim ersten Einschalten der
+   Referenz fragt der Player von selbst danach.
+
+Der Schlüssel wird nur in den Einstellungen des Players gespeichert.
+
+### Zwischenspeicher und Offline-Betrieb
+
+Heruntergeladene Aufnahmen werden in WAV umgewandelt (unter macOS mit dem
+eingebauten `afconvert`, sonst mit `ffmpeg`) und dauerhaft gespeichert, unter
+macOS in `~/Library/Caches/birdnet_qt_player/xeno-canto/`. Suchergebnisse
+werden 30 Tage zwischengespeichert. Einmal geladene Referenzen stehen also
+auch ohne Internet zur Verfügung, z. B. im Feld. Die Verbindung läuft über das
+`curl` von macOS, damit die Zertifikate des Systems verwendet werden.
+
+### Lizenzen
+
+Die Aufnahmen gehören den Aufnehmenden. Jede steht unter der Lizenz, die
+die aufnehmende Person bei xeno-canto gewählt hat, meist Creative Commons
+**mit NC (nicht kommerziell)**. Katalognummer, Aufnehmer und Lizenz stehen
+deshalb direkt am Referenzfeld. Der Link rechts in der Referenzzeile öffnet
+die Seite der Aufnahme.
+
+Die Anzeige im Player zum Bestimmen gibt die Aufnahme nicht weiter. Für
+Abbildungen in bezahlten Gutachten oder anderen kommerziellen Veröffentlichungen
+gilt das NC-Verbot dagegen. Laut xeno-canto-FAQ fragt man in diesem Fall
+die aufnehmende Person. Der PNG-Export enthält deshalb keine Referenz.
