@@ -20,6 +20,7 @@ from PyQt5.QtCore import (
     QTimer,
     pyqtSignal,
 )
+from PyQt5.QtGui import QKeySequence
 from PyQt5.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -36,6 +37,7 @@ from PyQt5.QtWidgets import (
     QMessageBox,
     QProgressDialog,
     QPushButton,
+    QShortcut,
     QTableView,
     QVBoxLayout,
     QWidget,
@@ -313,15 +315,6 @@ class BirdNETTableView(QTableView):
             self.rowActivated.emit(row)
             return
 
-        if key in (Qt.Key_Return, Qt.Key_Enter):
-
-            current = self.currentIndex()
-
-            if current.isValid():
-                self.rowActivated.emit(current.row())
-
-            return
-
         super().keyPressEvent(event)
 
 
@@ -460,6 +453,11 @@ class NativeAudioPlayer:
         except Exception as e:
             print("Playback error:", repr(e))
             self.release()
+
+    def is_playing(self):
+        """True, solange ein Segment (ggf. im Loop) abgespielt wird."""
+
+        return self.player is not None and self.timer.isActive()
 
     def stop(self):
         """Stoppt die Wiedergabe, behält die Datei aber geladen."""
@@ -1001,10 +999,20 @@ class BirdNETPlayer(QMainWindow):
         audio_layout = QHBoxLayout()
 
         play_button = QPushButton("▶ Abspielen")
+        play_button.setToolTip("Leertaste oder Enter: Wiedergabe starten/stoppen")
         play_button.clicked.connect(self.play_current)
 
         stop_button = QPushButton("■ Stop")
+        stop_button.setToolTip("Leertaste oder Enter: Wiedergabe starten/stoppen")
         stop_button.clicked.connect(self.audio.stop)
+
+        # Leertaste / Enter: Wiedergabe der aktuellen Zeile starten bzw. stoppen.
+        # Im Filterfeld bleibt die Leertaste normale Texteingabe.
+        for key in (Qt.Key_Space, Qt.Key_Return, Qt.Key_Enter):
+            shortcut = QShortcut(QKeySequence(key), self)
+            shortcut.setContext(Qt.WindowShortcut)
+            shortcut.setAutoRepeat(False)
+            shortcut.activated.connect(self.toggle_playback)
 
         self.loop_checkbox = QCheckBox("Playback Loop")
 
@@ -1322,6 +1330,30 @@ class BirdNETPlayer(QMainWindow):
                 "Bitte zuerst eine Zeile auswählen.",
             )
             return
+
+        self.play_proxy_row(current.row())
+
+    def toggle_playback(self):
+        """Leertaste/Enter: laufende Wiedergabe stoppen, sonst aktuelle Zeile abspielen."""
+
+        if self.audio.is_playing():
+            self.audio.stop()
+            return
+
+        current = self.table.currentIndex()
+
+        if not current.isValid():
+
+            # Noch keine Zeile gewählt -> mit der ersten sichtbaren beginnen
+            if self.proxy_model.rowCount() == 0:
+                return
+
+            current = self.proxy_model.index(0, 0)
+            self.table.selectionModel().setCurrentIndex(
+                current,
+                QItemSelectionModel.ClearAndSelect | QItemSelectionModel.Rows,
+            )
+            self.table.scrollTo(current, QTableView.PositionAtCenter)
 
         self.play_proxy_row(current.row())
 
