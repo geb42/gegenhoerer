@@ -10,6 +10,20 @@ Exporte für Berichte.
 Einstellungen (Ordner, Standorte, API-Schlüssel) und Zwischenspeicher übernimmt es beim ersten
 Start automatisch.
 
+![Rufzeiten je Art aus den Beispieldaten](docs/diagramm_rufzeiten.png)
+
+## Fertige Programme
+
+Ohne Python-Installation: fertige Programme für Windows (`Gegenhoerer.exe`),
+macOS (`Gegenhoerer.app`, Apple-Chip) und Linux gibt es unter
+**[Releases](https://github.com/geb42/birdnet_qt_player/releases)** –
+Paket für das eigene System herunterladen, entpacken, starten.
+Die jeweils neuesten Bauten liegen außerdem unter
+[Actions → Build](https://github.com/geb42/birdnet_qt_player/actions/workflows/build.yml)
+im letzten Lauf unter *Artifacts* (dafür braucht es ein GitHub-Konto).
+Hinweise zum ersten Start (nicht signiert) siehe
+[Fertige Programme bauen](#fertige-programme-bauen).
+
 ## Installation
 
 Der Gegenhörer läuft unter macOS, Linux und Windows.
@@ -479,6 +493,18 @@ scrollt das Fenster; „Als PNG speichern“ speichert das ganze Diagramm.
 Linien zwischen den Artzeilen liegen vor den Daten und laufen bis in die
 Anzahlspalte, so lässt sich jede Zahl rechts ihrer Art zuordnen.
 
+Beispiele aus `examples/` (Motte 1 und 2, Arten ab 20 Erkennungen, Standort
+München; neu erzeugen mit `python docs/beispiel_diagramme.py`). Oben im
+README stehen die Rufzeiten je Art nach Confidence gefärbt, Nachtaufnahmen
+mit schraffierten Lücken am Tag.
+
+| Heatmap Art × Stunde | Nachweismatrix Art × Nacht |
+|:---:|:---:|
+| ![Heatmap Art × Stunde](docs/diagramm_heatmap.png) | ![Nachweismatrix Art × Nacht](docs/diagramm_nachweismatrix.png) |
+
+Die Beispieldaten sind ungeprüft, daher ist die Nachweismatrix einheitlich
+grau; nach dem Prüfen zeigt sie je Nacht den besten Prüfstatus.
+
 - **Arten** – mit Suchfeld; abgewählte Arten (z. B. Motor, Siren) bleiben
   auch für andere CSV-Dateien abgewählt.
 - **Nur Arten der Artenliste** – nur Arten ins Diagramm übernehmen, die auf
@@ -818,85 +844,19 @@ die aufnehmende Person. Der PNG-Export enthält deshalb keine Referenz.
 
 ## Große Datensätze
 
-Auch eine ganze Saison mit Hunderttausenden Erkennungen lässt sich flüssig
-filtern, sortieren und per Taste prüfen:
+Der Gegenhörer ist für große Datensätze optimiert: Auch eine ganze Saison
+mit Hunderttausenden Erkennungen lässt sich flüssig filtern, sortieren und
+per Taste prüfen. Filter und Sortierung rechnen alle Zeilen auf einmal, die
+Prüfdatei wird im Hintergrund gespeichert, die Artenübersicht rechnet nach
+einer Prüfung nur die betroffenen Arten neu. Bei 500 000 Erkennungen
+dauern Filtern und Sortieren Bruchteile einer Sekunde. Nur Diagramme mit
+sehr vielen Arten brauchen einige Sekunden; „Arten ab … Erkennungen“ macht
+sie schneller.
 
-- **Filter und Sortierung** werden für alle Zeilen auf einmal berechnet
-  (numpy) statt Zeile für Zeile. Die gewählte Zeile bleibt dabei gewählt,
-  solange sie sichtbar ist. Ändert sich eine Prüfung, wird nur neu
-  gefiltert bzw. sortiert, wenn Filter oder Sortierung von der Prüfung
-  abhängen.
-- **Die Prüfdatei** wird nicht nach jeder Taste neu geschrieben, sondern eine
-  Sekunde nach der letzten Änderung im Hintergrund – Tasten und Wiedergabe
-  warten also nicht darauf (siehe [Erkennungen prüfen](#erkennungen-prüfen)).
-- **Beim Öffnen** werden Pfade, Dateizeiten, Recorder, fehlende WAV-Dateien,
-  Sonnenzeiten und die Artenliste je verschiedenem Wert berechnet (je WAV-Datei,
-  je Ordner, je Art, je Recorder und Nacht) statt für jede Erkennung einzeln.
-- **Die Artenübersicht** rechnet alle Arten in einem Schritt. Ist ihr
-  Fenster offen, rechnet sie nach einer Prüfung nur die betroffenen Arten neu
-  (mit korrigierter Art die alte und die neue; eine Art kann dabei entstehen
-  oder wegfallen). Was sich beim Prüfen nicht ändert (Rufzeiten, Nächte,
-  Recorder, wissenschaftliche Namen), wird je geöffneter CSV einmal
-  berechnet. Die Tabelle im Fenster ändert nur die betroffenen Zeilen und
-  verbreitert Spalten bei Bedarf, statt alles neu zu vermessen.
-
-Gemessen mit `benchmarks/large_dataset.py` (synthetische Saison: drei
-Recorder, AudioMoth-Dateinamen in Tagesordnern, etwa 330 Arten mit wenigen
-häufigen und vielen seltenen, 20 % schon geprüft; Linux, 4 Kerne, ohne
-Bildschirm). Die Werte schwanken je nach Rechner.
-
-| Schritt                               | 100 000 vorher | 100 000 nachher | 500 000 vorher | 500 000 nachher |
-|---------------------------------------|---------------:|----------------:|---------------:|----------------:|
-| CSV öffnen                            |          3,7 s |           1,4 s |         18,8 s |           6,1 s |
-| Artfilter, je getippter Buchstabe     |          5,5 s |          0,06 s |    über 15 min |          0,22 s |
-| Prüffilter „Ungeprüft“                |          4,5 s |          0,05 s |              – |          0,16 s |
-| Confidence 0,50 bis 1,00              |          5,9 s |          0,05 s |              – |          0,17 s |
-| „🏆 je Art“ wieder auf „alle“         |         11,3 s |          0,02 s |              – |          0,07 s |
-| Sortieren nach Confidence             |          7,1 s |          0,06 s |              – |          0,23 s |
-| Sortieren nach Art                    |          9,3 s |          0,06 s |              – |          0,27 s |
-| Taste S (Median, samt Speichern)      |         0,14 s |          0,02 s |              – |          0,06 s |
-| Sammelbewertung (9 000 / 46 000)      |         0,53 s |          0,05 s |              – |          0,20 s |
-| Artenübersicht öffnen                 |          2,0 s |          0,26 s |              – |          0,66 s |
-
-Artenübersicht bei offenem Fenster, 500 000 Erkennungen (vorher wurde nach
-jeder Bearbeitung die ganze Übersicht neu berechnet und vermessen; bei
-100 000 Erkennungen sind es nachher ebenfalls etwa 0,02 s):
-
-| Aktualisierung nach …                               | vorher        | nachher         |
-|-----------------------------------------------------|--------------:|----------------:|
-| Taste S (Median / höchstens)                        | 1,7 s / 1,9 s | 0,02 s / 0,04 s |
-| Taste S bei der häufigsten Art (99 000 Erkennungen) |         1,2 s |          0,03 s |
-| korrigierter Art (neue Art entsteht)                |         1,3 s |          0,07 s |
-| Sammelbewertung „unsicher“ (46 000)                 |         1,3 s |          0,04 s |
-| Rückgängig der Sammelbewertung                      |         1,8 s |          0,04 s |
-| geändertem Confidence-Bereich der Übersicht         |         1,3 s |          0,20 s |
-
-Bei 500 000 Erkennungen wurde die alte Fassung nach über 15 Minuten im ersten
-Filterschritt abgebrochen. Das Speichern der Prüfdatei kostete dort vorher je
-Taste etwa 0,4 s (100 000 geprüfte Zeilen), bei einer vollständig geprüften
-Saison etwa 2 s.
-
-Noch spürbar:
-
-- **Diagramme** brauchen bei rund 330 Arten einige Sekunden (2–7 s). Die
-  Zeit geht fast ganz in die Beschriftung durch matplotlib und hängt an der
-  Zahl der Arten, kaum an der Zahl der Erkennungen. „Arten ab …
-  Erkennungen“ blendet seltene Arten aus und macht das Diagramm schneller.
-- **Die Artenübersicht öffnen** dauert bei 500 000 Erkennungen gut eine
-  halbe Sekunde, weil dann Rufzeiten, Nächte und Recorder einmal berechnet
-  werden; ihre Optionen zu ändern (korrigierte Art, Confidence-Bereich,
-  Nicht-Vogel-Klassen) rechnet alle Arten neu, etwa 0,2 s. Nach Prüfungen
-  aktualisiert sie sich ohne spürbare Pause (siehe oben).
-
-Selbst messen (die Testdaten landen in einem temporären Ordner und werden
-danach gelöscht):
+Selbst messen:
 
 ```bash
 python benchmarks/large_dataset.py
-```
-
-```bash
-python benchmarks/large_dataset.py 20000 --reviewed 0.5 --keep
 ```
 
 ## Aufbau des Codes
@@ -1002,10 +962,10 @@ Python-Installation läuft: für Linux eine einzelne Datei, für Windows
 `Gegenhoerer.exe`, für macOS `Gegenhoerer.app`. Jedes Programm wird
 nach dem Bau einmal ohne Bildschirm gestartet.
 
-- Von Hand: *Actions → Build → Run workflow*. Die drei Pakete liegen danach
+- Von Hand: [*Actions → Build*](https://github.com/geb42/birdnet_qt_player/actions/workflows/build.yml) → *Run workflow*. Die drei Pakete liegen danach
   unten im Lauf unter *Artifacts*.
-- Mit einem Versions-Tag (z. B. `v1.0`) entsteht zusätzlich ein GitHub-Release
-  mit den drei Paketen.
+- Mit einem Versions-Tag (z. B. `v1.0`) entsteht zusätzlich ein
+  [GitHub-Release](https://github.com/geb42/birdnet_qt_player/releases) mit den drei Paketen.
 
 Die Programme sind nicht signiert. Windows zeigt beim ersten Start einen
 SmartScreen-Hinweis (*Weitere Informationen → Trotzdem ausführen*), macOS
