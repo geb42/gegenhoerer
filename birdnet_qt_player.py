@@ -1469,14 +1469,15 @@ def effective_detections(df, use_corrected):
     return species, status
 
 
-def review_mask(df, status, statuses, min_confidence):
+def review_mask(df, status, statuses, min_confidence, max_confidence=1.0):
     """
-    Erkennungen mit einem der gewählten Prüfstatus und mindestens der
-    Mindest-Confidence. Die Mindest-Confidence gilt nicht für bestätigte
-    Erkennungen.
+    Erkennungen mit einem der gewählten Prüfstatus und einer Confidence von
+    min_confidence bis max_confidence (Grenzen eingeschlossen). Der
+    Confidence-Bereich gilt nicht für bestätigte Erkennungen.
     """
 
-    confident = df["Confidence"].fillna(0) >= min_confidence
+    confidence = df["Confidence"].fillna(0)
+    confident = (confidence >= min_confidence) & (confidence <= max_confidence)
 
     return status.isin(statuses) & (confident | (status == STATUS_CONFIRMED))
 
@@ -1708,7 +1709,8 @@ class PandasModel(QAbstractTableModel):
 class DetectionFilterProxyModel(QSortFilterProxyModel):
     """
     Filtert nach Artname (BirdNET-Art oder korrigierte Art, Teilstring,
-    ohne Groß-/Kleinschreibung) und nach Prüfstatus.
+    ohne Groß-/Kleinschreibung), nach Prüfstatus und nach einem
+    Confidence-Bereich (von … bis, jeweils einschließlich).
     """
 
     def __init__(self, parent=None):
@@ -1719,11 +1721,22 @@ class DetectionFilterProxyModel(QSortFilterProxyModel):
         self._review_status = None  # None = alle
         self._review_column = None
         self._flagged_only = False
+        self._confidence_column = None
+        self._confidence_range = (0.0, 1.0)
 
-    def set_columns(self, species_columns, review_column):
+    def set_columns(self, species_columns, review_column, confidence_column=None):
         self._species_columns = list(species_columns)
         self._review_column = review_column
+        self._confidence_column = confidence_column
         self.invalidateFilter()
+
+    def set_confidence_range(self, minimum, maximum):
+        """Nur Erkennungen mit minimum <= Confidence <= maximum."""
+        self._confidence_range = (float(minimum), float(maximum))
+        self.invalidateFilter()
+
+    def confidence_filter_active(self):
+        return self._confidence_range != (0.0, 1.0)
 
     def set_species_text(self, text):
         self._species_text = text.strip().casefold()
@@ -1752,6 +1765,15 @@ class DetectionFilterProxyModel(QSortFilterProxyModel):
             if model.raw_value(source_row, self._review_column) != self._review_status:
                 return False
 
+        if self._confidence_column is not None and self.confidence_filter_active():
+            value = model.raw_value(source_row, self._confidence_column)
+            minimum, maximum = self._confidence_range
+            # Kleine Toleranz, damit z. B. 0,25 bei „ab 0,25“ sicher dabei ist
+            if is_missing(value) or not (
+                minimum - 1e-9 <= float(value) <= maximum + 1e-9
+            ):
+                return False
+
         if not self._species_text:
             return True
 
@@ -1761,6 +1783,82 @@ class DetectionFilterProxyModel(QSortFilterProxyModel):
                 return True
 
         return False
+
+
+# ============================================================
+# Confidence-Bereich (von … bis)
+# ============================================================
+
+class ConfidenceRangeWidget(QWidget):
+    """
+    Zwei Eingabefelder für einen Confidence-Bereich „von … bis …“.
+    „von“ bleibt nie über „bis“: Wird eine Grenze über die andere hinaus
+    verstellt, wird die andere mitgezogen.
+    """
+
+    rangeChanged = pyqtSignal(float, float)
+
+    def __init__(self, minimum=0.0, maximum=1.0, label="Confidence von:",
+                 tooltip="", keyboard_tracking=True, parent=None):
+        super().__init__(parent)
+
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+
+        self.min_spin = QDoubleSpinBox()
+        self.max_spin = QDoubleSpinBox()
+
+        for spin in (self.min_spin, self.max_spin):
+            spin.setRange(0.0, 1.0)
+            spin.setSingleStep(0.05)
+            spin.setDecimals(2)
+            spin.setKeyboardTracking(keyboard_tracking)
+            spin.setToolTip(
+                tooltip or "Confidence-Bereich, Grenzen eingeschlossen\n"
+                "(0,00 bis 1,00 = alle)"
+            )
+
+        self.set_range(minimum, maximum)
+
+        self.min_spin.valueChanged.connect(lambda _v: self._changed(self.min_spin))
+        self.max_spin.valueChanged.connect(lambda _v: self._changed(self.max_spin))
+
+        if label:
+            layout.addWidget(QLabel(label))
+        layout.addWidget(self.min_spin)
+        layout.addWidget(QLabel("bis:"))
+        layout.addWidget(self.max_spin)
+
+    def minimum(self):
+        return self.min_spin.value()
+
+    def maximum(self):
+        return self.max_spin.value()
+
+    def range(self):
+        return self.minimum(), self.maximum()
+
+    def set_range(self, minimum, maximum):
+        minimum = min(max(float(minimum), 0.0), 1.0)
+        maximum = min(max(float(maximum), minimum), 1.0)
+        for spin, value in ((self.min_spin, minimum), (self.max_spin, maximum)):
+            spin.blockSignals(True)
+            spin.setValue(value)
+            spin.blockSignals(False)
+        self.rangeChanged.emit(*self.range())
+
+    def _changed(self, edited):
+
+        minimum, maximum = self.range()
+
+        if minimum > maximum:
+            # Die gerade nicht bearbeitete Grenze mitziehen
+            other = self.min_spin if edited is self.max_spin else self.max_spin
+            other.blockSignals(True)
+            other.setValue(edited.value())
+            other.blockSignals(False)
+
+        self.rangeChanged.emit(*self.range())
 
 
 # ============================================================
@@ -4254,7 +4352,8 @@ def safe_folder_name(name):
 
 
 def export_selection(
-    dataframe, species, min_confidence, statuses=None, use_corrected=False
+    dataframe, species, min_confidence, statuses=None, use_corrected=False,
+    max_confidence=1.0,
 ):
     """
     Erkennungen für den Datensatz-Export – nach denselben Regeln wie das
@@ -4271,7 +4370,7 @@ def export_selection(
 
     mask = (
         names.isin(species)
-        & review_mask(dataframe, status, statuses, min_confidence)
+        & review_mask(dataframe, status, statuses, min_confidence, max_confidence)
         & (dataframe["File"].astype(str) != "")
     )
 
@@ -4280,7 +4379,7 @@ def export_selection(
 
 def build_export_plan(
     dataframe, species, min_confidence, per_species_folders,
-    statuses=None, use_corrected=False,
+    statuses=None, use_corrected=False, max_confidence=1.0,
 ):
     """
     Ermittelt, welche Erkennungen exportiert werden und wohin jede
@@ -4294,7 +4393,8 @@ def build_export_plan(
     """
 
     mask, names = export_selection(
-        dataframe, species, min_confidence, statuses, use_corrected
+        dataframe, species, min_confidence, statuses, use_corrected,
+        max_confidence,
     )
 
     subset = pd.DataFrame({
@@ -4437,14 +4537,11 @@ class ExportDialog(SpeciesSelectionDialog):
         self.extra_layout.addWidget(self.corrected_checkbox)
 
         confidence_layout = QHBoxLayout()
-        confidence_layout.addWidget(QLabel("Mindest-Confidence:"))
 
-        self.confidence_spin = QDoubleSpinBox()
-        self.confidence_spin.setRange(0.0, 1.0)
-        self.confidence_spin.setSingleStep(0.05)
-        self.confidence_spin.setDecimals(2)
-        self.confidence_spin.setValue(0.0)
-        confidence_layout.addWidget(self.confidence_spin)
+        self.confidence_range = ConfidenceRangeWidget(
+            0.0, 1.0, tooltip="Gilt nicht für bestätigte Erkennungen.",
+        )
+        confidence_layout.addWidget(self.confidence_range)
         confidence_layout.addWidget(QLabel("(gilt nicht für bestätigte)"))
         confidence_layout.addStretch()
         self.extra_layout.addLayout(confidence_layout)
@@ -4464,12 +4561,15 @@ class ExportDialog(SpeciesSelectionDialog):
         self.extra_layout.addWidget(self.summary_label)
 
         self.list_widget.itemChanged.connect(self.update_summary)
-        self.confidence_spin.valueChanged.connect(self.update_summary)
+        self.confidence_range.rangeChanged.connect(self.update_summary)
 
         self.update_summary()
 
     def min_confidence(self):
-        return self.confidence_spin.value()
+        return self.confidence_range.minimum()
+
+    def max_confidence(self):
+        return self.confidence_range.maximum()
 
     def statuses(self):
         return {
@@ -4494,6 +4594,7 @@ class ExportDialog(SpeciesSelectionDialog):
             self.min_confidence(),
             self.statuses(),
             self.use_corrected(),
+            self.max_confidence(),
         )
 
         subset = df.loc[mask, "File"]
@@ -4630,6 +4731,7 @@ class ChartSettings:
         self.statuses = set(DEFAULT_STATUSES)
         self.use_corrected = True
         self.min_confidence = 0.0
+        self.max_confidence = 1.0
         self.time_axis = "datetime"
         self.names = "common"
         self.show_counts = False
@@ -4660,6 +4762,7 @@ class ChartSettings:
         for attribute, kind in (
             ("use_corrected", bool),
             ("min_confidence", float),
+            ("max_confidence", float),
             ("show_counts", bool),
             ("show_sun", bool),
             ("title", str),
@@ -4687,6 +4790,7 @@ class ChartSettings:
         qsettings.setValue("chart/statuses", statuses_to_text(self.statuses))
         qsettings.setValue("chart/use_corrected", self.use_corrected)
         qsettings.setValue("chart/min_confidence", float(self.min_confidence))
+        qsettings.setValue("chart/max_confidence", float(self.max_confidence))
         qsettings.setValue("chart/time_axis", self.time_axis)
         qsettings.setValue("chart/names", self.names)
         qsettings.setValue("chart/show_counts", self.show_counts)
@@ -4704,7 +4808,7 @@ def chart_detections(df, settings):
     - Korrigierte Art übernehmen: Die Erkennung zählt für die korrigierte Art;
       eine als „falsch“ markierte Erkennung mit korrigierter Art gilt dabei
       als bestätigt (die tatsächliche Art wurde ja bestimmt).
-    - Die Mindest-Confidence gilt nicht für bestätigte Erkennungen.
+    - Der Confidence-Bereich (von … bis) gilt nicht für bestätigte Erkennungen.
 
     Rückgabe: DataFrame mit den Spalten "species", "time", "sunset" und
     "sunrise" (Sonnenuntergang und -aufgang der Nacht, NaT ohne Standort).
@@ -4714,7 +4818,10 @@ def chart_detections(df, settings):
     times = detection_times(df)
 
     mask = (
-        review_mask(df, status, settings.statuses, settings.min_confidence)
+        review_mask(
+            df, status, settings.statuses,
+            settings.min_confidence, settings.max_confidence,
+        )
         & ~species.isin(settings.excluded_species)
         & (species != "")
         & times.notna()
@@ -4866,13 +4973,13 @@ SUMMARY_TOOLTIPS = {
         "verworfen: alle Erkennungen als falsch markiert"
     ),
     "Erkennungen": (
-        "Gezählte Erkennungen: alles außer „falsch“, mindestens die\n"
-        "Mindest-Confidence (gilt nicht für bestätigte)."
+        "Gezählte Erkennungen: alles außer „falsch“, im eingestellten\n"
+        "Confidence-Bereich (gilt nicht für bestätigte)."
     ),
-    "bestätigt": "Alle Erkennungen der Art nach Prüfstatus (ohne Mindest-Confidence)",
-    "unsicher": "Alle Erkennungen der Art nach Prüfstatus (ohne Mindest-Confidence)",
-    "ungeprüft": "Alle Erkennungen der Art nach Prüfstatus (ohne Mindest-Confidence)",
-    "falsch": "Alle Erkennungen der Art nach Prüfstatus (ohne Mindest-Confidence)",
+    "bestätigt": "Alle Erkennungen der Art nach Prüfstatus (ohne Confidence-Bereich)",
+    "unsicher": "Alle Erkennungen der Art nach Prüfstatus (ohne Confidence-Bereich)",
+    "ungeprüft": "Alle Erkennungen der Art nach Prüfstatus (ohne Confidence-Bereich)",
+    "falsch": "Alle Erkennungen der Art nach Prüfstatus (ohne Confidence-Bereich)",
     "Nächte": "Nächte (12 bis 12 Uhr) mit mindestens einer gezählten Erkennung",
     "Erster Nachweis": "Früheste gezählte Erkennung (Rufzeit)",
     "Letzter Nachweis": "Späteste gezählte Erkennung (Rufzeit)",
@@ -4939,6 +5046,7 @@ def species_summary(
     hide_non_species=True,
     hide_rejected=False,
     allowed=None,
+    max_confidence=1.0,
 ):
     """
     Artenübersicht: eine Zeile pro Art (bei use_corrected die korrigierte Art)
@@ -4946,8 +5054,8 @@ def species_summary(
     letztem Nachweis, höchster Confidence und Gerät/Standort.
 
     Gezählt (Erkennungen, Nächte, Zeitraum, Confidence) wird nach denselben
-    Regeln wie im Diagramm: alles außer „falsch“, mindestens min_confidence
-    (gilt nicht für bestätigte).
+    Regeln wie im Diagramm: alles außer „falsch“, Confidence von
+    min_confidence bis max_confidence (gilt nicht für bestätigte).
 
     allowed: Schlüssel (species_key) der Artenliste; Arten, die nicht darauf
     stehen, bekommen den Hinweis IMPLAUSIBLE_TEXT. None = keine Prüfung.
@@ -4970,7 +5078,9 @@ def species_summary(
         "species": species,
         "scientific": scientific,
         "status": status,
-        "counted": review_mask(df, status, DEFAULT_STATUSES, min_confidence),
+        "counted": review_mask(
+            df, status, DEFAULT_STATUSES, min_confidence, max_confidence
+        ),
         "time": times,
         "night": night_of(times),
         "confidence": df["Confidence"],
@@ -5222,14 +5332,12 @@ class ChartSettingsDialog(QDialog):
         ))
 
         confidence_layout = QHBoxLayout()
-        confidence_layout.addWidget(QLabel("Mindest-Confidence:"))
 
-        self.confidence_spin = QDoubleSpinBox()
-        self.confidence_spin.setRange(0.0, 1.0)
-        self.confidence_spin.setSingleStep(0.05)
-        self.confidence_spin.setDecimals(2)
-        self.confidence_spin.setValue(settings.min_confidence)
-        confidence_layout.addWidget(self.confidence_spin)
+        self.confidence_range = ConfidenceRangeWidget(
+            settings.min_confidence, settings.max_confidence,
+            tooltip="Gilt nicht für bestätigte Erkennungen.",
+        )
+        confidence_layout.addWidget(self.confidence_range)
         confidence_layout.addStretch()
 
         detections_layout.addLayout(confidence_layout)
@@ -5341,7 +5449,8 @@ class ChartSettingsDialog(QDialog):
             status for status, c in self.status_checkboxes.items() if c.isChecked()
         }
         settings.use_corrected = self.corrected_checkbox.isChecked()
-        settings.min_confidence = round(self.confidence_spin.value(), 2)
+        settings.min_confidence = round(self.confidence_range.minimum(), 2)
+        settings.max_confidence = round(self.confidence_range.maximum(), 2)
         settings.time_axis = self.time_axis_combo.currentData()
         settings.names = self.names_combo.currentData()
         settings.show_counts = self.counts_checkbox.isChecked()
@@ -5845,12 +5954,10 @@ class SpeciesSummaryWindow(QMainWindow):
         self.rejected_checkbox.setToolTip("Arten, deren Erkennungen alle als falsch markiert sind")
         self.rejected_checkbox.setChecked(setting("hide_rejected", False))
 
-        self.confidence_spin = QDoubleSpinBox()
-        self.confidence_spin.setRange(0.0, 1.0)
-        self.confidence_spin.setSingleStep(0.05)
-        self.confidence_spin.setDecimals(2)
-        self.confidence_spin.setValue(setting("min_confidence", 0.0))
-        self.confidence_spin.setToolTip("Gilt nicht für bestätigte Erkennungen.")
+        self.confidence_range = ConfidenceRangeWidget(
+            setting("min_confidence", 0.0), setting("max_confidence", 1.0),
+            tooltip="Gilt nicht für bestätigte Erkennungen.",
+        )
 
         for checkbox in (
             self.corrected_checkbox, self.non_species_checkbox, self.rejected_checkbox
@@ -5859,10 +5966,9 @@ class SpeciesSummaryWindow(QMainWindow):
             options.addWidget(checkbox)
 
         options.addSpacing(12)
-        options.addWidget(QLabel("Mindest-Confidence:"))
-        options.addWidget(self.confidence_spin)
+        options.addWidget(self.confidence_range)
         options.addStretch()
-        self.confidence_spin.valueChanged.connect(self.options_changed)
+        self.confidence_range.rangeChanged.connect(self.options_changed)
 
         layout.addLayout(options)
 
@@ -5920,7 +6026,8 @@ class SpeciesSummaryWindow(QMainWindow):
             ("use_corrected", self.corrected_checkbox.isChecked()),
             ("hide_non_species", self.non_species_checkbox.isChecked()),
             ("hide_rejected", self.rejected_checkbox.isChecked()),
-            ("min_confidence", round(self.confidence_spin.value(), 2)),
+            ("min_confidence", round(self.confidence_range.minimum(), 2)),
+            ("max_confidence", round(self.confidence_range.maximum(), 2)),
         ):
             self.qsettings.setValue("summary/" + key, value)
 
@@ -5934,7 +6041,8 @@ class SpeciesSummaryWindow(QMainWindow):
         return species_summary(
             self.dataframe,
             use_corrected=self.corrected_checkbox.isChecked(),
-            min_confidence=self.confidence_spin.value(),
+            min_confidence=self.confidence_range.minimum(),
+            max_confidence=self.confidence_range.maximum(),
             hide_non_species=self.non_species_checkbox.isChecked(),
             hide_rejected=self.rejected_checkbox.isChecked(),
             allowed=self.allowed,
@@ -7038,6 +7146,18 @@ class BirdNETPlayer(QMainWindow):
             )
         )
 
+        # Confidence-Bereich: nur Erkennungen von … bis anzeigen
+        self.confidence_range = ConfidenceRangeWidget(
+            tooltip=(
+                "Nur Erkennungen mit einer Confidence in diesem Bereich anzeigen\n"
+                "(Grenzen eingeschlossen; 0,00 bis 1,00 = alle)"
+            ),
+            keyboard_tracking=False,
+        )
+        self.confidence_min_spin = self.confidence_range.min_spin
+        self.confidence_max_spin = self.confidence_range.max_spin
+        self.confidence_range.rangeChanged.connect(self.proxy_model.set_confidence_range)
+
         wav_folder_button = QPushButton("WAV-Ordner …")
         wav_folder_button.setToolTip(
             "Ordner mit den WAV-Dateien wählen, falls diese nicht am Originalort liegen"
@@ -7081,6 +7201,7 @@ class BirdNETPlayer(QMainWindow):
         top_layout.addWidget(self.filter_edit)
         top_layout.addWidget(QLabel("Prüfung:"))
         top_layout.addWidget(self.review_filter)
+        top_layout.addWidget(self.confidence_range)
         top_layout.addWidget(self.flagged_checkbox)
         top_layout.addWidget(species_list_button)
         top_layout.addWidget(summary_button)
@@ -8542,6 +8663,7 @@ class BirdNETPlayer(QMainWindow):
         self.proxy_model.set_columns(
             [columns.get_loc("Common name"), columns.get_loc(CORRECTED_COLUMN)],
             columns.get_loc(REVIEW_COLUMN),
+            columns.get_loc("Confidence"),
         )
         self.proxy_model.setSourceModel(model)
 
@@ -9540,6 +9662,7 @@ class BirdNETPlayer(QMainWindow):
             per_species,
             dialog.statuses(),
             dialog.use_corrected(),
+            dialog.max_confidence(),
         )
 
         if not copies:

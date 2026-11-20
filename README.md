@@ -192,6 +192,11 @@ Erkennung“). Im Normalfall reicht also eine Taste pro Erkennung.
   andere Art eingetragen, gilt eine noch ungeprüfte Erkennung als „falsch“.
 - Der Filter **Prüfung** zeigt z. B. nur ungeprüfte Erkennungen. Der
   Artfilter durchsucht BirdNET-Art und korrigierte Art.
+- **„Confidence von … bis …“** zeigt nur Erkennungen, deren Confidence in
+  diesem Bereich liegt (Grenzen eingeschlossen), z. B. 0,10 bis 0,30, um
+  gezielt die schwachen Erkennungen durchzuhören. 0,00 bis 1,00 zeigt alle.
+  Der Filter wirkt nur auf die Tabelle; Artenübersicht, Diagramm und Export
+  haben einen eigenen Confidence-Bereich.
 - Die Spalte „Prüfung“ lässt sich sortieren: ungeprüft – bestätigt – unsicher – falsch.
 - **„Alle angezeigten ungeprüften …“** bewertet alle ungeprüften
   Erkennungen, die gerade angezeigt werden, auf einmal: als falsch, unsicher
@@ -328,7 +333,7 @@ jeder Prüfung.
 | Spalte | Inhalt |
 |---|---|
 | Nachweis | **verifiziert** (mindestens eine Erkennung bestätigt), **unsicher** (keine bestätigt, mindestens eine unsicher), **nicht verifiziert** (nur ungeprüfte), **verworfen** (alle falsch) |
-| Erkennungen | gezählte Erkennungen: alles außer „falsch“, ab der Mindest-Confidence (gilt nicht für bestätigte) |
+| Erkennungen | gezählte Erkennungen: alles außer „falsch“, im Confidence-Bereich (gilt nicht für bestätigte) |
 | bestätigt / unsicher / ungeprüft / falsch | alle Erkennungen der Art nach Prüfstatus |
 | Nächte | Nächte (12 bis 12 Uhr) mit mindestens einer gezählten Erkennung |
 | Erster / Letzter Nachweis | Rufzeit der frühesten und spätesten gezählten Erkennung |
@@ -341,6 +346,8 @@ jeder Prüfung.
   `artnamen_de.csv`.
 - **Nicht-Vogel-Klassen ausblenden** (Standard: an) und **Verworfene Arten
   ausblenden**.
+- **Confidence von … bis** – wie im Diagramm; gilt nicht für bestätigte
+  Erkennungen.
 - Ein Klick auf einen Spaltenkopf sortiert. Ein Doppelklick auf eine Art
   zeigt ihre Erkennungen in der Tabelle im Hauptfenster.
 - **Kopieren** legt die Tabelle in der angezeigten Reihenfolge in die
@@ -361,7 +368,8 @@ Prüfungen. Die Einstellungen werden gespeichert.
 - **Prüfung** – welche Erkennungen zählen; Standard: alles außer „falsch“.
 - **Korrigierte Art übernehmen** – Erkennungen mit korrigierter Art zählen für
   die korrigierte Art; „falsch“ mit korrigierter Art gilt dabei als bestätigt.
-- **Mindest-Confidence** – gilt nicht für bestätigte Erkennungen.
+- **Confidence von … bis** – nur Erkennungen in diesem Bereich (Grenzen
+  eingeschlossen); gilt nicht für bestätigte Erkennungen.
 - **Zeitachse** – Datum und Uhrzeit oder nur Uhrzeit, alle Nächte übereinander
   (12–12 Uhr), um die nächtliche Rufaktivität zu vergleichen.
 - **Artnamen** – deutsch oder deutsch und wissenschaftlich (kursiv),
@@ -385,7 +393,8 @@ wie das Diagramm, die Einstellungen werden gespeichert:
   die korrigierte Art (auch für „Unterordner pro Art“); „falsch“ mit
   korrigierter Art gilt dabei als bestätigt. Die Artenliste enthält deshalb
   auch die korrigierten Arten.
-- **Mindest-Confidence** – gilt nicht für bestätigte Erkennungen.
+- **Confidence von … bis** – nur Erkennungen in diesem Bereich (Grenzen
+  eingeschlossen); gilt nicht für bestätigte Erkennungen.
 - **Unterordner pro Art** – sonst landen alle Dateien in einem Ordner.
 - **CSV mit ablegen** – eine BirdNET-CSV der exportierten Erkennungen mit
   Pfaden relativ zum Zielordner. Die Prüfungen dieser Erkennungen kommen in
