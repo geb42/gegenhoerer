@@ -986,3 +986,65 @@ def test_playback_effects_same_stream(bp):
     assert not bp.PlaybackEffects(speed=0.5).same_stream(plain)
     assert not bp.PlaybackEffects(low_hz=300).same_stream(plain)
     assert bp.PlaybackEffects(high_hz=4000).filter_active()
+
+
+# Raven-Selection-Table (BirdNET-Analyzer)
+# ------------------------------------------------------------
+
+def test_raven_combined_table_matches_birdnet_csv(bp):
+    folder = os.path.join(os.path.dirname(TESTDATA), "examples", "Card 1")
+    table = os.path.join(folder, "BirdNET_SelectionTable.txt")
+    raw = bp.read_detection_csv(table)
+
+    assert bp.is_raven_table(raw)
+    assert not bp.is_bto_export(raw)
+
+    nearby = bp.scientific_names_nearby(folder, exclude=[table])
+    df, unmapped = bp.convert_raven_table(raw, table, nearby)
+    combined = pd.read_csv(os.path.join(folder, "Motte 1 BirdNET_CombinedTable.csv"))
+
+    # Mit der BirdNET-CSV daneben: dieselben Erkennungen
+    columns = ["Start (s)", "End (s)", "Scientific name", "Common name", "Confidence"]
+    assert unmapped == []
+    pd.testing.assert_frame_equal(df[columns], combined[columns])
+    assert list(df["File"].map(os.path.basename)) == list(combined["File"].map(os.path.basename))
+
+    # Raven-Spalten bleiben, „Common Name“ nicht doppelt
+    assert "Low Freq (Hz)" in df.columns and "Species Code" in df.columns
+    assert "Common Name" not in df.columns
+
+    # Ohne sie: deutsche Namen aus artnamen_de.csv, Geräusche über das Kürzel
+    df, unmapped = bp.convert_raven_table(raw, table)
+    waldkauz = df[df["Common name"] == "Waldkauz"]
+    assert set(waldkauz["Scientific name"]) == {"Strix aluco"}
+    assert set(df.loc[df["Common name"] == "Motor", "Scientific name"]) == {"Engine"}
+    assert "Rotbrustkleiber" in unmapped
+    assert set(df.loc[df["Common name"] == "Rotbrustkleiber", "Scientific name"]) == {"Rotbrustkleiber"}
+
+
+def test_raven_table_per_file_with_views(bp):
+    raw = pd.DataFrame({
+        "Selection": [1, 1, 2],
+        "View": ["Spectrogram 1", "Waveform 1", "Spectrogram 1"],
+        "Channel": [1, 1, 1],
+        "Begin Time (s)": [6.0, 6.0, 12.0],
+        "End Time (s)": [9.0, 9.0, 15.0],
+        "Low Freq (Hz)": [0, 0, 0],
+        "High Freq (Hz)": [15000, 15000, 15000],
+        "Common Name": ["Tawny Owl", "Tawny Owl", "Siren"],
+        "Species Code": ["tawowl1", "tawowl1", "siren1"],
+        "Confidence": [0.8, 0.8, 0.4],
+    })
+
+    table = "/irgendwo/20260227_190100.BirdNET.selection.table.txt"
+    df, unmapped = bp.convert_raven_table(raw, table, {"Tawny Owl": "Strix aluco"})
+
+    # Je Auswahl eine Zeile; Begin Time ist die Stelle in der Aufnahme
+    assert list(df["Start (s)"]) == [6.0, 12.0]
+    assert list(df["End (s)"]) == [9.0, 15.0]
+    assert list(df["Scientific name"]) == ["Strix aluco", "Siren"]
+    assert unmapped == []
+
+    # Aufnahme aus dem Namen der Tabelle
+    assert set(df["File"]) == {"20260227_190100.wav"}
+    assert bp.raven_audio_name("x/abc.selection.table.txt") == "abc.wav"

@@ -1261,3 +1261,47 @@ def test_listening_settings_reach_playback(bp, player, examples):
     # Gespeichert
     assert player.settings.value("playback_gain_db", type=int) == 12
     assert player.settings.value("playback_speed", type=float) == 0.5
+
+
+# Raven-Selection-Table
+# ------------------------------------------------------------
+
+def test_open_raven_selection_table(bp, player, examples):
+    table = str(examples / "Card 1" / "BirdNET_SelectionTable.txt")
+    player.load_csv(table)
+
+    assert len(player.df) == 3733
+    assert "Raven-Selection-Table" in player.status_label.text()
+    assert "Ohne wissenschaftlichen Namen" not in player.status_label.text()
+    assert player.score_label() == "BirdNET-Confidence"
+
+    # WAV-Dateien werden wie bei der BirdNET-CSV in testdata/ gefunden
+    row = rows_with_wav(bp, player, "Waldkauz")[0]
+    assert player.df.at[row, "Scientific name"] == "Strix aluco"
+    show_row(player, row)
+
+    # Prüfung in eigener Prüfdatei neben der Tabelle
+    QTest.keyClick(player.table, Qt.Key_S)
+    review = bp.read_review_file(bp.review_file_path(table))
+    assert list(review[bp.REVIEW_COLUMN]) == [bp.STATUS_CONFIRMED]
+    assert review_path_name(bp, table) == "BirdNET_SelectionTable.pruefung.csv"
+
+    # Erneut geöffnet: Prüfung ist wieder da
+    player.load_csv(table)
+    assert player.df.at[row, bp.REVIEW_COLUMN] == bp.STATUS_CONFIRMED
+
+
+def review_path_name(bp, table):
+    return os.path.basename(bp.review_file_path(table))
+
+
+def test_raven_table_without_birdnet_csv_names_missing(bp, player, examples):
+    for path in (examples / "Card 1").glob("*.csv"):
+        path.unlink()
+
+    player.load_csv(str(examples / "Card 1" / "BirdNET_SelectionTable.txt"))
+
+    text = player.status_label.text()
+    assert "Ohne wissenschaftlichen Namen" in text
+    assert "artnamen_de.csv" in text
+    assert player.df.loc[player.df["Common name"] == "Waldkauz", "Scientific name"].eq("Strix aluco").all()

@@ -59,7 +59,7 @@ Im Ordner `examples/` liegen zwei BirdNET-Exporte (AudioMoth „Motte 1“ und
 „Motte 2“, Februar 2026):
 
 - `* BirdNET_CombinedTable.csv` – kombinierte Ergebnistabelle (diese Datei im Player öffnen)
-- `BirdNET_SelectionTable.txt` – Raven-Selection-Table
+- `BirdNET_SelectionTable.txt` – Raven-Selection-Table (lässt sich ebenfalls öffnen)
 - `BirdNET_SelectionTable.list.txt` – Liste der analysierten WAV-Dateien
 - `BirdNET_analysis_params.csv` – verwendete Analyseparameter
 - `index.html` (nur Card 1) – HTML-Übersicht der Erkennungen
@@ -125,6 +125,44 @@ beschrieben gesucht (Ordner der CSV, zuletzt gewählter WAV-Ordner, sonst
 Nachfrage). Prüfungen werden wie bei BirdNET in `<CSV-Name>.pruefung.csv`
 gespeichert; die BTO-CSV bleibt unverändert. Beim Datensatz-Export entsteht
 eine CSV im BirdNET-Format, die BTO-Spalten sind zusätzlich enthalten.
+
+## Raven-Selection-Tables
+
+Der Player öffnet auch die Raven-Selection-Tables von BirdNET-Analyzer
+(Ausgabe „table“), z. B. `BirdNET_SelectionTable.txt` aus `examples/`. Im
+Öffnen-Dialog stehen dafür neben `*.csv` auch `*.txt`-Dateien zur Wahl.
+Das Format wird an den Spalten erkannt (`Begin Time (s)`, `End Time (s)`,
+`Confidence`, dazu `Common Name` oder `Species Code`) und beim Öffnen
+umgerechnet:
+
+| Raven-Spalte                     | im Player                                         |
+|----------------------------------|---------------------------------------------------|
+| `File Offset (s)`, sonst `Begin Time (s)` | Start (s)                                |
+| `End Time (s)` − `Begin Time (s)` | Länge des Segments                               |
+| `Begin Path`, sonst `Begin File` | File (WAV wird wie unten beschrieben gesucht)     |
+| `Common Name`                    | Common name                                       |
+| `Confidence`                     | Confidence                                        |
+
+- **Kombinierte Tabelle** (eine für alle Aufnahmen): `Begin Time (s)` läuft
+  über alle Dateien hinweg, die Stelle in der Aufnahme steht in
+  `File Offset (s)`. **Tabelle je Aufnahme**
+  (`<Aufnahme>.BirdNET.selection.table.txt`): Die Aufnahme ergibt sich aus
+  dem Namen der Tabelle.
+- Führt Raven eine Auswahl je Ansicht auf (Spectrogram und Waveform), zählt
+  sie einmal.
+- **Wissenschaftlicher Name:** Die Tabelle enthält ihn nicht. Der Player
+  übernimmt ihn aus einer BirdNET-CSV im selben Ordner (BirdNET-Analyzer
+  schreibt mit „table, csv“ beide; in `examples/` ergibt das genau dieselben
+  Erkennungen wie die CombinedTable), sonst aus `artnamen_de.csv` über den
+  deutschen Namen, bei Motor, Sirene, Hund usw. über das Kürzel. Fehlt er,
+  steht der Common Name an seiner Stelle; die Statuszeile nennt diese
+  Arten. Für sie gibt es keinen Referenzruf von xeno-canto, und die
+  Plausibilitätsprüfung markiert sie mit ⚠.
+- Beschriftungen wie „BirdNET-Confidence“ bleiben, es sind BirdNET-Ergebnisse.
+  Die Raven-Spalten (Frequenzgrenzen, Kürzel, Selection) werden mitgeführt.
+- Prüfungen kommen wie gewohnt in `<Tabellenname>.pruefung.csv` neben der
+  Tabelle, z. B. `BirdNET_SelectionTable.pruefung.csv`; die Tabelle bleibt
+  unverändert.
 
 ## Fehlende WAV-Dateien
 
@@ -657,7 +695,7 @@ Abhängigkeiten laufen von oben nach unten (keine Zyklen).
 | `constants.py`          | Spalten, Prüfstatus, Tasten, Wiedergabe-Knöpfe                |
 | `helpers.py`            | Ordnernamen, deutsche Sortierung, Rufzeiten                   |
 | `filters.py`            | Tabellenfilter nach Recorder, Nacht und Zeitfenster           |
-| `csv_import.py`         | BirdNET-, BTO- und Excel-CSVs lesen, AudioMoth-Zeiten, Artnamen |
+| `csv_import.py`         | BirdNET-, BTO-, Raven- und Excel-Dateien lesen, AudioMoth-Zeiten, Artnamen |
 | `wav_files.py`          | WAV-Dateien suchen und zuordnen                               |
 | `location.py`           | Standorte, Koordinaten, Sonnenauf- und -untergang             |
 | `review.py`             | Prüfdatei, Auswahl nach Prüfstatus                            |
@@ -710,7 +748,7 @@ python -m pytest
 - `tests/test_core.py` – WAV-Zuordnung, Prüfdatei, Auswahl nach Prüfung,
   Export-Plan, BTO-Import, Spektrogramm-Berechnung, Artenübersicht,
   Artenlisten, Sonnenauf- und -untergang, Koordinaten, Standortdatei,
-  CSVs aus Excel, versteckte Ordner, Beschriftung ohne Emoji-Schrift,
+  CSVs aus Excel, Raven-Selection-Tables, versteckte Ordner, Beschriftung ohne Emoji-Schrift,
   Filter nach Recorder/Nacht/Zeitfenster, Fortschritt der Prüfung,
   Bandpass und Begrenzer.
 - `tests/test_gui.py` – das Hauptfenster mit den Beispiel-CSVs und
