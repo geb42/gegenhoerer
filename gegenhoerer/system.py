@@ -13,7 +13,7 @@ IS_MACOS = sys.platform == "darwin"
 IS_WINDOWS = sys.platform.startswith("win")
 
 # Wiedergabe über QtMultimedia (auf allen Systemen). Fehlt es, startet der
-# Player trotzdem – nur ohne Ton.
+# Gegenhörer trotzdem – nur ohne Ton.
 try:
     from PyQt5.QtMultimedia import QAudio, QAudioDeviceInfo, QAudioFormat, QAudioOutput
     QT_MULTIMEDIA_ERROR = ""

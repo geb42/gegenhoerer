@@ -1,5 +1,6 @@
 """Karte (OpenStreetMap) und Standortdialog."""
 
+import json
 import math
 import os
 import queue
@@ -9,7 +10,9 @@ import time
 from PyQt5.QtCore import QObject, QUrl, Qt, pyqtSignal
 from PyQt5.QtGui import QColor, QDesktopServices, QPainter, QPen, QPixmap
 from PyQt5.QtWidgets import (
+    QApplication,
     QComboBox,
+    QCompleter,
     QDialog,
     QDialogButtonBox,
     QFileDialog,
@@ -28,11 +31,18 @@ from PyQt5.QtWidgets import (
 
 from .constants import REVIEW_COLORS, STATUS_REJECTED
 from .location import (
+    COUNTRY_SUGGESTIONS,
+    LOCATION_DETAIL_KEYS,
+    elevation_url,
     format_coordinates,
     format_utc_offset,
     parse_coordinates,
+    parse_elevation,
+    parse_elevation_response,
+    parse_reverse_geocode,
     parse_utc_offset,
     read_location_file,
+    reverse_geocode_url,
     write_location_file,
 )
 from .reference import (
@@ -430,6 +440,38 @@ class TileMap(QWidget):
             super().keyPressEvent(event)
 
 
+def fetch_place_details(lat, lon, get=None):
+    """
+    Land und Ortsname (OpenStreetMap/Nominatim) und Höhe (Open-Meteo) zu
+    einem Standort -> {"country", "place", "elevation"} (nur gefundene Werte).
+    Fehler: ReferenceLoadError mit Text für die Anzeige.
+    """
+
+    get = get or http_get
+    details = {}
+
+    def load(url, service):
+        status, body = get(url, timeout=15, service=service)
+        if status >= 400:
+            raise ReferenceLoadError(f"{service} meldet HTTP {status}.")
+        try:
+            return json.loads(body.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError):
+            raise ReferenceLoadError(f"Unerwartete Antwort von {service}.")
+
+    country, place = parse_reverse_geocode(load(reverse_geocode_url(lat, lon), "OpenStreetMap"))
+    if country:
+        details["country"] = country
+    if place:
+        details["place"] = place
+
+    elevation = parse_elevation_response(load(elevation_url(lat, lon), "Open-Meteo"))
+    if elevation is not None:
+        details["elevation"] = elevation
+
+    return details
+
+
 class LocationDialog(QDialog):
     """
     Standort je Recorder: Koordinaten eintippen bzw. Link einfügen oder in
@@ -463,7 +505,8 @@ class LocationDialog(QDialog):
         intro = QLabel(
             "Der Standort wird für Sonnenauf- und -untergang gebraucht. "
             "Koordinaten eintippen, einen Link von Google Maps oder OpenStreetMap "
-            "einfügen oder in die Karte klicken."
+            "einfügen oder in die Karte klicken. Land, Ortsname und Höhe braucht "
+            "nur der Export als xeno-canto-Batch."
         )
         intro.setWordWrap(True)
         layout.addWidget(intro)
@@ -503,6 +546,48 @@ class LocationDialog(QDialog):
         )
         self.timezone_combo.currentTextChanged.connect(self.timezone_changed)
         form.addRow("Zeitzone der Dateinamen:", self.timezone_combo)
+
+        # Land, Ortsname und Höhe – nur für den xeno-canto-Export nötig
+        self.country_edit = QLineEdit()
+        self.country_edit.setPlaceholderText("englisch, z. B. Germany")
+        completer = QCompleter(COUNTRY_SUGGESTIONS, self.country_edit)
+        completer.setCaseSensitivity(Qt.CaseInsensitive)
+        self.country_edit.setCompleter(completer)
+        self.place_edit = QLineEdit()
+        self.place_edit.setPlaceholderText("z. B. Isarauen bei Freising, Bayern")
+        self.elevation_edit = QLineEdit()
+        self.elevation_edit.setPlaceholderText("Meter über dem Meer")
+        self.elevation_edit.setMaximumWidth(160)
+
+        self.detail_edits = {
+            "country": self.country_edit,
+            "place": self.place_edit,
+            "elevation": self.elevation_edit,
+        }
+        for key, edit in self.detail_edits.items():
+            edit.setClearButtonEnabled(True)
+            edit.setToolTip(
+                "Nur für den Export als xeno-canto-Batch nötig (Pflichtangabe dort)."
+            )
+            edit.textEdited.connect(lambda text, key=key: self.detail_edited(key, text))
+
+        self.lookup_button = QPushButton("Ort und Höhe abfragen")
+        self.lookup_button.setAutoDefault(False)
+        self.lookup_button.setToolTip(
+            "Land und Ortsname von OpenStreetMap, Höhe von Open-Meteo abfragen.\n"
+            "Dafür werden die Koordinaten an diese Dienste geschickt."
+        )
+        self.lookup_button.clicked.connect(self.lookup_details)
+
+        elevation_row = QHBoxLayout()
+        elevation_row.addWidget(self.elevation_edit)
+        elevation_row.addWidget(QLabel("m"))
+        elevation_row.addStretch()
+        elevation_row.addWidget(self.lookup_button)
+
+        form.addRow("Land:", self.country_edit)
+        form.addRow("Ortsname:", self.place_edit)
+        form.addRow("Höhe:", elevation_row)
 
         buttons_row = QHBoxLayout()
         self.copy_button = QPushButton("Für alle Recorder übernehmen")
@@ -588,6 +673,8 @@ class LocationDialog(QDialog):
                 with_emoji("📍", format_coordinates(location["lat"], location["lon"]))
                 if location else "– kein Standort"
             )
+            if location and location.get("place"):
+                state += "\n" + location["place"]
             item.setText(f"{recorder or '(ohne Ordner)'}  ({count})\n{state}")
 
     def recorder_changed(self, row):
@@ -604,11 +691,80 @@ class LocationDialog(QDialog):
                 format_coordinates(location["lat"], location["lon"]) if location else ""
             )
             self.timezone_combo.setCurrentText(self.timezone_for(self.current))
+            self.update_detail_fields()
         finally:
             self.updating = False
 
         self.update_hint()
         self.update_map(center=True)
+
+    def update_detail_fields(self):
+        """Land, Ort und Höhe des aktuellen Recorders anzeigen."""
+
+        location = self._locations.get(self.current) or {}
+
+        for key, edit in self.detail_edits.items():
+            value = location.get(key)
+            edit.setText("" if value is None else str(value))
+            edit.setEnabled(bool(location))
+
+        self.lookup_button.setEnabled(bool(location))
+
+    def detail_edited(self, key, text):
+
+        location = self._locations.get(self.current)
+
+        if self.updating or location is None:
+            return
+
+        if key == "elevation":
+            value = parse_elevation(text)
+            if text.strip() and value is None:
+                self.update_hint("Höhe nicht erkannt – ganze Meter, z. B. 520")
+                return
+        else:
+            value = " ".join(text.split())
+
+        if value in (None, ""):
+            location.pop(key, None)
+        else:
+            location[key] = value
+
+        self.update_list_texts()
+        self.update_hint()
+
+    def lookup_details(self):
+        """Land, Ortsname und Höhe aus dem Netz holen und eintragen."""
+
+        location = self._locations.get(self.current)
+
+        if not location:
+            return
+
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            details = fetch_place_details(location["lat"], location["lon"])
+        except ReferenceLoadError as e:
+            self.update_hint(str(e))
+            return
+        finally:
+            QApplication.restoreOverrideCursor()
+
+        location.update(details)
+
+        self.updating = True
+        try:
+            self.update_detail_fields()
+        finally:
+            self.updating = False
+
+        self.update_list_texts()
+        self.file_hint(
+            "Abgefragt: " + (", ".join(
+                f"{location[k]} m" if k == "elevation" else str(location[k])
+                for k in LOCATION_DETAIL_KEYS if k in details
+            ) or "nichts gefunden") + " (bitte prüfen)"
+        )
 
     def update_map(self, center=False):
 
@@ -649,11 +805,18 @@ class LocationDialog(QDialog):
 
     def set_location(self, lat, lon):
 
-        self._locations[self.current] = {
-            "lat": round(lat, 6),
-            "lon": round(lon, 6),
-            "timezone": self.timezone_for(self.current),
-        }
+        had_location = self.current in self._locations
+        timezone = self.timezone_for(self.current)
+        location = self._locations.setdefault(self.current, {})
+        location.update({"lat": round(lat, 6), "lon": round(lon, 6), "timezone": timezone})
+
+        if not had_location:
+            self.updating = True
+            try:
+                self.update_detail_fields()
+            finally:
+                self.updating = False
+
         self.update_list_texts()
         self.update_hint()
         self.update_map()
@@ -662,6 +825,11 @@ class LocationDialog(QDialog):
 
         if not text.strip():
             self._locations.pop(self.current, None)
+            self.updating = True
+            try:
+                self.update_detail_fields()
+            finally:
+                self.updating = False
             self.update_list_texts()
             self.update_hint()
             self.update_map()
@@ -717,6 +885,7 @@ class LocationDialog(QDialog):
                     "lat": location["lat"],
                     "lon": location["lon"],
                     "timezone": self.timezone_for(recorder),
+                    **{k: location[k] for k in LOCATION_DETAIL_KEYS if k in location},
                 }
 
         self.update_list_texts()
@@ -729,6 +898,7 @@ class LocationDialog(QDialog):
         self.updating = True
         try:
             self.coordinates_edit.clear()
+            self.update_detail_fields()
         finally:
             self.updating = False
 

@@ -1,16 +1,26 @@
-# birdnet_qt_player
-Tool to read birdnet csv export, playback the original sounds and perform further data analysis
+# Gegenhörer
+
+Erkennungen aus akustischen Aufnahmen gegenhören: Der Gegenhörer liest die
+Ergebnisse von BirdNET, der BTO Acoustic Pipeline und Raven-Selection-Tables,
+spielt die Originalaufnahmen ab und hilft, jede Erkennung als bestätigt,
+unsicher oder falsch zu prüfen. Dazu kommen Plausibilität über eine
+Artenliste, Referenzrufe von xeno-canto, Artenübersicht, Diagramme und
+Exporte für Berichte.
+
+Früher hieß das Programm „BirdNET CSV Player“. Einstellungen (Ordner,
+Standorte, API-Schlüssel) und Zwischenspeicher übernimmt es beim ersten
+Start automatisch.
 
 ## Installation
 
-Der Player läuft unter macOS, Linux und Windows.
+Der Gegenhörer läuft unter macOS, Linux und Windows.
 
 ```bash
 pip install -r requirements.txt
 ```
 
 ```bash
-python birdnet_qt_player.py
+python gegenhoerer.py
 ```
 
 `requirements.txt` enthält pandas, numpy, matplotlib, PyQt5 und soundfile. Abgespielt
@@ -29,7 +39,7 @@ Systems (läuft auch mit PipeWire). Unter Debian/Ubuntu:
 sudo apt install libpulse-mainloop-glib0 libxcb-xinerama0 libxkbcommon-x11-0
 ```
 
-Fehlt sie, startet der Player trotzdem; die Statuszeile meldet dann beim
+Fehlt sie, startet der Gegenhörer trotzdem; die Statuszeile meldet dann beim
 Abspielen, warum keine Wiedergabe möglich ist.
 
 **Windows:** Python von python.org installieren, dann wie oben. `curl` ist
@@ -45,7 +55,7 @@ Spektrogramm läuft dazwischen mit der Uhr weiter und bewegt sich so
 gleichmäßig.
 
 Pfade in den CSV-Dateien dürfen von einem anderen System stammen
-(z. B. `/Users/…` auf dem Mac erstellt, unter Windows geöffnet): Der Player
+(z. B. `/Users/…` auf dem Mac erstellt, unter Windows geöffnet): Der Gegenhörer
 sucht die WAV-Dateien dann wie unten beschrieben anhand von Dateiname und
 Ordnern.
 
@@ -58,8 +68,8 @@ z. B. mit `sudo apt install fonts-noto-color-emoji`.
 Im Ordner `examples/` liegen zwei BirdNET-Exporte (AudioMoth „Motte 1“ und
 „Motte 2“, Februar 2026):
 
-- `* BirdNET_CombinedTable.csv` – kombinierte Ergebnistabelle (diese Datei im Player öffnen)
-- `BirdNET_SelectionTable.txt` – Raven-Selection-Table
+- `* BirdNET_CombinedTable.csv` – kombinierte Ergebnistabelle (diese Datei im Gegenhörer öffnen)
+- `BirdNET_SelectionTable.txt` – Raven-Selection-Table (lässt sich ebenfalls öffnen)
 - `BirdNET_SelectionTable.list.txt` – Liste der analysierten WAV-Dateien
 - `BirdNET_analysis_params.csv` – verwendete Analyseparameter
 - `index.html` (nur Card 1) – HTML-Übersicht der Erkennungen
@@ -76,7 +86,7 @@ Die vollständigen Aufnahmen sind zu groß für das Repository. Im Ordner
 27 von Motte 2, darunter 7 Waldkauz-Erkennungen.
 
 Zum Ausprobieren eine Beispiel-CSV öffnen. Liegen die Originalaufnahmen nicht
-unter den Pfaden aus der CSV, fragt der Player nach dem WAV-Ordner: dann
+unter den Pfaden aus der CSV, fragt der Gegenhörer nach dem WAV-Ordner: dann
 `testdata/` wählen. Die übrigen Erkennungen bleiben ohne WAV-Datei.
 Die Tests (siehe unten) verwenden dieselben Dateien.
 
@@ -85,7 +95,7 @@ Die BTO-Beispieldatei verweist auf Aufnahmen, die nicht in `testdata/` liegen.
 ## CSVs aus Excel
 
 Wurde eine Ergebnis-CSV in Excel bearbeitet und wieder als CSV gespeichert,
-öffnet der Player sie trotzdem: Er erkennt Komma, Semikolon (deutsches Excel)
+öffnet der Gegenhörer sie trotzdem: Er erkennt Komma, Semikolon (deutsches Excel)
 oder Tabulator als Trennzeichen, UTF-8 oder den Windows-Zeichensatz
 (Umlaute in Artnamen und Pfaden) und Dezimalkommas wie `0,85`. Leere
 Spalten und Zeilen, die Excel anhängt, werden ignoriert. Windows-Pfade
@@ -94,12 +104,12 @@ und den Ordnern davor zugeordnet.
 
 ## BTO Acoustic Pipeline
 
-Neben BirdNET-CSVs öffnet der Player auch CSV-Exporte der
+Neben BirdNET-CSVs öffnet der Gegenhörer auch CSV-Exporte der
 BTO Acoustic Pipeline.
 Das Format wird an den Spalten erkannt (`ORIGINAL FILE NAME`, `SCIENTIFIC NAME`,
 `ENGLISH NAME`, `SCORE`, `ACTUAL DATE`, `TIME`) und beim Öffnen umgerechnet:
 
-| BTO-Spalte                  | im Player                                          |
+| BTO-Spalte                  | im Gegenhörer                                          |
 |-----------------------------|----------------------------------------------------|
 | `ORIGINAL FILE NAME`        | File (nur Dateiname, WAV wird gesucht, s. u.)      |
 | `SCIENTIFIC NAME`           | Scientific name                                    |
@@ -115,7 +125,7 @@ stehen und die Statuszeile nennt sie – dann einfach eine Zeile
 `Wissenschaftlicher Name,Deutscher Name` ergänzen.
 
 Die BTO Pipeline bewertet je nach Klassifikator 3- oder 4-Sekunden-Abschnitte.
-Der Player leitet die Länge aus den Startzeiten ab (alle auf einem 3- oder
+Der Gegenhörer leitet die Länge aus den Startzeiten ab (alle auf einem 3- oder
 4-s-Raster); ist das nicht eindeutig, gelten 4 s. Die Segmentlänge steht nach
 dem Öffnen in der Statuszeile. Ohne AudioMoth-Dateinamen fehlt die Startzeit
 der Datei – solche Erkennungen werden ab Dateibeginn abgespielt.
@@ -126,16 +136,54 @@ Nachfrage). Prüfungen werden wie bei BirdNET in `<CSV-Name>.pruefung.csv`
 gespeichert; die BTO-CSV bleibt unverändert. Beim Datensatz-Export entsteht
 eine CSV im BirdNET-Format, die BTO-Spalten sind zusätzlich enthalten.
 
+## Raven-Selection-Tables
+
+Der Gegenhörer öffnet auch die Raven-Selection-Tables von BirdNET-Analyzer
+(Ausgabe „table“), z. B. `BirdNET_SelectionTable.txt` aus `examples/`. Im
+Öffnen-Dialog stehen dafür neben `*.csv` auch `*.txt`-Dateien zur Wahl.
+Das Format wird an den Spalten erkannt (`Begin Time (s)`, `End Time (s)`,
+`Confidence`, dazu `Common Name` oder `Species Code`) und beim Öffnen
+umgerechnet:
+
+| Raven-Spalte                     | im Gegenhörer                                         |
+|----------------------------------|---------------------------------------------------|
+| `File Offset (s)`, sonst `Begin Time (s)` | Start (s)                                |
+| `End Time (s)` − `Begin Time (s)` | Länge des Segments                               |
+| `Begin Path`, sonst `Begin File` | File (WAV wird wie unten beschrieben gesucht)     |
+| `Common Name`                    | Common name                                       |
+| `Confidence`                     | Confidence                                        |
+
+- **Kombinierte Tabelle** (eine für alle Aufnahmen): `Begin Time (s)` läuft
+  über alle Dateien hinweg, die Stelle in der Aufnahme steht in
+  `File Offset (s)`. **Tabelle je Aufnahme**
+  (`<Aufnahme>.BirdNET.selection.table.txt`): Die Aufnahme ergibt sich aus
+  dem Namen der Tabelle.
+- Führt Raven eine Auswahl je Ansicht auf (Spectrogram und Waveform), zählt
+  sie einmal.
+- **Wissenschaftlicher Name:** Die Tabelle enthält ihn nicht. Der Gegenhörer
+  übernimmt ihn aus einer BirdNET-CSV im selben Ordner (BirdNET-Analyzer
+  schreibt mit „table, csv“ beide; in `examples/` ergibt das genau dieselben
+  Erkennungen wie die CombinedTable), sonst aus `artnamen_de.csv` über den
+  deutschen Namen, bei Motor, Sirene, Hund usw. über das Kürzel. Fehlt er,
+  steht der Common Name an seiner Stelle; die Statuszeile nennt diese
+  Arten. Für sie gibt es keinen Referenzruf von xeno-canto, und die
+  Plausibilitätsprüfung markiert sie mit ⚠.
+- Beschriftungen wie „BirdNET-Confidence“ bleiben, es sind BirdNET-Ergebnisse.
+  Die Raven-Spalten (Frequenzgrenzen, Kürzel, Selection) werden mitgeführt.
+- Prüfungen kommen wie gewohnt in `<Tabellenname>.pruefung.csv` neben der
+  Tabelle, z. B. `BirdNET_SelectionTable.pruefung.csv`; die Tabelle bleibt
+  unverändert.
+
 ## Fehlende WAV-Dateien
 
 Die CSV-Dateien enthalten die absoluten Pfade, unter denen BirdNET die
 WAV-Dateien analysiert hat. Liegen die Dateien dort nicht (anderer Rechner,
-externe Festplatte, verschobener Ordner), sucht der Player automatisch:
+externe Festplatte, verschobener Ordner), sucht der Gegenhörer automatisch:
 
 1. im Ordner der CSV-Datei (bis 3 Ebenen tief),
 2. im zuletzt gewählten WAV-Ordner.
 
-Werden dann immer noch Dateien vermisst, fragt der Player nach dem Ordner mit
+Werden dann immer noch Dateien vermisst, fragt der Gegenhörer nach dem Ordner mit
 den WAV-Dateien. Dieser wird inklusive Unterordnern durchsucht; die Zuordnung
 erfolgt über den Dateinamen (bei gleichen Namen gewinnt der Pfad mit den
 meisten übereinstimmenden Ordnernamen, z. B. `MOTTE1/20260227/…`).
@@ -206,7 +254,7 @@ Vergleich), wirken sofort, auch während der Wiedergabe, und werden gespeichert.
 ## Erkennungen prüfen
 
 Jede Erkennung lässt sich beim Durchhören bewerten – mit **S**, **D** oder
-**F** in der Tabelle oder über die Buttons darunter. Danach springt der Player
+**F** in der Tabelle oder über die Buttons darunter. Danach springt der Gegenhörer
 zur nächsten Erkennung und spielt sie ab (abschaltbar über „Danach nächste
 Erkennung“). Im Normalfall reicht also eine Taste pro Erkennung.
 
@@ -250,7 +298,7 @@ Erkennung“). Im Normalfall reicht also eine Taste pro Erkennung.
   Rufe je Art. Mit korrigierter Art zählt die Erkennung für die korrigierte Art.
 - **„Alle angezeigten ungeprüften …“** bewertet alle ungeprüften
   Erkennungen, die gerade angezeigt werden, auf einmal: als falsch, unsicher
-  oder bestätigt. Vorher fragt der Player nach und nennt Anzahl und Arten.
+  oder bestätigt. Vorher fragt der Gegenhörer nach und nennt Anzahl und Arten.
   Bereits geprüfte Erkennungen bleiben unverändert. Typischer Ablauf: mit
   „⚠ nur unplausible“ oder dem Artfilter z. B. alle Virginiauhus anzeigen,
   ein paar anhören, dann den Rest als falsch markieren.
@@ -312,6 +360,14 @@ gemeinsamen Tabelle:
   WAV-Datei, von dort wird sie übernommen, z. B. `UTC+1`. Ohne Angabe am
   Gerät gilt UTC. Ist die Zeitzone falsch, verschieben sich alle Werte um
   die Differenz.
+- **Land, Ortsname, Höhe** braucht nur der
+  [Export als xeno-canto-Batch](#xeno-canto-batch). Das Land steht auf
+  Englisch da, z. B. `Germany`. **„Ort und Höhe abfragen“** holt alle drei
+  Angaben: Land und Ort von OpenStreetMap (Nominatim), die Höhe von
+  Open-Meteo. Dafür gehen die Koordinaten an diese beiden Dienste, und zwar
+  nur, wenn man auf den Knopf drückt. Danach die Werte prüfen. Wer einen
+  Standort verschiebt, behält diese Angaben und sollte sie danach neu
+  abfragen.
 
 Die Standorte werden je CSV in `<CSV-Name>.standorte.json` neben der CSV
 gespeichert, mit einem Eintrag je Recorder. Beim nächsten Öffnen sind sie
@@ -323,16 +379,19 @@ Zum Wiederverwenden, z. B. für alle Analysen eines Projekts:
   eine eigene Datei an beliebigem Ort, z. B. `Projekt Standorte.json`.
 - **„Standorte laden …“** übernimmt sie für die geöffneten CSVs. Zugeordnet
   wird über den Recorder-Namen, z. B. `MOTTE1`. Enthält die Datei nur einen
-  Standort mit anderem Namen, fragt der Player, ob er für alle Recorder
+  Standort mit anderem Namen, fragt der Gegenhörer, ob er für alle Recorder
   gelten soll.
 
 Das Format ist dasselbe wie bei der Datei neben der CSV:
 
 ```json
 {
-  "MOTTE1": {"lat": 48.137, "lon": 11.575, "timezone": "UTC+1"}
+  "MOTTE1": {"lat": 48.137, "lon": 11.575, "timezone": "UTC+1",
+             "country": "Germany", "place": "Isarauen, Bayern", "elevation": 520}
 }
 ```
+
+`country`, `place` und `elevation` sind optional.
 
 Mit Standort zeigt die Tabelle die Spalte **Sonne**: die Zeit zum näheren
 Sonnenereignis der Nacht, z. B. `SU +1:07` (1 h 7 min nach
@@ -349,7 +408,7 @@ Morgen danach.
 
 ## Plausibilität: Artenliste
 
-Erkennungen von Arten, die nicht auf der Artenliste stehen, markiert der Player
+Erkennungen von Arten, die nicht auf der Artenliste stehen, markiert der Gegenhörer
 in der Spalte „Common name“ mit **⚠** (orange). Meist sind das
 Fehlbestimmungen: Läuft BirdNET ohne Ortsfilter, meldet es auch Arten aus
 Amerika, Asien oder Australien. In den Beispieldaten von Motte 1 sind das 90
@@ -501,7 +560,7 @@ wie das Diagramm, die Einstellungen werden gespeichert:
 - **CSV mit ablegen** – eine BirdNET-CSV der exportierten Erkennungen mit
   Pfaden relativ zum Zielordner. Die Prüfungen dieser Erkennungen kommen in
   eine Prüfdatei daneben (`<CSV-Name>.pruefung.csv`). Öffnet man den
-  exportierten Datensatz im Player, sind die Prüfungen also wieder da.
+  exportierten Datensatz im Gegenhörer, sind die Prüfungen also wieder da.
   Mit Standort enthält die CSV zusätzlich die Spalten `Sonne`,
   `Min. nach SU` und `Min. vor SA` (ganze Minuten) für die Auswertung in
   Excel.
@@ -510,9 +569,92 @@ wie das Diagramm, die Einstellungen werden gespeichert:
   exportierten Recorder kommen in eine Standortdatei daneben. Der
   exportierte Datensatz zeigt beim Öffnen also gleich die Sonnenwerte.
 
+### xeno-canto-Batch
+
+Wer viele bestätigte Aufnahmen mit [xeno-canto](https://xeno-canto.org)
+teilen will, kann sie als Batch vorbereiten
+([Artikel bei xeno-canto](https://xeno-canto.org/article/297)). Selbst
+hochladen kann man einen Batch nicht: Die CSV geht per Mail an
+`contact@xeno-canto.org`, die Aufnahmen gehen als ZIP über einen Dienst wie
+WeTransfer oder Dropbox. Die Admins prüfen die Metadaten und melden sich,
+wenn etwas nicht passt. Den ersten Batch sollte man klein halten (bis etwa
+100 Aufnahmen).
+
+Im Export-Dialog **„Als xeno-canto-Batch“** anhaken:
+
+- Exportiert werden **nur bestätigte Erkennungen**, mit „Korrigierte Art
+  übernehmen“ auch „falsch“ mit korrigierter Art. Die Auswahl der
+  Prüfstatus ist dabei gesperrt.
+- Je Erkennung entsteht ein **Ausschnitt** mit Vor- und Nachlauf
+  (Standard ± 5 s, getrennt von den normalen Ausschnitten gespeichert).
+  Erkennungen derselben Art in derselben Datei, deren Ausschnitte sich
+  überschneiden, werden **zu einem Ausschnitt zusammengefasst**. So
+  entstehen nicht viele fast gleiche Aufnahmen eines Vogels, der
+  durchgehend ruft.
+- „🏆 Je Art“ und der Confidence-Bereich gelten wie beim normalen Export.
+
+„Weiter …“ öffnet einen zweiten Dialog für die Angaben, die für alle
+Aufnahmen gleich sind (sie werden gespeichert): **Aufnehmer**, **Lizenz**
+(die Creative-Commons-Lizenzen der Vorlage), **Gerät** (Standard
+`AudioMoth`), **Mikrofon**, **Qualität** A–E (Standard C, weil automatische
+Aufnahmen leicht zu gut bewertet werden) und **Uhrzeit in** (Standard
+MEZ/MESZ). Die Uhrzeit der Dateinamen wird mit der Zeitzone aus
+„Standort …“ in Ortszeit umgerechnet, wahlweise mit EU-Sommerzeit.
+
+Darunter stehen die Arten mit der Zahl der Aufnahmen und alles, was noch
+fehlt: Aufnehmer, Standort, Land, Ortsname, Höhe, Uhrzeit. Fehlende
+Angaben bleiben in der CSV leer und lassen sich dort nachtragen.
+**„Artnamen bei xeno-canto prüfen“** fragt je Art ab, wie viele Aufnahmen
+xeno-canto dazu hat (dafür braucht es den [API-Schlüssel](#api-schlüssel)).
+Keine einzige Aufnahme heißt meist, dass BirdNET die Art anders benennt als
+xeno-canto, z. B. mit einer anderen Gattung. Dann den Namen in der CSV
+anpassen.
+
+Im Zielordner landen:
+
+- `xeno-canto_batch_JJJJMMTT_HHMMSS.csv` mit den 29 Spalten der Vorlage, in
+  derselben Reihenfolge, UTF-8.
+- `xeno-canto_batch_JJJJMMTT_HHMMSS.zip` mit den Ausschnitten, ohne Ordner.
+- `audio/` mit denselben Ausschnitten, zum Anhören.
+
+Die Ausschnitte heißen nach dem wissenschaftlichen Namen, z. B.
+`Strix_aluco_01_20260227_190130.wav`. Die Nummer gibt den Rang innerhalb
+der Art an (01 = höchste Confidence), dahinter steht der Beginn wie in
+AudioMoth-Dateinamen. Abtastrate und Bittiefe bleiben wie im Original;
+WAV nimmt xeno-canto an.
+
+So werden die Spalten gefüllt:
+
+| Spalte                          | Wert                                                        |
+|---------------------------------|-------------------------------------------------------------|
+| filename                        | Name des Ausschnitts                                        |
+| latitude, longitude             | Standort des Recorders                                      |
+| country, location name, elevation | Land, Ortsname, Höhe aus „Standort …“                     |
+| recording date, time of day     | Beginn des Ausschnitts in Ortszeit (`JJJJ-MM-TT`, `hh:mm`); ohne AudioMoth-Namen leer bzw. `??:??` |
+| license, recordist name, recording device, microphone, quality | aus dem Dialog               |
+| type                            | `single species`                                            |
+| automatic recording             | `yes`                                                       |
+| genus, species, subspecies      | wissenschaftlicher Name; bei korrigierter Art über die CSV und `artnamen_de.csv` |
+| animal seen?, playback used?    | `no`                                                        |
+| recording method                | `field recording`                                           |
+| background species              | andere bestätigte Arten, die sich mit dem Ausschnitt überschneiden |
+| remarks                         | auf Wunsch „Automatic recording, identified with BirdNET (confidence 0.92, 3 detections), verified by listening and spectrogram.“, dazu die Notizen |
+| sex(es), life stage(s), sound type(s), collection date, temperature, collection specimen reference | leer |
+
+Die Qualität gilt zunächst für alle Aufnahmen. Bessere Werte je Aufnahme
+liefert z. B. das Werkzeug „wSNR batch“ aus
+[Artikel 275](https://xeno-canto.org/article/275). Seine Liste lässt sich
+in die Spalte `quality` der CSV einfügen. Rufart, Geschlecht und
+Lebensstadium kann man ebenfalls in der CSV nachtragen. Die erlaubten Werte
+stehen in der Vorlage von xeno-canto.
+
+BirdNET-Klassen ohne Art (Motor, Sirene, …) und korrigierte Arten, deren
+wissenschaftlicher Name sich nicht finden lässt, werden nicht exportiert.
+Beide Dialoge zeigen sie an.
+
 ## Spektrogramm
 
-Unter der Tabelle zeigt der Player das Spektrogramm der gewählten Erkennung:
+Unter der Tabelle zeigt der Gegenhörer das Spektrogramm der gewählten Erkennung:
 das BirdNET-Segment plus je eine Sekunde davor und danach.
 
 - Das BirdNET-Segment ist durch gestrichelte Linien begrenzt, der Kontext
@@ -574,7 +716,7 @@ im Bild.
 
 ## Referenzruf von xeno-canto
 
-Zum Vergleich zeigt der Player rechts neben dem Spektrogramm eine
+Zum Vergleich zeigt der Gegenhörer rechts neben dem Spektrogramm eine
 Referenzaufnahme der von BirdNET angegebenen Art von
 [xeno-canto](https://xeno-canto.org). Eingeschaltet wird sie über
 **„Referenzruf von xeno-canto“** in der Zeile unter den Wiedergabe-Buttons.
@@ -586,7 +728,7 @@ Referenzaufnahme der von BirdNET angegebenen Art von
   Aufnahme. Ziehen mit der Maus im Referenzfeld zeigt einen anderen Teil der
   Aufnahme.
 - **Overlay:** Die Kontur der lauten Anteile des Referenzausschnitts liegt
-  himbeerrot über dem Spektrogramm. Der Player richtet sie automatisch am
+  himbeerrot über dem Spektrogramm. Der Gegenhörer richtet sie automatisch am
   besten passenden Zeitpunkt aus. Sie lässt sich mit der Maus waagerecht
   verschieben, die Frequenz bleibt fest. Rechtsklick → „Overlay automatisch
   ausrichten“ stellt die Ausrichtung wieder her. Ein Klick ohne Ziehen spielt
@@ -602,7 +744,7 @@ Referenzaufnahme der von BirdNET angegebenen Art von
   Qualität A, typische Laute (keine „aberrant“-Gesänge oder Nachahmungen),
   Aufnahmen ohne Hintergrundarten, Aufnahmen von 5 bis 90 Sekunden (laden
   schnell), Aufnahmen aus Deutschland. Gesucht wird zuerst in Europa, bei zu wenigen Treffern
-  weltweit. Die gewählte Aufnahme merkt sich der Player je Art.
+  weltweit. Die gewählte Aufnahme merkt sich der Gegenhörer je Art.
 
 Für BirdNET-Klassen ohne Tierart (Motor, Sirene, menschliche Stimme …) gibt
 es keine Referenz. Bei manchen geschützten Arten gibt xeno-canto keine
@@ -615,10 +757,10 @@ xeno-canto verlangt seit Oktober 2025 einen kostenlosen API-Schlüssel:
 1. Unter [xeno-canto.org/account](https://xeno-canto.org/account) ein Konto
    anlegen bzw. anmelden und die E-Mail-Adresse bestätigen.
 2. Den Schlüssel von der Kontoseite kopieren.
-3. Im Player auf **„🔑“** klicken und einfügen. Beim ersten Einschalten der
-   Referenz fragt der Player von selbst danach.
+3. Im Gegenhörer auf **„🔑“** klicken und einfügen. Beim ersten Einschalten der
+   Referenz fragt der Gegenhörer von selbst danach.
 
-Der Schlüssel wird nur in den Einstellungen des Players gespeichert.
+Der Schlüssel wird nur in den Einstellungen des Gegenhörers gespeichert.
 
 ### Zwischenspeicher und Offline-Betrieb
 
@@ -627,9 +769,9 @@ Heruntergeladene Aufnahmen werden in WAV umgewandelt (mit dem Paket
 Linux mitbringt; nur für seltene Formate, die libsndfile nicht kennt, wird
 `afconvert` bzw. `ffmpeg` verwendet) und dauerhaft gespeichert:
 
-- macOS: `~/Library/Caches/birdnet_qt_player/xeno-canto/`
-- Linux: `~/.cache/birdnet_qt_player/xeno-canto/`
-- Windows: `%LOCALAPPDATA%\cache\birdnet_qt_player\xeno-canto\`
+- macOS: `~/Library/Caches/gegenhoerer/xeno-canto/`
+- Linux: `~/.cache/gegenhoerer/xeno-canto/`
+- Windows: `%LOCALAPPDATA%\cache\gegenhoerer\xeno-canto\`
 
 Suchergebnisse werden 30 Tage zwischengespeichert. Einmal geladene Referenzen
 stehen also auch ohne Internet zur Verfügung, z. B. im Feld. Die Verbindung
@@ -644,7 +786,7 @@ die aufnehmende Person bei xeno-canto gewählt hat, meist Creative Commons
 deshalb direkt am Referenzfeld. Der Link rechts in der Referenzzeile öffnet
 die Seite der Aufnahme.
 
-Die Anzeige im Player zum Bestimmen gibt die Aufnahme nicht weiter. Für
+Die Anzeige im Gegenhörer zum Bestimmen gibt die Aufnahme nicht weiter. Für
 Abbildungen in bezahlten Gutachten oder anderen kommerziellen Veröffentlichungen
 gilt das NC-Verbot dagegen. Laut xeno-canto-FAQ fragt man in diesem Fall
 die aufnehmende Person. Der PNG-Export enthält deshalb keine Referenz.
@@ -734,8 +876,8 @@ python benchmarks/large_dataset.py 20000 --reviewed 0.5 --keep
 
 ## Aufbau des Codes
 
-Gestartet wird weiterhin mit `python birdnet_qt_player.py`; die Datei ruft
-nur noch `main()` auf. Der Programmcode liegt im Paket `birdnet_player/`,
+Gestartet wird mit `python gegenhoerer.py`; die Datei ruft
+nur noch `main()` auf. Der Programmcode liegt im Paket `gegenhoerer/`,
 ein Modul je Thema. Jedes Modul importiert nur, was es selbst braucht; die
 Abhängigkeiten laufen von oben nach unten (keine Zyklen).
 
@@ -745,7 +887,7 @@ Abhängigkeiten laufen von oben nach unten (keine Zyklen).
 | `constants.py`          | Spalten, Prüfstatus, Tasten, Wiedergabe-Knöpfe                |
 | `helpers.py`            | Ordnernamen, deutsche Sortierung, Rufzeiten, `map_unique`     |
 | `filters.py`            | Tabellenfilter nach Recorder, Nacht und Zeitfenster           |
-| `csv_import.py`         | BirdNET-, BTO- und Excel-CSVs lesen, AudioMoth-Zeiten, Artnamen |
+| `csv_import.py`         | BirdNET-, BTO-, Raven- und Excel-Dateien lesen, AudioMoth-Zeiten, Artnamen |
 | `wav_files.py`          | WAV-Dateien suchen und zuordnen                               |
 | `location.py`           | Standorte, Koordinaten, Sonnenauf- und -untergang             |
 | `review.py`             | Prüfdatei (Schreiben im Hintergrund), Auswahl nach Prüfstatus |
@@ -756,13 +898,14 @@ Abhängigkeiten laufen von oben nach unten (keine Zyklen).
 | `reference.py`          | Referenzrufe von xeno-canto, Dialog für den API-Schlüssel     |
 | `spectrogram_widget.py` | Spektrogramm mit Referenz und Overlay unter der Tabelle       |
 | `export.py`             | Datensatz-Export                                              |
+| `xc_batch.py`           | Export als xeno-canto-Batch: Ausschnitte, CSV nach Vorlage, Dialog |
 | `chart.py`              | Diagramm-Einstellungen und Diagrammfenster                    |
 | `summary_window.py`     | Dialog Artenliste, Fenster Artenübersicht                     |
 | `location_dialog.py`    | Karte (OpenStreetMap) und Standortdialog                      |
-| `main_window.py`        | Hauptfenster (`BirdNETPlayer`): Aufbau, Schließen, `main()`   |
+| `main_window.py`        | Hauptfenster (`Gegenhoerer`): Aufbau, Schließen, `main()`   |
 
 Das Hauptfenster selbst ist auf Mixin-Klassen verteilt, eine je Aufgabe.
-`BirdNETPlayer` erbt von allen; `init_ui` setzt das Fenster aus den
+`Gegenhoerer` erbt von allen; `init_ui` setzt das Fenster aus den
 Bausteinen `build_…_row` der Mixins zusammen.
 
 | Modul                   | Klasse           | Inhalt                                             |
@@ -778,14 +921,14 @@ Bausteinen `build_…_row` der Mixins zusammen.
 | `window_export.py`      | `ExportMixin`    | Datensatz-Export                                   |
 
 Alle öffentlichen Namen stehen zusätzlich direkt im Paket
-(`birdnet_player.BirdNETPlayer`), so greifen auch die Tests darauf zu.
+(`gegenhoerer.Gegenhoerer`), so greifen auch die Tests darauf zu.
 
 ## Tests
 
 Die Tests laufen ohne Bildschirm unter macOS, Linux und Windows (auf GitHub
 für alle drei Systeme, siehe `.github/workflows/tests.yml`). Abgespielt wird
 in den Oberflächen-Tests nie etwas, ein Audiogerät ist nicht nötig. Einstellungen und Prüfdateien landen in
-temporären Ordnern, die echten Einstellungen des Players bleiben unberührt.
+temporären Ordnern, die echten Einstellungen des Gegenhörers bleiben unberührt.
 
 ```bash
 pip install -r requirements-dev.txt
@@ -798,7 +941,7 @@ python -m pytest
 - `tests/test_core.py` – WAV-Zuordnung, Prüfdatei, Auswahl nach Prüfung,
   Export-Plan, BTO-Import, Spektrogramm-Berechnung, Artenübersicht,
   Artenlisten, Sonnenauf- und -untergang, Koordinaten, Standortdatei,
-  CSVs aus Excel, versteckte Ordner, Beschriftung ohne Emoji-Schrift,
+  CSVs aus Excel, Raven-Selection-Tables, versteckte Ordner, Beschriftung ohne Emoji-Schrift,
   Filter nach Recorder/Nacht/Zeitfenster, Fortschritt der Prüfung,
   Bandpass und Begrenzer.
 - `tests/test_gui.py` – das Hauptfenster mit den Beispiel-CSVs und
@@ -831,7 +974,7 @@ Von Hand starten: auf GitHub unter *Actions → Tests → Run workflow*.
 
 `.github/workflows/build.yml` baut mit PyInstaller ein Programm, das ohne
 Python-Installation läuft: für Linux eine einzelne Datei, für Windows
-`BirdNET-Player.exe`, für macOS `BirdNET-Player.app`. Jedes Programm wird
+`Gegenhoerer.exe`, für macOS `Gegenhoerer.app`. Jedes Programm wird
 nach dem Bau einmal ohne Bildschirm gestartet.
 
 - Von Hand: *Actions → Build → Run workflow*. Die drei Pakete liegen danach

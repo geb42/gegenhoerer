@@ -20,13 +20,24 @@ from .helpers import german_sort_key, safe_folder_name
 from .location import location_file_path
 from .review import DEFAULT_STATUSES, statuses_from_text, statuses_to_text
 from .system import FILE_MANAGER_NAME, open_folder
+from .xc_batch import (
+    XC_AUDIO_FOLDER,
+    XC_CONTACT_ADDRESS,
+    XC_DEFAULT_PADDING,
+    XcBatchDialog,
+    build_xc_plan,
+    build_xc_table,
+    default_metadata,
+    write_xc_csv,
+    xc_batch_file_stem,
+)
 
 
 class ExportMixin:
     """
     Datensatz-Export aus dem Hauptfenster.
 
-    Teil von BirdNETPlayer (main_window.py); nutzt dessen Widgets und
+    Teil von Gegenhoerer (main_window.py); nutzt dessen Widgets und
     Methoden über self.
     """
 
@@ -75,6 +86,10 @@ class ExportMixin:
             top_n=self.proxy_model.top_n(),
             excerpts=self.settings.value("export/excerpts", False, type=bool),
             padding=self.settings.value("export/padding", 1.0, type=float),
+            xc_batch=self.settings.value("export/xc_batch", False, type=bool),
+            xc_padding=self.settings.value(
+                "export/xc_padding", XC_DEFAULT_PADDING, type=float
+            ),
         )
 
         if dialog.exec_() != QDialog.Accepted:
@@ -84,6 +99,12 @@ class ExportMixin:
         self.settings.setValue("export/use_corrected", dialog.use_corrected())
         self.settings.setValue("export/excerpts", dialog.excerpts())
         self.settings.setValue("export/padding", dialog.padding())
+        self.settings.setValue("export/xc_batch", dialog.xc_batch())
+        self.settings.setValue("export/xc_padding", dialog.xc_padding())
+
+        if dialog.xc_batch():
+            self.export_xc_batch(dialog)
+            return
 
         selected_species = dialog.selected_species()
         per_species = dialog.per_species_folders()
@@ -187,6 +208,92 @@ class ExportMixin:
             copies, target_directory, len(rows), csv_written, review_written
         )
 
+    # --------------------------------------------------------
+    # xeno-canto-Batch
+    # --------------------------------------------------------
+
+    def xc_metadata(self):
+        """Gespeicherte Angaben für xeno-canto (Aufnehmer, Lizenz, …)."""
+
+        metadata = default_metadata()
+
+        for key, default in metadata.items():
+            metadata[key] = self.settings.value(
+                f"xeno_canto_batch/{key}", default, type=type(default)
+            )
+
+        return metadata
+
+    def export_xc_batch(self, export_dialog):
+        """Bestätigte Erkennungen als xeno-canto-Batch: Ausschnitte, CSV, ZIP."""
+
+        items, unknown = build_xc_plan(
+            self.df,
+            export_dialog.selected_species(),
+            export_dialog.use_corrected(),
+            export_dialog.xc_padding(),
+            export_dialog.top_n(),
+            export_dialog.min_confidence(),
+            export_dialog.max_confidence(),
+        )
+
+        if not items:
+            QMessageBox.information(
+                self, "xeno-canto-Batch",
+                "Keine bestätigten Erkennungen der gewählten Arten.",
+            )
+            return
+
+        dialog = XcBatchDialog(
+            self.df, items, unknown, self.locations, self.xc_metadata(), self,
+            api_key=self.api_key, edit_api_key=self.edit_api_key,
+        )
+
+        if dialog.exec_() != QDialog.Accepted:
+            return
+
+        metadata = dialog.metadata()
+        for key, value in metadata.items():
+            self.settings.setValue(f"xeno_canto_batch/{key}", value)
+
+        target_directory = QFileDialog.getExistingDirectory(
+            self,
+            "Zielordner für den xeno-canto-Batch wählen",
+            os.path.dirname(self.csv_path) if self.csv_path else "",
+        )
+
+        if not target_directory:
+            return
+
+        stem = xc_batch_file_stem()
+        csv_path = os.path.join(target_directory, stem + ".csv")
+        zip_path = os.path.join(target_directory, stem + ".zip")
+        table, _problems = build_xc_table(self.df, items, self.locations, metadata)
+
+        try:
+            write_xc_csv(table, csv_path)
+        except Exception as e:
+            QMessageBox.critical(
+                self, "Fehler",
+                "Die CSV-Datei konnte nicht geschrieben werden:\n\n" + str(e),
+            )
+            return
+
+        copies = [
+            (item.source, os.path.join(XC_AUDIO_FOLDER, item.target), item.start, item.end)
+            for item in items
+        ]
+        detections = sum(len(item.rows) for item in items)
+
+        self.start_copy(
+            copies, target_directory, detections, csv_path, zip_path=zip_path,
+            note=(
+                f"Ausschnitte im Ordner „{XC_AUDIO_FOLDER}“.\n"
+                f"CSV per Mail an {XC_CONTACT_ADDRESS}, das ZIP über einen\n"
+                "Dienst zum Teilen von Dateien schicken."
+            ),
+        )
+
     @staticmethod
     def export_csv_name(species, kind="Export"):
 
@@ -200,7 +307,7 @@ class ExportMixin:
 
     def start_copy(
         self, copies, target_directory, detection_count, csv_written,
-        review_written=None,
+        review_written=None, zip_path=None, note="",
     ):
 
         progress = QProgressDialog(
@@ -211,12 +318,14 @@ class ExportMixin:
         progress.setMinimumDuration(0)
         progress.setValue(0)
 
-        worker = CopyWorker(copies, target_directory, self)
+        worker = CopyWorker(copies, target_directory, self, zip_path=zip_path)
         self.copy_worker = worker
 
         def on_progress(i, name):
             progress.setValue(i)
-            if name:
+            if name.startswith("ZIP: "):
+                progress.setLabelText("ZIP wird geschrieben …\n" + name[5:])
+            elif name:
                 progress.setLabelText(f"Kopiere {i + 1}/{len(copies)}:\n{name}")
 
         def on_done(copied, skipped, errors):
@@ -242,6 +351,13 @@ class ExportMixin:
 
             if review_written:
                 lines.append(f"Prüfungen: {os.path.basename(review_written)}")
+
+            if zip_path and worker.zipped:
+                lines.append(f"ZIP: {os.path.basename(zip_path)} ({worker.zipped} Dateien)")
+
+            if note:
+                lines.append("")
+                lines.append(note)
 
             if csv_written and os.path.exists(location_file_path(csv_written)):
                 lines.append(

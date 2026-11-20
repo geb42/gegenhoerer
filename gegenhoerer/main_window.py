@@ -1,4 +1,4 @@
-"""Hauptfenster des Players und Programmstart."""
+"""Hauptfenster des Gegenhörers und Programmstart."""
 
 import sys
 
@@ -8,7 +8,6 @@ from PyQt5.QtWidgets import (
     QApplication,
     QCheckBox,
     QComboBox,
-    QHBoxLayout,
     QLabel,
     QLineEdit,
     QMainWindow,
@@ -19,6 +18,7 @@ from PyQt5.QtWidgets import (
 )
 
 from .audio import SegmentAudioPlayer
+from .flow_layout import flow_row, widget_group
 from .constants import (
     STATUS_CONFIRMED,
     STATUS_NONE,
@@ -51,7 +51,24 @@ from .window_filters import FilterMixin
 # Hauptfenster
 # ============================================================
 
-class BirdNETPlayer(
+def migrate_old_settings(settings):
+    """
+    Einstellungen aus der Zeit als „BirdNET CSV Player“ übernehmen
+    (Ordner, Standorte, API-Schlüssel …), solange es noch keine neuen gibt.
+    """
+
+    if settings.allKeys():
+        return
+
+    old = QSettings("birdnet_qt_player", "BirdNETPlayer")
+
+    for key in old.allKeys():
+        settings.setValue(key, old.value(key))
+
+    settings.sync()
+
+
+class Gegenhoerer(
     SourcesMixin,
     FilterMixin,
     LocationMixin,
@@ -67,7 +84,7 @@ class BirdNETPlayer(
     def __init__(self):
         super().__init__()
 
-        self.setWindowTitle("BirdNET CSV Player")
+        self.setWindowTitle("Gegenhörer")
         self.resize(1500, 850)
 
         self.df = pd.DataFrame()
@@ -103,7 +120,8 @@ class BirdNETPlayer(
         self.reference_cache_directory = reference_cache_directory()
         self.reference_api_url = XENO_CANTO_API_URL
 
-        self.settings = QSettings("birdnet_qt_player", "BirdNETPlayer")
+        self.settings = QSettings("gegenhoerer", "Gegenhoerer")
+        migrate_old_settings(self.settings)
 
         self.proxy_model = DetectionFilterProxyModel(self)
 
@@ -166,11 +184,9 @@ class BirdNETPlayer(
         self.build_status_area(main_layout)
 
     def build_top_row(self, main_layout):
-        """Obere Zeile: Öffnen, Filter, Auswertung."""
+        """Obere Zeilen: Öffnen und Auswertung, darunter Art-/Prüffilter."""
 
         # Obere Zeile
-        top_layout = QHBoxLayout()
-
         open_button = QPushButton("CSV öffnen …")
         open_button.setToolTip("Eine oder mehrere CSV-Dateien öffnen (Mehrfachauswahl)")
         open_button.clicked.connect(self.open_csv)
@@ -276,24 +292,26 @@ class BirdNETPlayer(
         )
         export_button.clicked.connect(self.export_dataset)
 
-        top_layout.addWidget(open_button)
-        top_layout.addWidget(add_button)
-        top_layout.addWidget(wav_folder_button)
-        top_layout.addWidget(location_button)
-        top_layout.addWidget(QLabel("Common name:"))
-        top_layout.addWidget(self.filter_edit)
-        top_layout.addWidget(QLabel("Prüfung:"))
-        top_layout.addWidget(self.review_filter)
-        top_layout.addWidget(self.confidence_range)
-        top_layout.addWidget(QLabel(with_emoji("🏆", "je Art:")))
-        top_layout.addWidget(self.top_filter)
-        top_layout.addWidget(self.flagged_checkbox)
-        top_layout.addWidget(species_list_button)
-        top_layout.addWidget(summary_button)
-        top_layout.addWidget(chart_button)
-        top_layout.addWidget(export_button)
-        top_layout.addStretch()
-        main_layout.addLayout(top_layout)
+        # Zeile 1: Dateien und Einstellungen links, Auswertung rechts.
+        # Die Zeilen brechen bei schmalem Fenster gruppenweise um.
+        flow_row(
+            main_layout,
+            widget_group(open_button, add_button, wav_folder_button),
+            widget_group(location_button, species_list_button),
+            None,
+            widget_group(summary_button, chart_button, export_button),
+        )
+
+        # Zeile 2: Filter nach Art, Prüfung und Confidence
+        self.filter_edit.setMinimumWidth(160)
+        flow_row(
+            main_layout,
+            widget_group(QLabel("Common name:"), self.filter_edit),
+            widget_group(QLabel("Prüfung:"), self.review_filter),
+            self.confidence_range,
+            widget_group(QLabel(with_emoji("🏆", "je Art:")), self.top_filter),
+            self.flagged_checkbox,
+        )
 
     def build_table_area(self, main_layout):
         """Tabelle und darunter das Spektrogramm."""
@@ -380,6 +398,6 @@ def main():
         QApplication.setAttribute(Qt.AA_UseHighDpiPixmaps, True)
 
     app = QApplication(sys.argv)
-    window = BirdNETPlayer()
+    window = Gegenhoerer()
     window.show()
     sys.exit(app.exec_())

@@ -7,7 +7,6 @@ import pandas as pd
 from PyQt5.QtCore import QTimer, Qt
 from PyQt5.QtWidgets import (
     QCheckBox,
-    QHBoxLayout,
     QLabel,
     QMenu,
     QMessageBox,
@@ -32,6 +31,7 @@ from .constants import (
     UNDO_KEYS_TEXT,
     changes_text,
 )
+from .flow_layout import flow_row, widget_group
 from .helpers import map_unique
 from .review import (
     REVIEW_TABLE_COLUMNS,
@@ -50,7 +50,7 @@ class ReviewMixin:
     """
     Prüfung der Erkennungen: Prüfdatei, Tasten, Sammelbewertung, Rückgängig.
 
-    Teil von BirdNETPlayer (main_window.py); nutzt dessen Widgets und
+    Teil von Gegenhoerer (main_window.py); nutzt dessen Widgets und
     Methoden über self.
     """
 
@@ -58,8 +58,7 @@ class ReviewMixin:
         """Zeile mit den Prüf-Buttons, Sammelbewertung und Rückgängig."""
 
         # Prüfung – Buttons in derselben Reihenfolge wie die Tasten S, D, F
-        review_layout = QHBoxLayout()
-        review_layout.addWidget(QLabel("Prüfung:"))
+        review_buttons = [QLabel("Prüfung:")]
 
         for label, status, tooltip in (
             (
@@ -91,7 +90,7 @@ class ReviewMixin:
             button.clicked.connect(
                 lambda _checked=False, s=status: self.set_review_status(s)
             )
-            review_layout.addWidget(button)
+            review_buttons.append(button)
 
         self.advance_checkbox = QCheckBox("Danach nächste Erkennung")
         self.advance_checkbox.setToolTip(
@@ -104,7 +103,6 @@ class ReviewMixin:
         self.advance_checkbox.toggled.connect(
             lambda checked: self.settings.setValue("review_advance", checked)
         )
-        review_layout.addWidget(self.advance_checkbox)
 
         # Sammelbewertung: alle angezeigten ungeprüften Erkennungen
         self.bulk_button = QPushButton("Alle angezeigten ungeprüften …")
@@ -124,17 +122,14 @@ class ReviewMixin:
                 lambda _checked=False, s=status: self.bulk_review(s)
             )
         self.bulk_button.setMenu(bulk_menu)
-        review_layout.addWidget(self.bulk_button)
 
         self.undo_button = QPushButton("↶ Rückgängig")
         self.undo_button.setFocusPolicy(Qt.NoFocus)
         self.undo_button.clicked.connect(self.undo_review)
-        review_layout.addWidget(self.undo_button)
 
         self.redo_button = QPushButton("↷ Wiederherstellen")
         self.redo_button.setFocusPolicy(Qt.NoFocus)
         self.redo_button.clicked.connect(self.redo_review)
-        review_layout.addWidget(self.redo_button)
 
         for keys, slot in (
             (UNDO_KEYS, self.undo_review),
@@ -146,10 +141,7 @@ class ReviewMixin:
                 shortcut.activated.connect(slot)
         self.update_undo_button()
 
-        review_layout.addStretch()
-
         self.review_summary_label = QLabel("")
-        review_layout.addWidget(self.review_summary_label)
 
         # Fortschritt der Prüfung (alle geöffneten Erkennungen)
         self.review_progress_bar = QProgressBar()
@@ -158,9 +150,16 @@ class ReviewMixin:
         self.review_progress_bar.setFixedWidth(100)
         self.review_progress_bar.setFixedHeight(10)
         self.review_progress_bar.setVisible(False)
-        review_layout.addWidget(self.review_progress_bar)
 
-        main_layout.addLayout(review_layout)
+        flow_row(
+            main_layout,
+            widget_group(*review_buttons),
+            self.advance_checkbox,
+            self.bulk_button,
+            widget_group(self.undo_button, self.redo_button),
+            None,
+            widget_group(self.review_summary_label, self.review_progress_bar),
+        )
 
         # Angezeigte Zeilen geändert (Filter, Sortierung): Stand neu
         # berechnen, gebündelt – beim Filtern kommen viele Signale

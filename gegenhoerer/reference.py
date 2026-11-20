@@ -37,7 +37,7 @@ from .system import SUBPROCESS_OPTIONS
 
 XENO_CANTO_API_URL = "https://xeno-canto.org/api/3/recordings"
 XENO_CANTO_ACCOUNT_URL = "https://xeno-canto.org/account"
-XENO_CANTO_USER_AGENT = "BirdNET-CSV-Player/1.0"
+XENO_CANTO_USER_AGENT = "Gegenhoerer/1.0"
 
 # Auswahl der Lautäußerung (Anzeige, xeno-canto-Suchbegriff für type:)
 REFERENCE_TYPES = [
@@ -302,7 +302,7 @@ def api_error_message(data):
     return None
 
 
-def http_get(url, output_path=None, timeout=30):
+def http_get(url, output_path=None, timeout=30, service="xeno-canto"):
     """
     GET-Anfrage -> (HTTP-Status, Inhalt). Mit output_path wird der Inhalt in
     die Datei geschrieben (Rückgabe dann b"").
@@ -311,7 +311,7 @@ def http_get(url, output_path=None, timeout=30):
     nutzt die Zertifikate des Systems, die z. B. einer python.org-Installation
     unter macOS ohne „Install Certificates“ fehlen. Die URL
     (mit API-Schlüssel) geht über stdin, damit sie nicht in der Prozessliste
-    auftaucht.
+    auftaucht. service nennt den Dienst in Fehlermeldungen.
     """
 
     if any(ch in url for ch in '"\\\n\r'):
@@ -341,12 +341,12 @@ def http_get(url, output_path=None, timeout=30):
                 **SUBPROCESS_OPTIONS,
             )
         except (OSError, subprocess.SubprocessError) as e:
-            raise ReferenceLoadError(f"Keine Verbindung zu xeno-canto ({e}).")
+            raise ReferenceLoadError(f"Keine Verbindung zu {service} ({e}).")
 
         if process.returncode != 0:
             detail = process.stderr.decode("utf-8", "replace").strip()
             raise ReferenceLoadError(
-                "Keine Verbindung zu xeno-canto"
+                f"Keine Verbindung zu {service}"
                 + (f":\n{detail}" if detail else f" (curl-Fehler {process.returncode}).")
             )
 
@@ -365,7 +365,7 @@ def http_get(url, output_path=None, timeout=30):
     except urllib.error.HTTPError as e:
         status, body = e.code, e.read()
     except (urllib.error.URLError, OSError) as e:
-        raise ReferenceLoadError(f"Keine Verbindung zu xeno-canto ({e}).")
+        raise ReferenceLoadError(f"Keine Verbindung zu {service} ({e}).")
 
     if output_path:
         with open(output_path, "wb") as f:
@@ -506,9 +506,12 @@ def convert_to_wav(source, target):
 def reference_cache_directory():
     """
     Zwischenspeicher für Referenzrufe:
-    macOS ~/Library/Caches/birdnet_qt_player/xeno-canto,
-    Linux ~/.cache/birdnet_qt_player/xeno-canto,
-    Windows %LOCALAPPDATA%\\cache\\birdnet_qt_player\\xeno-canto.
+    macOS ~/Library/Caches/gegenhoerer/xeno-canto,
+    Linux ~/.cache/gegenhoerer/xeno-canto,
+    Windows %LOCALAPPDATA%\\cache\\gegenhoerer\\xeno-canto.
+
+    Ein Zwischenspeicher unter dem alten Namen (birdnet_qt_player) wird
+    beim ersten Aufruf umbenannt.
     """
 
     base = QStandardPaths.writableLocation(QStandardPaths.GenericCacheLocation)
@@ -516,7 +519,16 @@ def reference_cache_directory():
     if not base:
         base = os.path.join(os.path.expanduser("~"), ".cache")
 
-    return os.path.join(base, "birdnet_qt_player", "xeno-canto")
+    directory = os.path.join(base, "gegenhoerer")
+    old_directory = os.path.join(base, "birdnet_qt_player")
+
+    if not os.path.exists(directory) and os.path.isdir(old_directory):
+        try:
+            os.rename(old_directory, directory)
+        except OSError:
+            pass
+
+    return os.path.join(directory, "xeno-canto")
 
 
 ReferenceRequest = namedtuple("ReferenceRequest", "genus epithet sound_type index")
@@ -811,7 +823,7 @@ class XenoCantoKeyDialog(QDialog):
         self.setWindowTitle("xeno-canto-API-Schlüssel")
 
         text = QLabel(
-            "Für Referenzrufe braucht der Player einen kostenlosen API-Schlüssel "
+            "Für Referenzrufe braucht der Gegenhörer einen kostenlosen API-Schlüssel "
             "von xeno-canto:<br><br>"
             f'1. Unter <a href="{XENO_CANTO_ACCOUNT_URL}">xeno-canto.org/account</a> '
             "ein Konto anlegen bzw. anmelden.<br>"

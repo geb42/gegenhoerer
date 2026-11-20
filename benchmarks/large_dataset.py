@@ -270,7 +270,7 @@ class SilentAudioPlayer:
 
 
 def prepare_player(work_directory):
-    import birdnet_player
+    import gegenhoerer
     from PyQt5.QtCore import QSettings
     from PyQt5.QtWidgets import QApplication, QMessageBox
 
@@ -280,7 +280,7 @@ def prepare_player(work_directory):
 
     def patch(name, value):
         for key, module in list(sys.modules.items()):
-            if (key == "birdnet_player" or key.startswith("birdnet_player.")) \
+            if (key == "gegenhoerer" or key.startswith("gegenhoerer.")) \
                     and hasattr(module, name):
                 setattr(module, name, value)
 
@@ -299,7 +299,7 @@ def prepare_player(work_directory):
     for kind in ("information", "warning", "critical"):
         setattr(QMessageBox, kind, staticmethod(note))
 
-    window = birdnet_player.BirdNETPlayer()
+    window = gegenhoerer.Gegenhoerer()
     window.resize(1500, 950)
     window.show()
     window.spectrogram_checkbox.setChecked(False)
@@ -313,8 +313,8 @@ def prepare_player(work_directory):
 def load_steps(timer, window):
     """Schritte beim Öffnen einzeln messen."""
 
-    import birdnet_player.window_sources as sources
-    from birdnet_player.main_window import BirdNETPlayer
+    import gegenhoerer.window_sources as sources
+    from gegenhoerer.main_window import Gegenhoerer
 
     timer.wrap(sources, "read_detection_csv")
     timer.wrap(sources, "review_keys_from_dataframe")
@@ -325,7 +325,7 @@ def load_steps(timer, window):
         "load_table", "apply_plausibility", "update_review_summary",
         "plausibility_note", "location_note",
     ):
-        timer.wrap(BirdNETPlayer, name)
+        timer.wrap(Gegenhoerer, name)
     timer.wrap(window.table, "resizeColumnsToContents")
     timer.wrap(window.proxy_model, "setSourceModel")
     timer.wrap(window.proxy_model, "sort", "proxy.sort")
@@ -344,7 +344,7 @@ def summary_with_open_window(qapp, window, results, species):
     from PyQt5.QtCore import Qt
     from PyQt5.QtTest import QTest
 
-    from birdnet_player.constants import CORRECTED_COLUMN, STATUS_UNCERTAIN
+    from gegenhoerer.constants import CORRECTED_COLUMN, STATUS_UNCERTAIN
 
     proxy = window.proxy_model
 
@@ -397,7 +397,7 @@ def run(rows, reviewed, keep, with_wavs):
     from PyQt5.QtCore import Qt
     from PyQt5.QtTest import QTest
 
-    from birdnet_player.constants import REVIEW_COLUMN, STATUS_REJECTED
+    from gegenhoerer.constants import REVIEW_COLUMN, STATUS_REJECTED
 
     work = tempfile.mkdtemp(prefix=f"birdnet_benchmark_{rows}_")
     results = Results()
@@ -515,7 +515,7 @@ def run(rows, reviewed, keep, with_wavs):
         window.close_summary_window()
         qapp.processEvents()
 
-        from birdnet_player.chart import ChartSettings
+        from gegenhoerer.chart import ChartSettings
 
         for chart_type, label in ChartSettings.CHART_TYPES.items():
             settings = ChartSettings()
