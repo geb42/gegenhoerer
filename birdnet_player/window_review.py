@@ -364,10 +364,9 @@ class ReviewMixin:
         # Nach jeder Prüfung gebraucht: die Zuordnung der angezeigten Zeilen
         # nur neu bestimmen, wenn sich Filter oder Sortierung geändert haben
         if self._shown_rows is None or len(self._shown_rows) != self.proxy_model.rowCount():
-            self._shown_rows = [
-                self.proxy_model.mapToSource(self.proxy_model.index(row, 0)).row()
-                for row in range(self.proxy_model.rowCount())
-            ]
+            # Als numpy-Array vom Proxy-Modell statt Zeile für Zeile mapToSource
+            # (bei Hunderttausenden angezeigten Zeilen sonst über eine Sekunde)
+            self._shown_rows = self.proxy_model.source_rows()
 
         rows = self._shown_rows
         shown = self.df[REVIEW_COLUMN].iloc[rows]
