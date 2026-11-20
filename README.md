@@ -505,10 +505,30 @@ Anzahlspalte, so lässt sich jede Zahl rechts ihrer Art zuordnen.
     nachgewiesen wurde, die Farbe zeigt den besten Prüfstatus der Nacht
     (bestätigt vor unsicher vor ungeprüft vor falsch), die Zahl die
     Erkennungen. Mit „Anzahl … als Spalte rechts“ steht dort die Stetigkeit,
-    z. B. `3/4` Nächte. Bei wenigen Nächten sind die Spalten höchstens
+    z. B. `3/4` Nächte. Nächte ohne Aufnahme bleiben als schraffierte Lücke
+    frei; mehr als drei fehlende Nächte am Stück werden zu einer Spalte
+    („05.03.–19.03.“) zusammengefasst und zählen bei der Stetigkeit nicht
+    mit. Bei wenigen Nächten sind die Spalten höchstens
     0,8 Zoll breit, die Legende steht dann rechts daneben.
+- **Aufnahmezeiten** – Zeiten, in denen kein Recorder aufgenommen hat, sind
+  in allen Diagrammen schraffiert (bei den Rufzeiten z. B. der Tag zwischen
+  zwei Nachtaufnahmen, in der Heatmap Stunden ganz ohne Aufnahme). So lässt
+  sich „nichts gerufen“ von „nicht aufgenommen“ unterscheiden. Die
+  Aufnahmezeiten stammen aus der Dateiliste, die BirdNET neben die
+  Ergebnisse schreibt (`BirdNET_SelectionTable.list.txt` bzw.
+  `<Name der CSV>.list.txt`, alle analysierten WAV-Dateien), sonst aus den
+  WAV-Dateien in den Ordnern der erkannten Dateien. Beginn jeder Datei aus
+  dem AudioMoth-Dateinamen, die Länge aus dem üblichen Abstand zur nächsten
+  Datei. Ohne beides werden keine Lücken eingezeichnet.
+- **Tagesbeginn** – „alle Nächte übereinander“, Heatmap und Nachweismatrix
+  teilen die Zeit in 24-Stunden-Abschnitte. Ein Abschnitt beginnt mitten in
+  der längsten täglichen Aufnahmepause: bei Nachtaufnahmen (z. B.
+  19:00–07:30) um 13 Uhr, die Abschnitte heißen „Nacht“ (Datum des Abends);
+  bei Tagaufnahmen (z. B. 05–21 Uhr) um 1 Uhr, die Abschnitte heißen „Tag“.
+  So werden auch Tagesaufnahmen nicht mittags zerschnitten. Bei Aufnahmen
+  rund um die Uhr bleibt es bei 12 Uhr.
 - **Zeitachse** (nur Rufzeiten) – Datum und Uhrzeit oder nur Uhrzeit, alle
-  Nächte übereinander (12–12 Uhr), um die nächtliche Rufaktivität zu
+  Nächte bzw. Tage übereinander, um die Rufaktivität im Tagesverlauf zu
   vergleichen. Bis zwei Wochen ist Mitternacht eine kräftige Linie mit
   Wochentag und Datum („Sa 28.02.“), dazwischen Stundenstriche, bei bis zu
   vier Tagen mit Stundenzahlen.

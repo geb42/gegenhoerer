@@ -56,7 +56,13 @@ from .review import (
 )
 from .spectrogram import new_figure, save_figure_png
 from .csv_import import species_key
-from .summary import is_non_species, night_of, scientific_lookup
+from .recordings import (
+    DEFAULT_DAY_START,
+    day_minutes_recorded,
+    day_start_hour,
+    gaps_between,
+)
+from .summary import is_non_species, scientific_lookup
 from .system import with_emoji
 from .table import ConfidenceRangeWidget
 
@@ -97,7 +103,7 @@ class ChartSettings:
 
     TIME_AXES = {
         "datetime": "Datum und Uhrzeit",
-        "night": "Uhrzeit – alle Nächte übereinander (12–12 Uhr)",
+        "night": "Uhrzeit – alle Nächte bzw. Tage übereinander",
     }
 
     NAME_STYLES = {
@@ -282,11 +288,12 @@ def chart_detections(df, settings, allowed=None):
     })
 
 
-def chart_species(data, sort="alpha", min_count=1):
+def chart_species(data, sort="alpha", min_count=1, start_hour=DEFAULT_DAY_START):
     """
     Arten für das Diagramm in Darstellungsreihenfolge (von oben nach unten)
     und die Anzahl ihrer Erkennungen. Arten mit weniger als min_count
-    Erkennungen fallen weg.
+    Erkennungen fallen weg. start_hour: Beginn des „Tages“ für die
+    Sortierung nach Rufzeit (siehe fold_to_night).
     """
 
     counts = data["species"].value_counts()
@@ -297,27 +304,49 @@ def chart_species(data, sort="alpha", min_count=1):
     if sort == "count":
         species.sort(key=lambda name: -counts[name])   # stabil: sonst alphabetisch
     elif sort == "time":
-        median = fold_to_night(data["time"]).groupby(data["species"]).median()
+        median = fold_to_night(data["time"], start_hour).groupby(data["species"]).median()
         species.sort(key=lambda name: median[name])
 
     return species, counts
 
 
-def night_hours(times):
-    """Stunde in der Nacht als Zahl: 12 bis 36 (12 Uhr bis 12 Uhr am Folgetag)."""
+def night_hours(times, start_hour=DEFAULT_DAY_START):
+    """
+    Stunde im „Tag“ der Achse als Zahl: start_hour bis start_hour + 24
+    (Standard 12 bis 36: 12 Uhr bis 12 Uhr am Folgetag).
+    """
 
-    return (fold_to_night(times) - NIGHT_BASE).dt.total_seconds() / 3600
+    return (fold_to_night(times, start_hour) - NIGHT_BASE).dt.total_seconds() / 3600
 
 
-def hour_matrix(data, species):
+def period_of(times, start_hour=DEFAULT_DAY_START):
+    """
+    Datum der Nacht bzw. des Tages, zu dem eine Zeit gehört: Ein Abschnitt
+    beginnt um start_hour (Standard 12 Uhr: Datum des Abends).
+    """
+
+    return (times - pd.Timedelta(hours=start_hour)).dt.normalize()
+
+
+def period_words(start_hour):
+    """
+    („Nacht“, „Nächte“), wenn ein Abschnitt Mitternacht enthält und der
+    Tagesbeginn am Tag liegt (Nachtaufnahmen), sonst („Tag“, „Tage“).
+    """
+
+    return ("Nacht", "Nächte") if 6 <= start_hour <= 18 else ("Tag", "Tage")
+
+
+def hour_matrix(data, species, start_hour=DEFAULT_DAY_START):
     """
     Erkennungen je Art (Zeilen, in der Reihenfolge von species) und Stunde
-    (Spalten 12 … 35, über alle Nächte zusammengezählt). Die Spalten reichen
-    lückenlos von der ersten bis zur letzten Stunde mit Erkennungen.
+    (Spalten start_hour … start_hour + 23, über alle Nächte zusammengezählt).
+    Die Spalten reichen lückenlos von der ersten bis zur letzten Stunde mit
+    Erkennungen.
     """
 
     data = data[data["species"].isin(species)]
-    hours = night_hours(data["time"]).astype(int)
+    hours = night_hours(data["time"], start_hour).astype(int)
 
     table = pd.crosstab(data["species"], hours)
     columns = range(int(hours.min()), int(hours.max()) + 1) if len(hours) else []
@@ -329,7 +358,7 @@ def hour_matrix(data, species):
 STATUS_RANK = [STATUS_CONFIRMED, STATUS_UNCERTAIN, STATUS_NONE, STATUS_REJECTED]
 
 
-def night_matrix(data, species, nights=None):
+def night_matrix(data, species, nights=None, start_hour=DEFAULT_DAY_START):
     """
     Nachweismatrix: Erkennungen je Art (Zeilen) und Nacht (Spalten, Datum des
     Abends) und der beste Prüfstatus jeder Zelle: bestätigt vor unsicher vor
@@ -337,12 +366,13 @@ def night_matrix(data, species, nights=None):
 
     nights: alle Nächte, die als Spalte erscheinen sollen (auch ohne
     Nachweis der gezeigten Arten); Standard: die Nächte in data.
+    start_hour: Beginn einer Nacht (siehe period_of).
 
     Rückgabe: (Anzahl, Status) als DataFrames gleicher Form.
     """
 
     data = data[data["species"].isin(species)]
-    night = night_of(data["time"])
+    night = period_of(data["time"], start_hour)
 
     if nights is None:
         nights = night
@@ -363,18 +393,47 @@ def night_matrix(data, species, nights=None):
     return counts, status
 
 
-def sun_range_text(event, times):
+# Längere Lücken ohne Aufnahme werden in der Nachweismatrix zu einer Spalte
+MAX_GAP_COLUMNS = 3
+
+
+def night_columns(nights, max_gap=MAX_GAP_COLUMNS):
+    """
+    Spalten der Nachweismatrix mit Lücken: Nächte mit Aufnahme als Timestamp,
+    Nächte ohne Aufnahme als Paar (erste fehlende Nacht, Anzahl Nächte).
+    Lücken bis max_gap Nächte bekommen je Nacht eine Spalte, längere eine
+    einzige Spalte.
+    """
+
+    nights = sorted(pd.Series(nights).dropna().unique())
+    columns = []
+
+    for previous, night in zip([None] + nights[:-1], nights):
+        if previous is not None:
+            missing = (night - previous).days - 1
+            if missing > max_gap:
+                columns.append((previous + pd.Timedelta(days=1), missing))
+            else:
+                columns.extend(
+                    (previous + pd.Timedelta(days=day), 1) for day in range(1, missing + 1)
+                )
+        columns.append(night)
+
+    return columns
+
+
+def sun_range_text(event, times, start_hour=DEFAULT_DAY_START):
     """„SU 17:54“ bzw. „SU 17:41–18:05“ für mehrere Nächte."""
 
-    # früheste/späteste Uhrzeit über die Nacht gerechnet (12–12 Uhr)
-    folded = fold_to_night(times)
+    # früheste/späteste Uhrzeit über die Nacht gerechnet (ab start_hour)
+    folded = fold_to_night(times, start_hour)
     earliest = times[folded == folded.min()].iloc[0].strftime("%H:%M")
     latest = times[folded == folded.max()].iloc[0].strftime("%H:%M")
 
     return f"{event} {earliest}" if earliest == latest else f"{event} {earliest}–{latest}"
 
 
-def draw_sun(ax, data, night_mode):
+def draw_sun(ax, data, night_mode, start_hour=DEFAULT_DAY_START):
     """
     Nacht (Sonnenuntergang bis -aufgang) blass hinterlegen, Untergang und
     Aufgang als gestrichelte Linien. Rückgabe: die gezeichneten Zeitpunkte
@@ -390,19 +449,28 @@ def draw_sun(ax, data, night_mode):
     label_transform = ax.get_xaxis_transform()
 
     if night_mode:
-        sunsets = fold_to_night(nights["sunset"])
-        sunrises = fold_to_night(nights["sunrise"])
+        sunsets = fold_to_night(nights["sunset"], start_hour)
+        sunrises = fold_to_night(nights["sunrise"], start_hour)
         sunset = sunsets.min() + (sunsets.max() - sunsets.min()) / 2
         sunrise = sunrises.min() + (sunrises.max() - sunrises.min()) / 2
 
-        ax.axvspan(sunset, sunrise, color=NIGHT_SHADE_COLOR, zorder=0, lw=0)
+        if sunset < sunrise:
+            ax.axvspan(sunset, sunrise, color=NIGHT_SHADE_COLOR, zorder=0, lw=0)
+        else:
+            # Tagesaufnahmen: Die Nacht liegt an beiden Rändern der Achse
+            day_start = NIGHT_BASE + pd.Timedelta(hours=start_hour)
+            ax.axvspan(day_start, sunrise, color=NIGHT_SHADE_COLOR, zorder=0, lw=0)
+            ax.axvspan(
+                sunset, day_start + pd.Timedelta(days=1),
+                color=NIGHT_SHADE_COLOR, zorder=0, lw=0,
+            )
 
         for value, event, times in (
             (sunset, "SU", nights["sunset"]), (sunrise, "SA", nights["sunrise"]),
         ):
             ax.axvline(value, **line)
             ax.text(
-                value, 1.0, sun_range_text(event, times) + " ",
+                value, 1.0, sun_range_text(event, times, start_hour) + " ",
                 transform=label_transform, rotation=90, ha="right", va="top",
                 fontsize=8, color=SUN_LINE_COLOR,
             )
@@ -417,13 +485,73 @@ def draw_sun(ax, data, night_mode):
     return list(nights["sunset"]) + list(nights["sunrise"])
 
 
-def fold_to_night(times):
-    """Nur die Uhrzeit, Nacht durchgehend von 12 Uhr bis 12 Uhr."""
+def fold_to_night(times, start_hour=DEFAULT_DAY_START):
+    """
+    Nur die Uhrzeit, durchgehend von start_hour bis start_hour am Folgetag
+    (Standard: Nacht von 12 bis 12 Uhr; Tagesaufnahmen z. B. 1 bis 1 Uhr).
+    """
 
     seconds = (times - times.dt.normalize()).dt.total_seconds()
-    seconds = seconds.where(seconds >= 12 * 3600, seconds + 24 * 3600)
+    seconds = seconds.where(seconds >= start_hour * 3600, seconds + 24 * 3600)
 
     return NIGHT_BASE + pd.to_timedelta(seconds, unit="s")
+
+
+def recorded_periods_dates(periods, start_hour=DEFAULT_DAY_START):
+    """Nächte (bzw. Tage, siehe period_of), in denen aufgenommen wurde."""
+
+    if periods is None or periods.empty:
+        return pd.Series(dtype="datetime64[ns]")
+
+    dates = []
+    for start, end in periods[["start", "end"]].itertuples(index=False):
+        first, last = period_of(pd.Series([start, end - pd.Timedelta(seconds=1)]), start_hour)
+        dates.extend(pd.date_range(first, max(first, last), freq="D"))
+
+    return pd.Series(dates, dtype="datetime64[ns]")
+
+
+def day_gaps(periods, start_hour=DEFAULT_DAY_START):
+    """
+    Tageszeiten, zu denen an keinem Tag aufgenommen wurde, als Stunden der
+    Achse (start_hour … start_hour + 24, siehe night_hours): Liste (von, bis)
+    und der Bereich mit Aufnahmen (erste, letzte Stunde) oder None.
+    """
+
+    minutes = day_minutes_recorded(periods)
+
+    if not minutes.any():
+        return [], None
+
+    order = (start_hour * 60 + np.arange(1440)) % 1440
+    empty = minutes[order] == 0
+
+    spans = []
+    position = 0
+    while position < 1440:
+        if empty[position]:
+            end = position
+            while end < 1440 and empty[end]:
+                end += 1
+            spans.append((start_hour + position / 60, start_hour + end / 60))
+            position = end
+        else:
+            position += 1
+
+    recorded = np.flatnonzero(~empty)
+    return spans, (start_hour + recorded[0] / 60, start_hour + (recorded[-1] + 1) / 60)
+
+
+def detection_day_start(times):
+    """
+    Tagesbeginn ohne bekannte Aufnahmezeiten: mitten in der längsten
+    täglichen Pause ohne Erkennung, wenn sie mindestens sechs Stunden lang
+    ist, sonst 12 Uhr.
+    """
+
+    times = pd.Series(times).dropna()
+    pseudo = pd.DataFrame({"start": times, "end": times + pd.Timedelta(minutes=1)})
+    return day_start_hour(pseudo, min_gap_hours=6)
 
 
 def italic(text):
@@ -779,12 +907,48 @@ NIGHT_CELL_MAX_WIDTH = 0.8
 
 WEEKDAYS = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"]
 
+# Nächte ohne Aufnahme in der Nachweismatrix
+# Zeiten ohne Aufnahme: schraffiert
+GAP_FACE_COLOR = "white"
+GAP_HATCH_COLOR = "#c3c9d1"
+GAP_LABEL_COLOR = "#9aa3ad"
+GAP_TEXT = "schraffiert = keine Aufnahme"
+
+
+def draw_gap(ax, low, high):
+    """Zeit ohne Aufnahme (von low bis high auf der x-Achse) schraffieren."""
+
+    ax.axvspan(
+        low, high, facecolor=GAP_FACE_COLOR, edgecolor=GAP_HATCH_COLOR,
+        hatch="////", linewidth=0, zorder=0.6,
+    )
+
+
+def hours_to_axis(hours):
+    """Stunde der Achse „alle Nächte übereinander“ als Zeitpunkt."""
+
+    return NIGHT_BASE + pd.Timedelta(hours=hours)
+
 
 def weekday_date(value, _pos=None):
     """Achsenbeschriftung „Sa 28.02.“ (unabhängig von der Systemsprache)."""
 
     day = mdates.num2date(value)
     return f"{WEEKDAYS[day.weekday()]} {day:%d.%m.}"
+
+
+def night_column_label(column):
+    """Beschriftung einer Spalte der Nachweismatrix (siehe night_columns)."""
+
+    if isinstance(column, pd.Timestamp):
+        return weekday_date(mdates.date2num(column))
+
+    first, missing = column
+    if missing == 1:
+        return weekday_date(mdates.date2num(first))
+
+    last = first + pd.Timedelta(days=missing - 1)
+    return f"{first:%d.%m.}–{last:%d.%m.}"
 
 
 def format_time_axis(ax, night):
@@ -864,6 +1028,8 @@ class BirdNETChartWindow(QMainWindow):
         self.settings = ChartSettings()
         self.allowed = None
         self.list_label = ""
+        self.periods = None
+        self.start_hour = DEFAULT_DAY_START
         self.scientific_names = {}
 
         self.figure = new_figure()
@@ -902,13 +1068,19 @@ class BirdNETChartWindow(QMainWindow):
         self.canvas.setContextMenuPolicy(Qt.CustomContextMenu)
         self.canvas.customContextMenuRequested.connect(self.show_context_menu)
 
-    def set_data(self, dataframe, settings, allowed=None, list_label=""):
-        """allowed: Artenliste (species_key-Schlüssel, None = keine)."""
+    def set_data(self, dataframe, settings, allowed=None, list_label="", periods=None):
+        """
+        allowed: Artenliste (species_key-Schlüssel, None = keine),
+        list_label: Name der Artenliste,
+        periods: Aufnahmezeiträume (DataFrame "start", "end", siehe
+        recordings) oder None, wenn sie unbekannt sind.
+        """
 
         self.dataframe = dataframe[CHART_COLUMNS].copy()
         self.settings = settings
         self.allowed = allowed
         self.list_label = list_label
+        self.periods = periods if periods is not None and not periods.empty else None
 
         # auch für korrigierte Arten, die BirdNET nie gemeldet hat
         self.scientific_names = scientific_lookup(self.dataframe)
@@ -945,7 +1117,17 @@ class BirdNETChartWindow(QMainWindow):
 
         # Tatsächliche Rufzeit: Dateistart (AudioMoth-Dateiname) + Start (s)
         data = chart_detections(self.dataframe, settings, self.allowed)
-        species, counts = chart_species(data, settings.sort, settings.min_count)
+        all_times = detection_times(self.dataframe).dropna()
+
+        # Beginn eines „Tages“ der Achse: mitten in der täglichen
+        # Aufnahmepause (Nachtaufnahmen etwa 13 Uhr, Tagaufnahmen etwa 1 Uhr)
+        self.start_hour = (
+            day_start_hour(self.periods) if self.periods is not None
+            else detection_day_start(all_times)
+        )
+        species, counts = chart_species(
+            data, settings.sort, settings.min_count, self.start_hour
+        )
 
         if not species:
             self.canvas.setMinimumHeight(0)
@@ -958,14 +1140,19 @@ class BirdNETChartWindow(QMainWindow):
             return
 
         hidden = data["species"].nunique() - len(species)
-        # Nachweismatrix: alle Nächte mit Erkennungen als Spalten
-        all_nights = night_of(data["time"])
+        # Nachweismatrix: alle Nächte mit Aufnahme bzw. mit Erkennungen (auch
+        # ausgefilterten) als Spalten, Nächte ohne Aufnahme als Lücke dazwischen
+        all_nights = pd.concat([
+            period_of(all_times, self.start_hour),
+            recorded_periods_dates(self.periods, self.start_hour),
+        ])
+        columns = night_columns(all_nights)
         data = data[data["species"].isin(species)]
 
         self._fit_height(len(species))
 
         ax, ax_counts = self._make_axes(
-            [self.species_label(name) for name in species], all_nights.nunique()
+            [self.species_label(name) for name in species], len(columns)
         )
 
         rows = pd.Series(range(len(species)), index=species)
@@ -973,7 +1160,7 @@ class BirdNETChartWindow(QMainWindow):
         if settings.chart_type == "hours":
             self._draw_hours(ax, data, species)
         elif settings.chart_type == "nights":
-            self._draw_nights(ax, data, species, all_nights)
+            self._draw_nights(ax, data, species, columns)
         else:
             self._draw_timeline(ax, data, rows)
 
@@ -1089,7 +1276,8 @@ class BirdNETChartWindow(QMainWindow):
         settings = self.settings
         night = settings.time_axis == "night"
 
-        times = fold_to_night(data["time"]) if night else data["time"]
+        start_hour = self.start_hour
+        times = fold_to_night(data["time"], start_hour) if night else data["time"]
         y = data["species"].map(rows)
         style = dict(marker="|", s=TIMELINE_MARKER_SIZE, linewidths=1.1, zorder=2)
 
@@ -1121,29 +1309,54 @@ class BirdNETChartWindow(QMainWindow):
             ax.scatter(times, y, color=SINGLE_COLOR, alpha=0.6, **style)
 
         # Sonnenuntergang und -aufgang (wenn ein Standort festgelegt ist)
-        sun_times = draw_sun(ax, data, night) if settings.show_sun else []
+        sun_times = draw_sun(ax, data, night, start_hour) if settings.show_sun else []
 
-        if sun_times:
-            values = list(times) + sun_times
-            margin = pd.Timedelta(minutes=20)
-            ax.set_xlim(min(values) - margin, max(values) + margin)
+        # Aufnahmezeiten: ganze Aufnahmezeit zeigen, Lücken schraffiert
+        periods = self.periods
+        recorded = []
+        if periods is not None:
+            if night:
+                spans, recorded_range = day_gaps(periods, start_hour)
+                recorded = [hours_to_axis(h) for h in recorded_range or []]
+            else:
+                recorded = [periods["start"].min(), periods["end"].max()]
+
+        values = list(times) + sun_times + recorded
+        margin = pd.Timedelta(minutes=20)
+        low, high = min(values) - margin, max(values) + margin
+        if night:
+            # nicht über den „Tag“ der Achse hinaus
+            low = max(low, hours_to_axis(start_hour))
+            high = min(high, hours_to_axis(start_hour + 24))
+        ax.set_xlim(low, high)
+
+        gaps = []
+        if periods is not None:
+            if night:
+                gaps = [(hours_to_axis(a), hours_to_axis(b)) for a, b in spans]
+            else:
+                gaps = gaps_between(periods, low, high)
+            for first, last in gaps:
+                draw_gap(ax, first, last)
+
+        notes = (
+            (" · Nacht blau hinterlegt" if sun_times else "")
+            + (" · " + GAP_TEXT if gaps else "")
+        )
 
         rotate = format_time_axis(ax, night)
 
         if night:
             ax.set_xlabel(
-                "Uhrzeit des Rufs (alle Nächte übereinander)"
-                + (" · Nacht blau hinterlegt" if sun_times else "")
+                f"Uhrzeit des Rufs (alle {period_words(start_hour)[1]} übereinander)"
+                + notes
             )
         else:
             years = sorted(data["time"].dt.year.unique())
             year_text = (
                 str(years[0]) if len(years) == 1 else f"{years[0]}–{years[-1]}"
             )
-            ax.set_xlabel(
-                f"Datum und Uhrzeit des Rufs ({year_text})"
-                + (" · Nacht blau hinterlegt" if sun_times else "")
-            )
+            ax.set_xlabel(f"Datum und Uhrzeit des Rufs ({year_text})" + notes)
 
         if rotate:
             for label in ax.get_xticklabels():
@@ -1153,15 +1366,23 @@ class BirdNETChartWindow(QMainWindow):
     def _draw_hours(self, ax, data, species):
         """Heatmap: Erkennungen je Art und Stunde, alle Nächte zusammen."""
 
-        table = hour_matrix(data, species)
+        start_hour = self.start_hour
+        table = hour_matrix(data, species, start_hour)
         first, last = table.columns[0], table.columns[-1] + 1
+
+        # ganze Aufnahmezeit zeigen, Stunden ganz ohne Aufnahme schraffiert
+        spans, recorded = day_gaps(self.periods, start_hour)
+        if recorded:
+            first = min(first, math.floor(recorded[0]))
+            last = max(last, math.ceil(recorded[1]))
+            table = table.reindex(columns=range(first, last), fill_value=0)
 
         nights = data[["sunset", "sunrise"]].dropna().drop_duplicates()
         show_sun = self.settings.show_sun and not nights.empty
 
         if show_sun:
-            sunsets = night_hours(nights["sunset"])
-            sunrises = night_hours(nights["sunrise"])
+            sunsets = night_hours(nights["sunset"], start_hour)
+            sunrises = night_hours(nights["sunrise"], start_hour)
             first = min(first, math.floor(sunsets.min()))
             last = max(last, math.ceil(sunrises.max()))
             table = table.reindex(columns=range(first, last), fill_value=0)
@@ -1175,6 +1396,13 @@ class BirdNETChartWindow(QMainWindow):
             edgecolors=HEAT_EDGE_COLOR, linewidth=0.8,
         )
         ax.set_facecolor(HEAT_EMPTY_COLOR)
+
+        gap_hours = [
+            hour for hour in range(first, last)
+            if any(a <= hour and hour + 1 <= b for a, b in spans)
+        ]
+        for hour in gap_hours:
+            draw_gap(ax, hour, hour + 1)
 
         # Anzahl in der Zelle, auf dunklen Zellen weiß
         for (row, column), value in np.ndenumerate(values):
@@ -1198,7 +1426,7 @@ class BirdNETChartWindow(QMainWindow):
                     value, color=SUN_LINE_COLOR, linestyle="--", linewidth=1.2, zorder=3
                 )
                 ax.text(
-                    value, 0.995, sun_range_text(event, times) + " ",
+                    value, 0.995, sun_range_text(event, times, start_hour) + " ",
                     transform=label_transform, rotation=90, ha="right", va="top",
                     fontsize=8, color=SUN_LINE_COLOR, zorder=4,
                     bbox=dict(facecolor="white", edgecolor="none", alpha=0.8, pad=1),
@@ -1209,24 +1437,39 @@ class BirdNETChartWindow(QMainWindow):
         ax.set_xticklabels([f"{hour % 24:02d}" for hour in range(first, last)])
         ax.tick_params(axis="x", length=0)
         ax.grid(False, axis="x")
-        ax.set_xlabel("Stunde (18 = 18:00–18:59 Uhr), alle Nächte zusammengezählt")
+        ax.set_xlabel(
+            "Stunde (18 = 18:00–18:59 Uhr), "
+            f"alle {period_words(start_hour)[1]} zusammengezählt"
+            + (" · " + GAP_TEXT if gap_hours else "")
+        )
 
         self._colorbar(
             mesh, ax.figure.axes, "Erkennungen pro Stunde (logarithmisch)"
         )
 
-    def _draw_nights(self, ax, data, species, all_nights):
-        """Nachweismatrix: Nacht mit Nachweis gefüllt, Farbe = bester Prüfstatus."""
+    def _draw_nights(self, ax, data, species, columns):
+        """
+        Nachweismatrix: Nacht mit Nachweis gefüllt, Farbe = bester Prüfstatus.
+        Nächte ohne Aufnahme (columns: siehe night_columns) bleiben als
+        weiße Lücke frei.
+        """
 
-        counts, status = night_matrix(data, species, all_nights)
+        nights = [c for c in columns if isinstance(c, pd.Timestamp)]
+        counts, status = night_matrix(data, species, nights, self.start_hour)
         self.night_counts = counts
 
-        values = counts.to_numpy()
-        codes = status.apply(lambda c: c.map(STATUS_RANK.index)).to_numpy(dtype=float)
-        nights = list(counts.columns)
+        # Matrix über alle Spalten; Lückenspalten bleiben leer
+        positions = [i for i, c in enumerate(columns) if isinstance(c, pd.Timestamp)]
+        gaps = [i for i, c in enumerate(columns) if not isinstance(c, pd.Timestamp)]
+        values = np.zeros((len(species), len(columns)), dtype=int)
+        codes = np.zeros((len(species), len(columns)))
+        values[:, positions] = counts.to_numpy()
+        codes[:, positions] = status.apply(
+            lambda c: c.map(STATUS_RANK.index)
+        ).to_numpy(dtype=float)
 
         mesh = ax.pcolormesh(
-            np.arange(len(nights) + 1) - 0.5, np.arange(len(species) + 1) - 0.5,
+            np.arange(len(columns) + 1) - 0.5, np.arange(len(species) + 1) - 0.5,
             np.ma.masked_where(values == 0, codes),
             cmap=ListedColormap([CHART_STATUS_COLORS[s] for s in STATUS_RANK]),
             vmin=-0.5, vmax=len(STATUS_RANK) - 0.5,
@@ -1234,7 +1477,10 @@ class BirdNETChartWindow(QMainWindow):
         )
         ax.set_facecolor(HEAT_EMPTY_COLOR)
 
-        if len(nights) <= 45:
+        for column in gaps:
+            draw_gap(ax, column - 0.5, column + 0.5)
+
+        if len(columns) <= 45:
             for (row, column), value in np.ndenumerate(values):
                 if value:
                     ax.text(
@@ -1252,7 +1498,10 @@ class BirdNETChartWindow(QMainWindow):
             for i in sorted(shown)
         ]
         legend = dict(
-            handles=handles, title="bester Prüfstatus der Nacht", title_fontsize=8,
+            handles=handles, title="bester Prüfstatus " + (
+                "der Nacht" if period_words(self.start_hour)[0] == "Nacht" else "des Tages"
+            ),
+            title_fontsize=8,
             frameon=False, fontsize=8, handlelength=1.0,
         )
 
@@ -1265,18 +1514,26 @@ class BirdNETChartWindow(QMainWindow):
                 borderaxespad=0.2, **legend,
             )
 
-        ax.set_xlim(-0.5, len(nights) - 0.5)
-        ax.set_xticks(range(len(nights)))
-        ax.set_xticklabels([weekday_date(mdates.date2num(n)) for n in nights])
+        ax.set_xlim(-0.5, len(columns) - 0.5)
+        ax.set_xticks(range(len(columns)))
+        ax.set_xticklabels([night_column_label(c) for c in columns])
         ax.tick_params(axis="x", length=0)
         ax.grid(False, axis="x")
 
-        if len(nights) > 12:
+        for column in gaps:
+            ax.get_xticklabels()[column].set_color(GAP_LABEL_COLOR)
+
+        if len(columns) > 12:
             for label in ax.get_xticklabels():
                 label.set_rotation(90)
 
+        word = period_words(self.start_hour)[0]
         ax.set_xlabel(
-            "Nacht (Datum des Abends, 12 bis 12 Uhr) · Zahl = Erkennungen in der Nacht"
+            f"{word} ("
+            + ("Datum des Abends, " if word == "Nacht" else "")
+            + f"{self.start_hour} bis {self.start_hour} Uhr) · "
+            "Zahl = Erkennungen " + ("in der Nacht" if word == "Nacht" else "am Tag")
+            + (" · " + GAP_TEXT if gaps else "")
         )
 
         return mesh
@@ -1297,7 +1554,7 @@ class BirdNETChartWindow(QMainWindow):
             for row, total in enumerate(totals):
                 ax.text(total, row, f" {total}/{nights}", va="center", ha="left", fontsize=7)
             ax.set_xlim(0, nights * 1.9)
-            ax.set_xlabel("Nächte")
+            ax.set_xlabel(period_words(self.start_hour)[1])
             self._finish_counts(ax)
             return
 

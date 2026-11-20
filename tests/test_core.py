@@ -213,6 +213,22 @@ def test_night_matrix_best_status(bp):
     assert status.at["Amsel", counts.columns[2]] == "falsch"
 
 
+def test_night_columns_gaps(bp):
+    nights = pd.to_datetime([
+        "2026-03-01", "2026-03-02", "2026-03-04", "2026-03-20", "2026-03-02",
+    ])
+    columns = bp.night_columns(nights, max_gap=3)
+
+    # 03.03. fehlt (eine Spalte), 05.03.–19.03. fehlen (15 Nächte, eine Spalte)
+    assert columns == [
+        pd.Timestamp("2026-03-01"), pd.Timestamp("2026-03-02"),
+        (pd.Timestamp("2026-03-03"), 1), pd.Timestamp("2026-03-04"),
+        (pd.Timestamp("2026-03-05"), 15), pd.Timestamp("2026-03-20"),
+    ]
+    assert bp.night_column_label(columns[4]) == "05.03.–19.03."
+    assert bp.night_columns([]) == []
+
+
 def test_chart_settings_roundtrip(bp, tmp_path):
     from PyQt5.QtCore import QSettings
 
@@ -1331,3 +1347,45 @@ def test_old_reference_cache_is_renamed(tmp_path, monkeypatch):
     assert directory == str(tmp_path / "gegenhoerer" / "xeno-canto")
     assert (tmp_path / "gegenhoerer" / "xeno-canto" / "a.json").exists()
     assert not (tmp_path / "birdnet_qt_player").exists()
+
+
+def test_recording_periods_and_day_start(bp):
+    from gegenhoerer import recordings
+
+    # Nachtaufnahme 19:00–07:30 in Minutendateien, zwei Nächte
+    starts = []
+    for evening in ("2026-03-01", "2026-03-02"):
+        first = pd.Timestamp(evening + " 19:00")
+        starts += list(pd.date_range(first, first + pd.Timedelta("12h29min"), freq="1min"))
+
+    periods = recordings.recording_periods(starts)
+    assert len(periods) == 2
+    assert periods.at[0, "end"] == pd.Timestamp("2026-03-02 07:30")
+    assert recordings.day_start_hour(periods) == 13
+    assert bp.period_words(13) == ("Nacht", "Nächte")
+
+    gaps = recordings.gaps_between(
+        periods, pd.Timestamp("2026-03-01 18:00"), pd.Timestamp("2026-03-03 08:00")
+    )
+    assert gaps[1] == (pd.Timestamp("2026-03-02 07:30"), pd.Timestamp("2026-03-02 19:00"))
+
+    # Tagaufnahme 05–21 Uhr: Achse von 1 bis 1 Uhr, Abschnitte heißen „Tag“
+    day = pd.DataFrame({
+        "start": [pd.Timestamp("2026-06-01 05:00")],
+        "end": [pd.Timestamp("2026-06-01 21:00")],
+    })
+    assert recordings.day_start_hour(day) == 1
+    assert bp.period_words(1) == ("Tag", "Tage")
+    spans, recorded = bp.day_gaps(day, 1)
+    assert spans == [(1, 5), (21, 25)] and recorded == (5, 21)
+
+    # Rund um die Uhr: wie bisher 12 Uhr
+    full = pd.DataFrame({
+        "start": [pd.Timestamp("2026-06-01")], "end": [pd.Timestamp("2026-06-03")],
+    })
+    assert recordings.day_start_hour(full) == 12
+
+    # Tagesaufnahme um 10 Uhr gehört zum Tag, nicht zur Nacht davor
+    times = pd.Series(pd.to_datetime(["2026-06-01 10:00", "2026-06-01 23:30"]))
+    assert bp.period_of(times, 1).dt.day.tolist() == [1, 1]
+    assert bp.fold_to_night(times, 1).dt.hour.tolist() == [10, 23]

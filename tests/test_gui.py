@@ -851,7 +851,8 @@ def test_sun_column_after_reload_and_in_chart_and_export(bp, player, examples):
     settings.chart_type = "timeline"
     settings.show_sun = False
     player.show_chart(settings)
-    assert not player.chart_window.figure.axes[0].patches
+    # ohne Sonne keine Nacht-Hinterlegung, nur die Aufnahmelücken (schraffiert)
+    assert all(patch.get_hatch() for patch in player.chart_window.figure.axes[0].patches)
     player.close_chart_window()
 
     # Export-CSV enthält Sonnenbezug in Minuten
@@ -871,7 +872,43 @@ def test_without_location_no_sun(bp, player, examples):
     assert "Standort" in player.status_label.text()
 
     player.show_chart(bp.ChartSettings())
-    assert not player.chart_window.figure.axes[0].patches
+    # keine Nacht-Hinterlegung, nur die Aufnahmelücken (schraffiert)
+    assert all(patch.get_hatch() for patch in player.chart_window.figure.axes[0].patches)
+    player.close_chart_window()
+
+
+def test_recording_gaps_in_chart(bp, player, examples):
+    # Motte 1 hat 19:00–07:30 aufgenommen (BirdNET_SelectionTable.list.txt)
+    load_motte1(player, examples)
+
+    periods = player.recording_periods()
+    assert len(periods) == 4
+    assert periods["start"].dt.strftime("%H:%M").tolist() == ["19:00"] * 4
+
+    # Rufzeiten: Tage ohne Aufnahme schraffiert
+    player.show_chart(bp.ChartSettings())
+    window = player.chart_window
+    assert window.start_hour == 13
+    ax = window.figure.axes[0]
+    # drei Tage zwischen den Nächten, dazu die Ränder vor und nach der Aufnahme
+    assert len([p for p in ax.patches if p.get_hatch()]) == 5
+    assert "keine Aufnahme" in ax.get_xlabel()
+
+    # alle Nächte übereinander: Achse von 13 bis 13 Uhr, Tag schraffiert
+    settings = bp.ChartSettings()
+    settings.time_axis = "night"
+    player.show_chart(settings)
+    ax = player.chart_window.figure.axes[0]
+    low, high = ax.get_xlim()
+    import matplotlib.dates as mdates
+    assert mdates.num2date(low).hour >= 13
+    assert any(p.get_hatch() for p in ax.patches)
+
+    # Heatmap: Spalten 19 … 07 Uhr
+    settings.chart_type = "hours"
+    player.show_chart(settings)
+    labels = [t.get_text() for t in player.chart_window.figure.axes[0].get_xticklabels()]
+    assert labels[0] == "19" and labels[-1] == "07"
     player.close_chart_window()
 
 

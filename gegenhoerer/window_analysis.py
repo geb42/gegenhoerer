@@ -13,6 +13,7 @@ from .chart import (
 )
 from .constants import CORRECTED_COLUMN
 from .helpers import german_sort_key, map_unique
+from .recordings import merge_periods, source_recording_periods
 from .summary import implausible_mask, is_non_species, scientific_lookup
 from .summary_window import (
     PLAUSIBILITY_DEFAULT,
@@ -104,12 +105,39 @@ class AnalysisMixin:
             self.chart_window = window
 
         window.set_data(
-            self.df, settings, self.allowed_species, self.species_list_label
+            self.df, settings, self.allowed_species, self.species_list_label,
+            periods=self.recording_periods(),
         )
         if activate:
             window.show()
             window.raise_()
             window.activateWindow()
+
+    def recording_periods(self):
+        """
+        Aufnahmezeiträume aller geöffneten CSV-Dateien zusammen (aus der
+        BirdNET-Dateiliste bzw. den WAV-Ordnern) oder None, wenn für keine
+        Datei bekannt. Je Quelle nur einmal ermittelt.
+        """
+
+        found = []
+
+        for source in getattr(self, "sources", []):
+            if not hasattr(source, "recording_periods"):
+                rows = self.df.iloc[source.start:source.stop]
+                try:
+                    source.recording_periods, _origin = source_recording_periods(
+                        source.path, rows
+                    )
+                except (OSError, ValueError, KeyError):
+                    source.recording_periods = None
+            if source.recording_periods is not None:
+                found.append(source.recording_periods)
+
+        if not found:
+            return None
+
+        return merge_periods(pd.concat(found, ignore_index=True))
 
     def close_chart_window(self):
 
