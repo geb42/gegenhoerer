@@ -327,6 +327,35 @@ def night_matrix(data, species, nights=None):
     return counts, status
 
 
+# Längere Lücken ohne Aufnahme werden in der Nachweismatrix zu einer Spalte
+MAX_GAP_COLUMNS = 3
+
+
+def night_columns(nights, max_gap=MAX_GAP_COLUMNS):
+    """
+    Spalten der Nachweismatrix mit Lücken: Nächte mit Aufnahme als Timestamp,
+    Nächte ohne Aufnahme als Paar (erste fehlende Nacht, Anzahl Nächte).
+    Lücken bis max_gap Nächte bekommen je Nacht eine Spalte, längere eine
+    einzige Spalte.
+    """
+
+    nights = sorted(pd.Series(nights).dropna().unique())
+    columns = []
+
+    for previous, night in zip([None] + nights[:-1], nights):
+        if previous is not None:
+            missing = (night - previous).days - 1
+            if missing > max_gap:
+                columns.append((previous + pd.Timedelta(days=1), missing))
+            else:
+                columns.extend(
+                    (previous + pd.Timedelta(days=day), 1) for day in range(1, missing + 1)
+                )
+        columns.append(night)
+
+    return columns
+
+
 def sun_range_text(event, times):
     """„SU 17:54“ bzw. „SU 17:41–18:05“ für mehrere Nächte."""
 
@@ -694,12 +723,30 @@ NIGHT_CELL_MAX_WIDTH = 0.8
 
 WEEKDAYS = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"]
 
+# Nächte ohne Aufnahme in der Nachweismatrix
+GAP_COLOR = "white"
+GAP_LABEL_COLOR = "#9aa3ad"
+
 
 def weekday_date(value, _pos=None):
     """Achsenbeschriftung „Sa 28.02.“ (unabhängig von der Systemsprache)."""
 
     day = mdates.num2date(value)
     return f"{WEEKDAYS[day.weekday()]} {day:%d.%m.}"
+
+
+def night_column_label(column):
+    """Beschriftung einer Spalte der Nachweismatrix (siehe night_columns)."""
+
+    if isinstance(column, pd.Timestamp):
+        return weekday_date(mdates.date2num(column))
+
+    first, missing = column
+    if missing == 1:
+        return weekday_date(mdates.date2num(first))
+
+    last = first + pd.Timedelta(days=missing - 1)
+    return f"{first:%d.%m.}–{last:%d.%m.}"
 
 
 def format_time_axis(ax, night):
@@ -868,14 +915,16 @@ class BirdNETChartWindow(QMainWindow):
             return
 
         hidden = data["species"].nunique() - len(species)
-        # Nachweismatrix: alle Nächte mit Erkennungen als Spalten
-        all_nights = night_of(data["time"])
+        # Nachweismatrix: alle Nächte mit Erkennungen (auch ausgefilterten)
+        # als Spalten, Nächte ohne Aufnahme als Lücke dazwischen
+        all_nights = night_of(detection_times(self.dataframe)).dropna()
+        columns = night_columns(all_nights)
         data = data[data["species"].isin(species)]
 
         self._fit_height(len(species))
 
         ax, ax_counts = self._make_axes(
-            [self.species_label(name) for name in species], all_nights.nunique()
+            [self.species_label(name) for name in species], len(columns)
         )
 
         rows = pd.Series(range(len(species)), index=species)
@@ -883,7 +932,7 @@ class BirdNETChartWindow(QMainWindow):
         if settings.chart_type == "hours":
             self._draw_hours(ax, data, species)
         elif settings.chart_type == "nights":
-            self._draw_nights(ax, data, species, all_nights)
+            self._draw_nights(ax, data, species, columns)
         else:
             self._draw_timeline(ax, data, rows)
 
@@ -1119,18 +1168,29 @@ class BirdNETChartWindow(QMainWindow):
             mesh, ax.figure.axes, "Erkennungen pro Stunde (logarithmisch)"
         )
 
-    def _draw_nights(self, ax, data, species, all_nights):
-        """Nachweismatrix: Nacht mit Nachweis gefüllt, Farbe = bester Prüfstatus."""
+    def _draw_nights(self, ax, data, species, columns):
+        """
+        Nachweismatrix: Nacht mit Nachweis gefüllt, Farbe = bester Prüfstatus.
+        Nächte ohne Aufnahme (columns: siehe night_columns) bleiben als
+        weiße Lücke frei.
+        """
 
-        counts, status = night_matrix(data, species, all_nights)
+        nights = [c for c in columns if isinstance(c, pd.Timestamp)]
+        counts, status = night_matrix(data, species, nights)
         self.night_counts = counts
 
-        values = counts.to_numpy()
-        codes = status.apply(lambda c: c.map(STATUS_RANK.index)).to_numpy(dtype=float)
-        nights = list(counts.columns)
+        # Matrix über alle Spalten; Lückenspalten bleiben leer
+        positions = [i for i, c in enumerate(columns) if isinstance(c, pd.Timestamp)]
+        gaps = [i for i, c in enumerate(columns) if not isinstance(c, pd.Timestamp)]
+        values = np.zeros((len(species), len(columns)), dtype=int)
+        codes = np.zeros((len(species), len(columns)))
+        values[:, positions] = counts.to_numpy()
+        codes[:, positions] = status.apply(
+            lambda c: c.map(STATUS_RANK.index)
+        ).to_numpy(dtype=float)
 
         mesh = ax.pcolormesh(
-            np.arange(len(nights) + 1) - 0.5, np.arange(len(species) + 1) - 0.5,
+            np.arange(len(columns) + 1) - 0.5, np.arange(len(species) + 1) - 0.5,
             np.ma.masked_where(values == 0, codes),
             cmap=ListedColormap([CHART_STATUS_COLORS[s] for s in STATUS_RANK]),
             vmin=-0.5, vmax=len(STATUS_RANK) - 0.5,
@@ -1138,7 +1198,10 @@ class BirdNETChartWindow(QMainWindow):
         )
         ax.set_facecolor(HEAT_EMPTY_COLOR)
 
-        if len(nights) <= 45:
+        for column in gaps:
+            ax.axvspan(column - 0.5, column + 0.5, color=GAP_COLOR, lw=0, zorder=0.5)
+
+        if len(columns) <= 45:
             for (row, column), value in np.ndenumerate(values):
                 if value:
                     ax.text(
@@ -1169,18 +1232,22 @@ class BirdNETChartWindow(QMainWindow):
                 borderaxespad=0.2, **legend,
             )
 
-        ax.set_xlim(-0.5, len(nights) - 0.5)
-        ax.set_xticks(range(len(nights)))
-        ax.set_xticklabels([weekday_date(mdates.date2num(n)) for n in nights])
+        ax.set_xlim(-0.5, len(columns) - 0.5)
+        ax.set_xticks(range(len(columns)))
+        ax.set_xticklabels([night_column_label(c) for c in columns])
         ax.tick_params(axis="x", length=0)
         ax.grid(False, axis="x")
 
-        if len(nights) > 12:
+        for column in gaps:
+            ax.get_xticklabels()[column].set_color(GAP_LABEL_COLOR)
+
+        if len(columns) > 12:
             for label in ax.get_xticklabels():
                 label.set_rotation(90)
 
         ax.set_xlabel(
             "Nacht (Datum des Abends, 12 bis 12 Uhr) · Zahl = Erkennungen in der Nacht"
+            + (" · weiß = keine Aufnahme" if gaps else "")
         )
 
         return mesh

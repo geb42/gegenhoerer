@@ -213,6 +213,22 @@ def test_night_matrix_best_status(bp):
     assert status.at["Amsel", counts.columns[2]] == "falsch"
 
 
+def test_night_columns_gaps(bp):
+    nights = pd.to_datetime([
+        "2026-03-01", "2026-03-02", "2026-03-04", "2026-03-20", "2026-03-02",
+    ])
+    columns = bp.night_columns(nights, max_gap=3)
+
+    # 03.03. fehlt (eine Spalte), 05.03.–19.03. fehlen (15 Nächte, eine Spalte)
+    assert columns == [
+        pd.Timestamp("2026-03-01"), pd.Timestamp("2026-03-02"),
+        (pd.Timestamp("2026-03-03"), 1), pd.Timestamp("2026-03-04"),
+        (pd.Timestamp("2026-03-05"), 15), pd.Timestamp("2026-03-20"),
+    ]
+    assert bp.night_column_label(columns[4]) == "05.03.–19.03."
+    assert bp.night_columns([]) == []
+
+
 def test_chart_settings_roundtrip(bp, tmp_path):
     from PyQt5.QtCore import QSettings
 

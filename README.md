@@ -499,7 +499,10 @@ Anzahlspalte, so lässt sich jede Zahl rechts ihrer Art zuordnen.
     nachgewiesen wurde, die Farbe zeigt den besten Prüfstatus der Nacht
     (bestätigt vor unsicher vor ungeprüft vor falsch), die Zahl die
     Erkennungen. Mit „Anzahl … als Spalte rechts“ steht dort die Stetigkeit,
-    z. B. `3/4` Nächte. Bei wenigen Nächten sind die Spalten höchstens
+    z. B. `3/4` Nächte. Nächte ohne Aufnahme (keine einzige Erkennung in
+    der CSV) bleiben als weiße Lücke frei; mehr als drei fehlende Nächte am
+    Stück werden zu einer Spalte („05.03.–19.03.“) zusammengefasst und
+    zählen bei der Stetigkeit nicht mit. Bei wenigen Nächten sind die Spalten höchstens
     0,8 Zoll breit, die Legende steht dann rechts daneben.
 - **Zeitachse** (nur Rufzeiten) – Datum und Uhrzeit oder nur Uhrzeit, alle
   Nächte übereinander (12–12 Uhr), um die nächtliche Rufaktivität zu
