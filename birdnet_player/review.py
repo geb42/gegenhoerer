@@ -229,3 +229,58 @@ def review_mask(df, status, statuses, min_confidence, max_confidence=1.0):
     confident = (confidence >= min_confidence) & (confidence <= max_confidence)
 
     return status.isin(statuses) & (confident | (status == STATUS_CONFIRMED))
+
+
+# ============================================================
+# Fortschritt der Prüfung
+# ============================================================
+
+def german_count(value):
+    """1830 -> „1 830“ (schmales Leerzeichen als Tausendertrenner)."""
+    return f"{int(value):,}".replace(",", " ")
+
+
+def review_percent(reviewed, total):
+    """Ganzzahliger Anteil in Prozent; 100 % erst, wenn wirklich alles geprüft ist."""
+
+    if not total:
+        return 0
+
+    percent = int(100 * reviewed / total)
+    return 100 if reviewed >= total else min(percent, 99)
+
+
+def review_progress(statuses, shown=None, species=None):
+    """
+    Text zum Stand der Prüfung.
+
+    statuses: Prüfstatus aller Erkennungen; shown: Prüfstatus der gerade
+    angezeigten (None oder alle angezeigt: kein Zusatz); species: Art, wenn
+    nur eine Art angezeigt wird. Rückgabe (Text, Prozent gesamt).
+    """
+
+    statuses = pd.Series(statuses, dtype="object").fillna(STATUS_NONE)
+    counts = statuses.value_counts()
+    total = len(statuses)
+    reviewed = int((statuses != STATUS_NONE).sum())
+    percent = review_percent(reviewed, total)
+
+    text = (
+        f"Geprüft: {german_count(reviewed)} von {german_count(total)} ({percent} %)"
+        f"   ✔ {german_count(counts.get(STATUS_CONFIRMED, 0))}"
+        f"   ✘ {german_count(counts.get(STATUS_REJECTED, 0))}"
+        f"   ? {german_count(counts.get(STATUS_UNCERTAIN, 0))}"
+    )
+
+    if shown is not None:
+        shown = pd.Series(shown, dtype="object").fillna(STATUS_NONE)
+
+        if len(shown) != total:
+            shown_reviewed = int((shown != STATUS_NONE).sum())
+            label = species if species else "angezeigt"
+            text += (
+                f"   · {label}: {german_count(shown_reviewed)} von "
+                f"{german_count(len(shown))} geprüft"
+            )
+
+    return text, percent

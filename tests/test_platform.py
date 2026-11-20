@@ -165,3 +165,95 @@ def test_playback_clock_waits_and_stops_with_output(bp):
         value = clock.update(5.2, 0.6 + tick * 0.03)
 
     assert value <= 5.2 + bp.PlaybackClock.MAX_EXTRAPOLATION + 1e-9
+
+
+# Abhören: Verstärkung, Bandpass, Tempo im Datenstrom
+# ------------------------------------------------------------
+
+def spectrum_level(samples, frequency, rate):
+    spectrum = np.abs(np.fft.rfft(samples * np.hanning(len(samples))))
+    freqs = np.fft.rfftfreq(len(samples), 1 / rate)
+    return spectrum[np.argmin(np.abs(freqs - frequency))]
+
+
+def two_tones(tmp_path, rate=48000, seconds=1.0):
+    t = np.arange(int(rate * seconds)) / rate
+    low = 0.3 * np.sin(2 * np.pi * 100 * t)
+    high = 0.3 * np.sin(2 * np.pi * 2000 * t)
+    path = tmp_path / "zwei_toene.wav"
+    write_wav(path, low + high, rate)
+    return path, high
+
+
+def stream_with(bp, path, effects, rate=48000, start=0.0):
+    stream = bp.WavStream(str(path), rate, 1)
+    stream.set_effects(effects)
+    stream.seek_seconds(start)
+    pcm = read_stream(stream, max_size=8192) / 32767.0
+    stream.close()
+    return pcm
+
+
+def test_wav_stream_highpass_keeps_timing(bp, tmp_path):
+    path, high = two_tones(tmp_path)
+
+    plain = stream_with(bp, path, bp.PlaybackEffects())
+    filtered = stream_with(bp, path, bp.PlaybackEffects(low_hz=300))
+
+    # 100 Hz weg, 2 kHz bleibt
+    assert spectrum_level(filtered, 100, 48000) < 0.01 * spectrum_level(plain, 100, 48000)
+    assert spectrum_level(filtered, 2000, 48000) > 0.8 * spectrum_level(plain, 2000, 48000)
+
+    # Die Filterverzögerung ist ausgeglichen: zeitgleich mit dem Original
+    window = slice(10000, 20000)
+    assert np.corrcoef(filtered[window], high[window])[0, 1] > 0.99
+
+
+def test_wav_stream_half_speed(bp, tmp_path):
+    path, _high = two_tones(tmp_path)
+
+    # Halbes Tempo: doppelt so lang, Tonhöhe halb (100 Hz -> 50 Hz)
+    slow = stream_with(bp, path, bp.PlaybackEffects(speed=0.5))
+
+    assert abs(len(slow) - 2 * 48000) <= 2
+    assert spectrum_level(slow, 50, 48000) > 100 * spectrum_level(slow, 100, 48000)
+    assert spectrum_level(slow, 1000, 48000) > 100 * spectrum_level(slow, 2000, 48000)
+
+    # Ab einer Position: Dateizeit 0,5 s -> noch 1 s Wiedergabe
+    rest = stream_with(bp, path, bp.PlaybackEffects(speed=0.5), start=0.5)
+    assert abs(len(rest) - 48000) <= 2
+
+
+def test_wav_stream_gain_is_limited(bp, tmp_path):
+    path = tmp_path / "leise.wav"
+    write_wav(path, np.full(1000, 0.01), 8000)
+
+    louder = stream_with(bp, path, bp.PlaybackEffects(gain_db=20), rate=8000)
+    assert louder[0] == pytest.approx(0.1, abs=0.001)
+
+    path = tmp_path / "laut.wav"
+    write_wav(path, np.full(1000, 0.5), 8000)
+
+    # 0,5 · 2 = 1,0 läge an der Grenze: sanft auf 0,8 + 0,2 · tanh(1) begrenzt
+    limited = stream_with(bp, path, bp.PlaybackEffects(gain_db=20 * np.log10(2)), rate=8000)
+    assert limited.max() == pytest.approx(0.8 + 0.2 * np.tanh(1.0), abs=0.001)
+
+
+def test_segment_player_passes_effects(bp, qapp, monkeypatch, tmp_path):
+    from conftest import SilentAudioPlayer
+
+    path = tmp_path / "stille.wav"
+    write_wav(path, np.zeros(8000), 8000)
+    patch_everywhere(monkeypatch, "create_audio_backend", SilentAudioPlayer)
+
+    audio = bp.SegmentAudioPlayer()
+    effects = bp.PlaybackEffects(gain_db=6, speed=0.5)
+    audio.set_effects(effects)
+    audio.play_segment(str(path), 0, 0.5)
+
+    assert audio.player.effects == effects
+
+    slower = bp.PlaybackEffects(speed=0.25)
+    audio.set_effects(slower)
+    assert audio.player.effects == slower
+    audio.release()

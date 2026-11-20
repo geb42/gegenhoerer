@@ -3,6 +3,7 @@
 import os
 import time
 import wave
+from dataclasses import dataclass
 
 import numpy as np
 from PyQt5.QtCore import QIODevice, QObject, QTimer, pyqtSignal
@@ -23,6 +24,161 @@ from .system import (
 
 class AudioError(Exception):
     """Datei kann nicht abgespielt werden (Meldung für die Statuszeile)."""
+
+
+# ============================================================
+# Abhören: Verstärkung, Bandpass, Tempo
+# ============================================================
+
+# Verstärkung beim Abhören: höchstens so viele dB
+GAIN_MAX_DB = 30
+
+# Tempo beim Abhören (Anzeige, Faktor). Verlangsamt sinkt die Tonhöhe mit
+# (Zeitdehnung): ¼× macht bei 96-kHz-Aufnahmen 40 kHz zu hörbaren 10 kHz.
+PLAYBACK_SPEEDS = [
+    ("1×", 1.0),
+    ("½×", 0.5),
+    ("¼×", 0.25),
+    ("⅒×", 0.1),
+]
+
+# Bandpass: untere Grenze (Hochpass) als Voreinstellung, z. B. gegen
+# Wind und Verkehr; die obere Grenze ist die des Spektrogramms
+FILTER_DEFAULT_LOW_HZ = 300
+FILTER_MAX_LOW_HZ = 10000
+
+# Länge des FIR-Filters (Koeffizienten) höchstens; bestimmt die Steilheit
+FILTER_MAX_TAPS = 8191
+
+# Ab diesem Pegel (1.0 = Vollaussteuerung) wird sanft begrenzt
+LIMIT_THRESHOLD = 0.8
+
+
+@dataclass(frozen=True)
+class PlaybackEffects:
+    """Einstellungen fürs Abhören; Frequenzen beziehen sich auf die Aufnahme."""
+
+    gain_db: float = 0.0
+    low_hz: float = 0.0     # Hochpass, 0 = aus
+    high_hz: float = 0.0    # Tiefpass, 0 = aus
+    speed: float = 1.0      # 0,5 = halbes Tempo (Zeitdehnung)
+
+    def filter_active(self):
+        return self.low_hz > 0 or self.high_hz > 0
+
+    def active(self):
+        return self.gain_db != 0 or self.filter_active() or self.speed != 1.0
+
+    def same_stream(self, other):
+        """True, wenn sich nur die Verstärkung unterscheidet (kein Neustart nötig)."""
+        return (self.low_hz, self.high_hz, self.speed) == (
+            other.low_hz, other.high_hz, other.speed
+        )
+
+
+def bandpass_taps(low, high, rate):
+    """
+    Linearphasiges FIR-Filter (Blackman-Fenster) für den Bereich low … high
+    Hz bei der Abtastrate rate. low = 0: nur Tiefpass, high = 0: nur Hochpass.
+    Grenzen nahe oder über der halben Abtastrate entfallen. Rückgabe None,
+    wenn nichts zu filtern ist.
+    """
+
+    nyquist = rate / 2.0
+    low = float(low) if 0 < low < 0.9 * nyquist else 0.0
+    high = float(high) if 0 < high < 0.9 * nyquist else 0.0
+
+    if low and high and high <= low:
+        return None
+
+    if not low and not high:
+        return None
+
+    # Übergangsbreite: unten schmal (tiefe Rufe nah an der Grenze),
+    # oben großzügig – dort bestimmt sie kaum, was zu hören ist
+    widths = []
+    if low:
+        widths.append(max(0.5 * low, 20.0))
+    if high:
+        widths.append(max(0.1 * high, 100.0))
+
+    count = min(int(np.ceil(5.5 * rate / min(widths))) | 1, FILTER_MAX_TAPS)
+    n = np.arange(count) - (count - 1) / 2.0
+    window = np.blackman(count)
+
+    def lowpass(cutoff):
+        taps = np.sinc(2.0 * cutoff / rate * n) * window
+        return taps / taps.sum()
+
+    if high:
+        taps = lowpass(high)
+    else:
+        taps = np.zeros(count)
+        taps[(count - 1) // 2] = 1.0
+
+    if low:
+        taps = taps - lowpass(low)
+
+    return taps
+
+
+def soft_limit(samples, threshold=LIMIT_THRESHOLD):
+    """Pegel über threshold sanft auf höchstens 1,0 begrenzen (statt Knacken)."""
+
+    magnitude = np.abs(samples)
+    over = magnitude > threshold
+
+    if not over.any():
+        return samples
+
+    headroom = 1.0 - threshold
+    limited = samples.copy()
+    limited[over] = np.sign(samples[over]) * (
+        threshold + headroom * np.tanh((magnitude[over] - threshold) / headroom)
+    )
+
+    return limited
+
+
+class StreamFilter:
+    """
+    FIR-Filter für einen Datenstrom in Blöcken (Overlap-Save per FFT): Der
+    Zustand bleibt über die Blöcke erhalten, es gibt keine Sprünge an den
+    Blockgrenzen. Die Verzögerung des Filters (halbe Länge) wird nach
+    reset() verworfen, die Ausgabe bleibt also zeitgleich mit der Eingabe.
+    """
+
+    def __init__(self, taps, channels):
+        self.taps = np.asarray(taps, dtype=np.float64)
+        self.channels = int(channels)
+        self.delay = (len(self.taps) - 1) // 2
+        self.reset()
+
+    def reset(self):
+        self.history = np.zeros((len(self.taps) - 1, self.channels))
+        self.skip = self.delay
+
+    def process(self, frames):
+
+        count = len(frames)
+
+        if not count:
+            return frames
+
+        data = np.concatenate([self.history, frames], axis=0)
+        size = 1 << int(np.ceil(np.log2(len(data))))
+        spectrum = np.fft.rfft(self.taps, size)[:, None]
+        filtered = np.fft.irfft(np.fft.rfft(data, size, axis=0) * spectrum, size, axis=0)
+
+        out = filtered[len(self.taps) - 1: len(data)]
+        self.history = data[len(data) - (len(self.taps) - 1):]
+
+        if self.skip:
+            dropped = min(self.skip, len(out))
+            out = out[dropped:]
+            self.skip -= dropped
+
+        return out
 
 
 class WavStream(QIODevice):
@@ -54,12 +210,36 @@ class WavStream(QIODevice):
         self.output_frames = 0
         self.at_end = False
 
+        self.effects = PlaybackEffects()
+        self.filter = None
+
+    def set_effects(self, effects):
+        """
+        Verstärkung, Bandpass und Tempo. Ändern sich Bandpass oder Tempo,
+        danach seek_seconds() aufrufen (Filter und Lesezeiger beginnen neu).
+        """
+
+        self.effects = effects
+
+        # Gefiltert wird nach dem Umtasten: Bei halbem Tempo liegen die
+        # Frequenzen der Aufnahme halb so hoch, die Grenzen also auch.
+        taps = bandpass_taps(
+            effects.low_hz * effects.speed,
+            effects.high_hz * effects.speed,
+            self.output_rate,
+        ) if effects.filter_active() else None
+
+        self.filter = None if taps is None else StreamFilter(taps, self.output_channels)
+
     def seek_seconds(self, seconds):
         """Nächster Lesevorgang beginnt bei seconds (Dateizeit)."""
 
         self.start_frame = min(max(0, int(round(seconds * self.rate))), self.total_frames)
         self.output_frames = 0
         self.at_end = self.start_frame >= self.total_frames
+
+        if self.filter is not None:
+            self.filter.reset()
 
     def isSequential(self):
         return True
@@ -78,22 +258,42 @@ class WavStream(QIODevice):
         if count <= 0 or self.at_end:
             return b""
 
-        try:
-            frames = self._read_frames(count)
-        except (OSError, EOFError, ValueError, wave.Error) as e:
-            print("Audio error:", repr(e))
-            frames = None
+        while True:
 
-        if frames is None or not len(frames):
-            self.at_end = True
-            return b""
+            try:
+                frames = self._read_frames(count)
+            except (OSError, EOFError, ValueError, wave.Error) as e:
+                print("Audio error:", repr(e))
+                frames = None
 
-        self.output_frames += len(frames)
+            if frames is None or not len(frames):
+                self.at_end = True
+                return b""
+
+            self.output_frames += len(frames)
+
+            if self.filter is None:
+                break
+
+            # Die ersten Frames nach dem Start füllen nur das Filter
+            frames = self.filter.process(frames)
+
+            if len(frames):
+                break
+
+        if self.effects.gain_db:
+            frames = frames * (10.0 ** (self.effects.gain_db / 20.0))
+
+        if self.effects.gain_db or self.filter is not None:
+            frames = soft_limit(frames)
 
         pcm = np.clip(np.round(frames * 32767.0), -32768, 32767).astype("<i2")
         return pcm.tobytes()
 
     def _read_frames(self, count):
+
+        if self.effects.speed != 1.0:
+            return self._read_stretched(count)
 
         if self.output_rate == self.rate:
             first = self.start_frame + self.output_frames
@@ -118,6 +318,43 @@ class WavStream(QIODevice):
 
         if indices is not None:
             frames = frames[np.minimum(indices - first, len(frames) - 1)]
+
+        return self._match_channels(frames)
+
+    def _read_stretched(self, count):
+        """
+        Langsamer abspielen: Ausgabe-Frame k liegt bei Datei-Frame
+        k · rate · speed / output_rate, dazwischen linear interpoliert.
+        """
+
+        step = self.rate * self.effects.speed / self.output_rate
+        k = np.arange(self.output_frames, self.output_frames + count, dtype=np.float64)
+        positions = self.start_frame + k * step
+        positions = positions[positions <= self.total_frames - 1]
+
+        if not len(positions):
+            return None
+
+        base = np.floor(positions).astype(np.int64)
+        first = int(base[0])
+        last = min(int(base[-1]) + 2, self.total_frames)
+
+        self.wav.setpos(first)
+        block = pcm_to_frames(
+            self.wav.readframes(last - first), self.sample_width, self.channels
+        )
+
+        if not len(block):
+            return None
+
+        lower = np.minimum(base - first, len(block) - 1)
+        upper = np.minimum(lower + 1, len(block) - 1)
+        fraction = (positions - base)[:, None]
+        frames = block[lower] * (1.0 - fraction) + block[upper] * fraction
+
+        return self._match_channels(frames)
+
+    def _match_channels(self, frames):
 
         if frames.shape[1] != self.output_channels:
             mono = frames.mean(axis=1, keepdims=True)
@@ -274,23 +511,33 @@ class QtAudioBackend:
 
         self.offset = 0.0
         self.state = "stopped"
+        # Die Uhr zählt Sekunden Wiedergabe seit dem Start; in Dateizeit
+        # umgerechnet wird mit dem Tempo (halbes Tempo: halb so schnell)
         self.clock = PlaybackClock()
 
-    def measured_position(self):
-        """Position laut QAudioOutput: verarbeitete Daten minus Pufferinhalt."""
+    @property
+    def speed(self):
+        return self.stream.effects.speed
+
+    def played_seconds(self):
+        """Gespielte Sekunden laut QAudioOutput: verarbeitet minus Pufferinhalt."""
 
         processed = self.output.processedUSecs() / 1e6
         buffered = max(0, self.output.bufferSize() - self.output.bytesFree())
-        played = max(0.0, processed - buffered / self.bytes_per_second)
+        return max(0.0, processed - buffered / self.bytes_per_second)
 
-        return self.offset + played
+    def measured_position(self):
+        """Position (Dateizeit) laut QAudioOutput, ohne Glättung."""
+
+        return self.offset + self.played_seconds() * self.speed
 
     def position(self):
 
         if self.state == "stopped":
             return self.offset
 
-        return self.clock.update(self.measured_position(), time.monotonic())
+        played = self.clock.update(self.played_seconds(), time.monotonic())
+        return min(self.offset + played * self.speed, self.duration)
 
     def seek(self, seconds):
         """Neue Position; eine laufende Wiedergabe hält an (danach play())."""
@@ -300,14 +547,35 @@ class QtAudioBackend:
 
         self.offset = min(max(0.0, float(seconds)), self.duration)
         self.stream.seek_seconds(self.offset)
-        self.clock.reset(self.offset)
+        self.clock.reset(0.0)
+
+    def set_effects(self, effects):
+        """
+        Verstärkung, Bandpass, Tempo. Nur die Verstärkung wirkt sofort;
+        sonst setzt eine laufende Wiedergabe an derselben Stelle neu an.
+        """
+
+        if effects.same_stream(self.stream.effects):
+            self.stream.effects = effects
+            return
+
+        playing = self.state == "playing"
+        position = self.position()
+
+        self.output.stop()
+        self.state = "stopped"
+        self.stream.set_effects(effects)
+        self.seek(position)
+
+        if playing:
+            self.play()
 
     def play(self):
 
         if self.state == "playing":
             return True
 
-        self.clock.reset(self.offset)
+        self.clock.reset(0.0)
         self.output.start(self.stream)
 
         if self.output.error() != QAudio.NoError or self.output.state() == QAudio.StoppedState:
@@ -387,6 +655,7 @@ class SegmentAudioPlayer(QObject):
         self.start_offset = 0.0
         self.end_offset = 0.0
         self.loop = False
+        self.effects = PlaybackEffects()
 
         self._playing = False
 
@@ -410,6 +679,20 @@ class SegmentAudioPlayer(QObject):
         """Loop auch während einer laufenden Wiedergabe ein-/ausschalten."""
         self.loop = bool(loop)
 
+    def set_effects(self, effects):
+        """Verstärkung, Bandpass und Tempo – auch während der Wiedergabe."""
+
+        self.effects = effects
+
+        if self.player is None:
+            return
+
+        try:
+            self.player.set_effects(effects)
+        except Exception as e:
+            self._error(repr(e))
+            self.release()
+
     def _error(self, message):
         print("Audio error:", message)
         self.errorOccurred.emit(str(message))
@@ -431,6 +714,8 @@ class SegmentAudioPlayer(QObject):
         except AudioError as e:
             self._error(str(e))
             return False
+
+        player.set_effects(self.effects)
 
         self.player = player
         self.filename = filename

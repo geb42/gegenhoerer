@@ -1096,3 +1096,168 @@ def test_export_best_excerpts_as_references(bp, player, examples, tmp_path, monk
     player.load_csv(csv_files[0])
     assert player.df[bp.REVIEW_COLUMN].tolist() == [bp.STATUS_CONFIRMED]
     assert bp.detection_times(player.df).iloc[0] == rufzeit
+
+
+# Filter nach Recorder, Nacht und Zeitfenster
+# ------------------------------------------------------------
+
+def shown_rows(player):
+    proxy = player.proxy_model
+    return [proxy.mapToSource(proxy.index(row, 0)).row() for row in range(proxy.rowCount())]
+
+
+def test_recorder_and_night_filter(bp, player, examples):
+    load_both(player, examples)
+
+    # Zwei Recorder: Auswahl sichtbar, mit Anzahl
+    assert player.recorder_filter.isVisibleTo(player)
+    labels = [player.recorder_filter.itemText(i) for i in range(player.recorder_filter.count())]
+    assert labels[0] == "alle"
+    assert any(label.startswith("MOTTE2 (") for label in labels)
+
+    player.recorder_filter.setCurrentIndex(player.recorder_filter.findData("MOTTE2"))
+    rows = shown_rows(player)
+    assert rows and set(player.df[bp.RECORDER_COLUMN].iloc[rows]) == {"MOTTE2"}
+    assert "angezeigt" in player.review_summary_label.text()
+
+    # Nacht: nur Erkennungen dieser Nacht (12 bis 12 Uhr)
+    night = player.night_filter.itemData(1)
+    player.night_filter.setCurrentIndex(1)
+    nights = bp.detection_nights(player.df).iloc[shown_rows(player)]
+    assert (nights == pd.Timestamp(night)).all()
+
+    # Auswahl bleibt nach erneutem Füllen erhalten
+    player.update_filter_choices()
+    assert player.night_filter.currentData() == night
+    assert player.recorder_filter.currentData() == "MOTTE2"
+
+    player.recorder_filter.setCurrentIndex(0)
+    player.night_filter.setCurrentIndex(0)
+    assert len(shown_rows(player)) == len(player.df)
+
+    # Nur ein Recorder: keine Auswahl
+    load_motte1(player, examples)
+    assert not player.recorder_filter.isVisibleTo(player)
+
+
+def test_time_filter_clock_and_sun(bp, player, examples):
+    first = str(examples / MOTTE1_CSV)
+    load_motte1(player, examples)
+
+    # Ohne Standort: Hinweis, Sonnenfilter zeigt nichts
+    player.time_filter.setCurrentIndex(player.time_filter.findData(bp.TIME_FILTER_NIGHT))
+    assert "Standort fehlt" in player.time_hint.text()
+    assert shown_rows(player) == []
+
+    # Uhrzeit 00:00 bis 03:00
+    player.time_filter.setCurrentIndex(player.time_filter.findData(bp.TIME_FILTER_CLOCK))
+    assert player.time_from_edit.isVisibleTo(player)
+    assert not player.time_from_spin.isVisibleTo(player)
+    from PyQt5.QtCore import QTime
+    player.time_from_edit.setTime(QTime(0, 0))
+    player.time_to_edit.setTime(QTime(3, 0))
+    times = bp.detection_times(player.df).iloc[shown_rows(player)]
+    assert len(times) and (times.dt.hour < 3).all()
+
+    # Mit Standort: Nacht zwischen SU und SA
+    bp.write_location_file(bp.location_file_path(first), {"MOTTE1": MUNICH})
+    player.load_csv(first)
+    player.time_filter.setCurrentIndex(player.time_filter.findData(bp.TIME_FILTER_NIGHT))
+    assert player.time_hint.text() == ""
+    rows = shown_rows(player)
+    assert rows
+    assert (player.df[bp.SUN_AFTER_SUNSET_COLUMN].iloc[rows] >= 0).all()
+    assert (player.df[bp.SUN_BEFORE_SUNRISE_COLUMN].iloc[rows] >= 0).all()
+
+    # Zeitfenster um Sonnenuntergang: Werte gelten je Art des Fensters
+    player.time_filter.setCurrentIndex(player.time_filter.findData(bp.TIME_FILTER_SUNSET))
+    assert player.time_from_spin.value() == -30
+    player.time_to_spin.setValue(240)
+    minutes = player.df[bp.SUN_AFTER_SUNSET_COLUMN].iloc[shown_rows(player)]
+    assert minutes.between(-30, 240).all()
+
+    # Gespeichert für den nächsten Start
+    assert player.settings.value("table_time_filter") == bp.TIME_FILTER_SUNSET
+    assert player.settings.value("table_time_filter_sunset") == "-30,240"
+
+
+def test_filters_apply_to_bulk_review(bp, player, examples, monkeypatch):
+    from PyQt5.QtWidgets import QMessageBox
+
+    load_both(player, examples)
+    player.recorder_filter.setCurrentIndex(player.recorder_filter.findData("MOTTE2"))
+    monkeypatch.setattr(
+        bp.QMessageBox, "question", staticmethod(lambda *a, **k: QMessageBox.Yes)
+    )
+
+    player.bulk_review(bp.STATUS_REJECTED)
+
+    motte2 = player.df[bp.RECORDER_COLUMN] == "MOTTE2"
+    assert (player.df.loc[motte2, bp.REVIEW_COLUMN] == bp.STATUS_REJECTED).all()
+    assert (player.df.loc[~motte2, bp.REVIEW_COLUMN] == bp.STATUS_NONE).all()
+
+
+# Fortschritt der Prüfung
+# ------------------------------------------------------------
+
+def test_review_progress_display(bp, player, examples, monkeypatch):
+    from PyQt5.QtWidgets import QMessageBox
+
+    load_motte1(player, examples)
+    total = len(player.df)
+
+    assert player.review_progress_bar.isVisibleTo(player)
+    assert player.review_progress_bar.value() == 0
+    text = player.review_summary_label.text().replace("\u202f", "")
+    assert f"von {total} (0 %)" in text
+
+    # Eine Prüfung: noch unter 1 %
+    model = player.proxy_model.sourceModel()
+    column = player.df.columns.get_loc(bp.REVIEW_COLUMN)
+    model.setData(model.index(0, column), bp.STATUS_CONFIRMED)
+    assert "Geprüft: 1 von" in player.review_summary_label.text()
+
+    # Alle übrigen auf einmal
+    monkeypatch.setattr(
+        bp.QMessageBox, "question", staticmethod(lambda *a, **k: QMessageBox.Yes)
+    )
+    player.bulk_review(bp.STATUS_CONFIRMED)
+
+    assert player.review_progress_bar.value() == 100
+    assert "(100 %)" in player.review_summary_label.text()
+
+    # Artfilter auf eine Art: deren Stand
+    player.filter_edit.setText("Waldkauz")
+    QTest.qWait(50)
+    assert "Waldkauz:" in player.review_summary_label.text()
+
+
+# Abhören: Verstärkung, Filter, Tempo
+# ------------------------------------------------------------
+
+def test_listening_settings_reach_playback(bp, player, examples):
+    load_motte1(player, examples)
+
+    player.gain_spin.setValue(12)
+    player.filter_checkbox.setChecked(True)
+    player.filter_low_spin.setValue(400)
+    player.max_frequency_combo.setCurrentIndex(player.max_frequency_combo.findData(4000))
+    player.speed_combo.setCurrentIndex(player.speed_combo.findData(0.5))
+
+    expected = bp.PlaybackEffects(gain_db=12, low_hz=400, high_hz=4000, speed=0.5)
+    assert player.audio.effects == expected
+    assert player.reference_audio.effects == expected
+    assert player.filter_high_label.text() == "bis 4 kHz"
+
+    # Beim Abspielen bekommt das Backend die Einstellungen
+    row = rows_with_wav(bp, player, "Waldkauz")[0]
+    show_row(player, row)
+    assert player.audio.player.effects == expected
+
+    # Filter aus: keine Grenzen mehr
+    player.filter_checkbox.setChecked(False)
+    assert player.audio.player.effects == bp.PlaybackEffects(gain_db=12, speed=0.5)
+
+    # Gespeichert
+    assert player.settings.value("playback_gain_db", type=int) == 12
+    assert player.settings.value("playback_speed", type=float) == 0.5

@@ -181,6 +181,28 @@ Sekunden vor und nach dem erkannten Segment mit abgespielt werden
 (Voreinstellung 1 s Vorlauf, 0 s Nachlauf, jeweils bis 10 s). Die Werte werden
 gespeichert; das Spektrogramm zeigt den abgespielten Bereich immer ganz.
 
+## Abhören: Verstärkung, Filter, Tempo
+
+Die Zeile **„Abhören“** unter den Wiedergabe-Buttons verändert nur, was zu
+hören ist; Spektrogramm, PNG-Export und Datensatz-Export bleiben unverändert.
+Die Einstellungen gelten auch für den Referenzruf (gleiche Bedingungen beim
+Vergleich), wirken sofort, auch während der Wiedergabe, und werden gespeichert.
+
+- **Verstärkung** +0 bis +30 dB, z. B. für leise, weit entfernte Käuze.
+  Laute Stellen werden sanft begrenzt, statt zu übersteuern und zu knacken.
+- **Filter** lässt nur den Frequenzbereich durch, den das Spektrogramm zeigt:
+  unten ab der eingestellten Grenze (Voreinstellung 300 Hz, gegen Wind und
+  Verkehr; 0 = keine untere Grenze), oben bis zur Grenze „bis …“ des
+  Spektrogramms („alles“ = keine obere Grenze). Für Eulen eignet sich z. B.
+  300 Hz bis 4 kHz. Der Filter verschiebt den Ton nicht, die Abspiellinie
+  bleibt synchron.
+- **Tempo** ½×, ¼× oder ⅒×: schnelle Strophen und Triller werden leichter
+  erkennbar. Die Tonhöhe sinkt mit (Zeitdehnung): Bei ¼× klingt ein Ruf bei
+  4 kHz wie 1 kHz, und bei 96-kHz-Aufnahmen werden auch Ultraschall-Anteile
+  hörbar (40 kHz → 10 kHz). Die Abspiellinie läuft entsprechend langsamer,
+  Vor- und Nachlauf gelten weiter in Sekunden der Aufnahme. Der Filter
+  bezieht sich auch bei langsamem Tempo auf die Frequenzen der Aufnahme.
+
 ## Erkennungen prüfen
 
 Jede Erkennung lässt sich beim Durchhören bewerten – mit **S**, **D** oder
@@ -198,6 +220,26 @@ Erkennung“). Im Normalfall reicht also eine Taste pro Erkennung.
   Der Filter wirkt nur auf die Tabelle; Artenübersicht, Diagramm und Export
   haben einen eigenen Confidence-Bereich.
 - Die Spalte „Prüfung“ lässt sich sortieren: ungeprüft – bestätigt – unsicher – falsch.
+- In der Zeile darunter filtern **Recorder**, **Nacht** und **Zeit**:
+  - **Recorder** erscheint nur bei mehreren Recordern, z. B. nur `MOTTE2`.
+  - **Nacht** zeigt nur eine Nacht (12 bis 12 Uhr, benannt nach dem Datum
+    des Abends, z. B. „Fr 27.02.2026“); die Zahl nennt ihre Erkennungen.
+  - **Zeit**: „Nacht (SU bis SA)“ zeigt nur Erkennungen zwischen
+    Sonnenuntergang und Sonnenaufgang, „um Sonnenuntergang“ bzw. „um
+    Sonnenaufgang“ ein Zeitfenster in Minuten davor (−) bis danach (+),
+    z. B. −30 bis 120 min für Eulen in der Abenddämmerung, ohne den
+    Morgenchor. Der Sonnenbezug braucht einen Standort; fehlt er, weist die
+    Zeile darauf hin. „Uhrzeit“ filtert nach der Uhrzeit der Dateinamen,
+    auch über Mitternacht (20:00 bis 06:00, Ende ausgeschlossen).
+  - Recorder und Nacht gelten für die geöffneten CSVs, das Zeitfenster wird
+    gespeichert (je Art des Fensters mit eigenen Werten).
+- Alle Filter wirken auf die Tabelle und damit auch auf „🏆 je Art“ und
+  „Alle angezeigten ungeprüften …“, nicht auf Artenübersicht, Diagramm und
+  Export.
+- **Fortschritt:** Rechts in der Prüfzeile steht der Stand aller geöffneten
+  Erkennungen, z. B. „Geprüft: 412 von 1 830 (23 %)“, mit Balken. Zeigt die
+  Tabelle wegen eines Filters nicht alle, folgt der Stand der angezeigten,
+  bei nur einer Art mit deren Namen, z. B. „· Waldkauz: 7 von 7 geprüft“.
 - **„🏆 je Art“** zeigt je Art nur die besten 1, 3, 5 oder 10 Erkennungen
   (höchste Confidence), nach Art sortiert, die beste zuerst. So lassen sich
   schnell die deutlichsten Rufe jeder Art anhören – etwa um gute Aufnahmen als
@@ -614,13 +656,14 @@ Abhängigkeiten laufen von oben nach unten (keine Zyklen).
 | `system.py`             | Plattform, QtMultimedia, Emoji-Schrift, Dateimanager          |
 | `constants.py`          | Spalten, Prüfstatus, Tasten, Wiedergabe-Knöpfe                |
 | `helpers.py`            | Ordnernamen, deutsche Sortierung, Rufzeiten                   |
+| `filters.py`            | Tabellenfilter nach Recorder, Nacht und Zeitfenster           |
 | `csv_import.py`         | BirdNET-, BTO- und Excel-CSVs lesen, AudioMoth-Zeiten, Artnamen |
 | `wav_files.py`          | WAV-Dateien suchen und zuordnen                               |
 | `location.py`           | Standorte, Koordinaten, Sonnenauf- und -untergang             |
 | `review.py`             | Prüfdatei, Auswahl nach Prüfstatus                            |
 | `summary.py`            | Artenübersicht und Artenliste (Berechnung)                    |
 | `table.py`              | Datenmodell, Filter, Editoren und Ansicht der Tabelle         |
-| `audio.py`              | Wiedergabe über QtMultimedia, Abspielposition                 |
+| `audio.py`              | Wiedergabe über QtMultimedia, Abspielposition, Verstärkung, Filter, Tempo |
 | `spectrogram.py`        | Spektrogramm berechnen und zeichnen, PNG-Export               |
 | `reference.py`          | Referenzrufe von xeno-canto, Dialog für den API-Schlüssel     |
 | `spectrogram_widget.py` | Spektrogramm mit Referenz und Overlay unter der Tabelle       |
@@ -637,10 +680,11 @@ Bausteinen `build_…_row` der Mixins zusammen.
 | Modul                   | Klasse           | Inhalt                                             |
 |-------------------------|------------------|----------------------------------------------------|
 | `window_sources.py`     | `SourcesMixin`   | CSVs öffnen und laden, Tabelle füllen              |
+| `window_filters.py`     | `FilterMixin`    | Filterzeile: Recorder, Nacht, Zeitfenster          |
 | `window_locations.py`   | `LocationMixin`  | Recorder, Standorte, Sonnenzeiten                  |
-| `window_review.py`      | `ReviewMixin`    | Prüf-Buttons und Tasten, Prüfdatei, Sammelbewertung, Rückgängig |
+| `window_review.py`      | `ReviewMixin`    | Prüf-Buttons und Tasten, Prüfdatei, Sammelbewertung, Rückgängig, Fortschritt |
 | `window_wav_folder.py`  | `WavFolderMixin` | fehlende WAV-Dateien suchen, WAV-Ordner            |
-| `window_playback.py`    | `PlaybackMixin`  | Wiedergabe, Vor-/Nachlauf, Spektrogramm-Einstellungen |
+| `window_playback.py`    | `PlaybackMixin`  | Wiedergabe, Vor-/Nachlauf, Abhören, Spektrogramm-Einstellungen |
 | `window_reference.py`   | `ReferenceMixin` | Referenzruf von xeno-canto                         |
 | `window_analysis.py`    | `AnalysisMixin`  | Diagramm, Artenliste, Artenübersicht               |
 | `window_export.py`      | `ExportMixin`    | Datensatz-Export                                   |
@@ -666,17 +710,21 @@ python -m pytest
 - `tests/test_core.py` – WAV-Zuordnung, Prüfdatei, Auswahl nach Prüfung,
   Export-Plan, BTO-Import, Spektrogramm-Berechnung, Artenübersicht,
   Artenlisten, Sonnenauf- und -untergang, Koordinaten, Standortdatei,
-  CSVs aus Excel, versteckte Ordner, Beschriftung ohne Emoji-Schrift.
+  CSVs aus Excel, versteckte Ordner, Beschriftung ohne Emoji-Schrift,
+  Filter nach Recorder/Nacht/Zeitfenster, Fortschritt der Prüfung,
+  Bandpass und Begrenzer.
 - `tests/test_gui.py` – das Hauptfenster mit den Beispiel-CSVs und
   `testdata/`: WAV-Suche, Spektrogramm, Abspiellinie, Prüfung per Taste,
   PNG-Export, Datensatz-Export samt Prüfdatei, BTO-Import, Diagramm,
   ⚠-Markierung und Filter, Wahl der Artenliste, Artenübersicht,
   Sammelbewertung, Rückgängig und Wiederherstellen, mehrere CSVs,
   Standortdialog mit Karte (Kacheln ohne Internet nachgebildet) und Sonne
-  in Tabelle, Diagramm und Export.
+  in Tabelle, Diagramm und Export, Filterzeile, Fortschrittsanzeige und
+  Abhör-Einstellungen.
 - `tests/test_platform.py` – Wiedergabe-Datenstrom (Umtasten, Kanäle,
   24 Bit), gleichmäßige Abspielposition, Fehlermeldung ohne Audiogerät,
-  Pfade von Windows, macOS und Linux.
+  Pfade von Windows, macOS und Linux, Hochpass ohne Zeitversatz, halbes
+  Tempo, Verstärkung mit Begrenzung.
 
 Der xeno-canto-Zugriff wird nicht getestet (dafür bräuchte es einen
 API-Schlüssel und Internet).

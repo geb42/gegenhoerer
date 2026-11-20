@@ -45,6 +45,7 @@ from .window_playback import PlaybackMixin
 from .window_reference import ReferenceMixin
 from .window_analysis import AnalysisMixin
 from .window_export import ExportMixin
+from .window_filters import FilterMixin
 
 
 # ============================================================
@@ -53,6 +54,7 @@ from .window_export import ExportMixin
 
 class BirdNETPlayer(
     SourcesMixin,
+    FilterMixin,
     LocationMixin,
     ReviewMixin,
     WavFolderMixin,
@@ -148,12 +150,16 @@ class BirdNETPlayer(
         main_layout = QVBoxLayout(central)
 
         self.build_top_row(main_layout)
+        self.build_filter_row(main_layout)
         self.build_table_area(main_layout)
         self.build_review_row(main_layout)
         self.build_audio_row(main_layout)
+        self.build_listening_row(main_layout)
         self.build_reference_row(main_layout)
 
         self.restore_playback_settings()
+        self.restore_listening_settings()
+        self.restore_filter_settings()
         self.restore_reference_settings()
 
         self.build_status_area(main_layout)

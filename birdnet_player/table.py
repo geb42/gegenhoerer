@@ -282,6 +282,7 @@ class DetectionFilterProxyModel(QSortFilterProxyModel):
         self._confidence_range = (0.0, 1.0)
         self._top_n = 0             # 0 = alle
         self._top_rows = None       # Zwischenspeicher: Zeilen unter den besten N
+        self._row_mask = None       # Recorder/Nacht/Zeit: erlaubte Zeilen (bool)
 
     def set_columns(self, species_columns, review_column, confidence_column=None):
         self._species_columns = list(species_columns)
@@ -318,6 +319,17 @@ class DetectionFilterProxyModel(QSortFilterProxyModel):
     def top_n(self):
         return self._top_n
 
+    def set_row_mask(self, mask):
+        """
+        Nur Zeilen, deren Eintrag in mask True ist (Recorder-, Nacht- und
+        Zeitfilter, im Hauptfenster mit pandas berechnet); None = alle.
+        """
+        self._row_mask = None if mask is None else np.asarray(mask, dtype=bool)
+        self._refilter()
+
+    def row_mask_active(self):
+        return self._row_mask is not None
+
     def setSourceModel(self, model):
         old = self.sourceModel()
 
@@ -328,6 +340,7 @@ class DetectionFilterProxyModel(QSortFilterProxyModel):
                 pass
 
         self._top_rows = None
+        self._row_mask = None  # gehört zur alten Tabelle
         super().setSourceModel(model)
 
         if model is not None:
@@ -396,6 +409,10 @@ class DetectionFilterProxyModel(QSortFilterProxyModel):
 
     def _base_accepts(self, source_row):
         model = self.sourceModel()
+
+        mask = self._row_mask
+        if mask is not None and source_row < len(mask) and not mask[source_row]:
+            return False
 
         if self._flagged_only and not model.is_flagged(source_row):
             return False
