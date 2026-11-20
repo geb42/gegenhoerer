@@ -16,6 +16,7 @@ Die Module nach Thema (jedes importiert nur, was es braucht):
     audio               Wiedergabe über QtMultimedia
     spectrogram         Spektrogramm berechnen und zeichnen, PNG-Export
     reference           Referenzrufe von xeno-canto
+    quality             Störabstand dB(ISO/ITU), Qualität A–E für xeno-canto
     spectrogram_widget  Spektrogramm mit Referenz unter der Tabelle
     export              Datensatz-Export
     chart               Diagramm-Einstellungen und Diagrammfenster
@@ -44,6 +45,7 @@ from .location import *  # noqa: E402,F401,F403
 from .review import *  # noqa: E402,F401,F403
 from .spectrogram import *  # noqa: E402,F401,F403
 from .reference import *  # noqa: E402,F401,F403
+from .quality import *  # noqa: E402,F401,F403
 from .summary import *  # noqa: E402,F401,F403
 from .filters import *  # noqa: E402,F401,F403
 from .table import *  # noqa: E402,F401,F403
