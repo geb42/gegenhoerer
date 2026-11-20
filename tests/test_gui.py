@@ -715,6 +715,16 @@ def test_chart_variants(bp, player, examples):
     assert total == counts[species].sum()
     assert all(len(t.get_text()) == 2 for t in ax.get_xticklabels())
 
+    # Nachweismatrix: Spalte je Nacht, rechts die Nächte mit Nachweis
+    settings.chart_type = "nights"
+    settings.show_counts = True
+    player.show_chart(settings)
+    ax, ax_counts = player.chart_window.figure.axes[:2]
+    nights = bp.night_of(data["time"]).nunique()
+    assert len(ax.get_xticklabels()) == nights
+    assert ax.get_legend() is not None
+    assert any(t.get_text().endswith(f"/{nights}") for t in ax_counts.texts)
+
     # Keine Art erreicht die Mindestanzahl
     settings.min_count = 100000
     player.show_chart(settings)

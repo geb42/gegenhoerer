@@ -175,6 +175,24 @@ def test_hour_matrix_counts_per_night_hour(bp):
     assert table.to_numpy().sum() == 4
 
 
+def test_night_matrix_best_status(bp):
+    data = chart_data([
+        ("Waldkauz", "2026-03-01 22:10"), ("Waldkauz", "2026-03-02 03:00"),
+        ("Waldkauz", "2026-03-02 23:00"), ("Amsel", "2026-03-03 06:30"),
+    ])
+    data["status"] = ["", "bestätigt", "unsicher", "falsch"]
+
+    # Nacht vom 28.02. ohne gezeigte Art bleibt als leere Spalte stehen
+    nights = pd.to_datetime(["2026-02-28", "2026-03-01", "2026-03-02"])
+    counts, status = bp.night_matrix(data, ["Waldkauz", "Amsel"], nights)
+
+    assert [n.strftime("%d.%m.") for n in counts.columns] == ["28.02.", "01.03.", "02.03."]
+    assert counts.loc["Waldkauz"].tolist() == [0, 2, 1]
+    assert counts.loc["Amsel"].tolist() == [0, 0, 1]
+    assert status.loc["Waldkauz"].tolist()[1:] == ["bestätigt", "unsicher"]
+    assert status.at["Amsel", counts.columns[2]] == "falsch"
+
+
 def test_chart_settings_roundtrip(bp, tmp_path):
     from PyQt5.QtCore import QSettings
 

@@ -82,8 +82,9 @@ matplotlib.use("Qt5Agg")
 
 import matplotlib.dates as mdates
 from matplotlib import ticker
-from matplotlib.colors import LinearSegmentedColormap, LogNorm
+from matplotlib.colors import LinearSegmentedColormap, ListedColormap, LogNorm
 from matplotlib.figure import Figure
+from matplotlib.patches import Patch
 from matplotlib.transforms import Affine2D
 from matplotlib.backends.backend_qt5agg import FigureCanvasQTAgg as FigureCanvas
 
@@ -3976,6 +3977,7 @@ class ChartSettings:
     CHART_TYPES = {
         "timeline": "Rufzeiten je Art",
         "hours": "Heatmap Art × Stunde (alle Nächte zusammen)",
+        "nights": "Nachweismatrix Art × Nacht",
     }
 
     TIME_AXES = {
@@ -4165,6 +4167,44 @@ def hour_matrix(data, species):
     columns = range(int(hours.min()), int(hours.max()) + 1) if len(hours) else []
 
     return table.reindex(index=list(species), columns=columns, fill_value=0)
+
+
+# Bester Prüfstatus einer Art in einer Nacht (Nachweismatrix)
+STATUS_RANK = [STATUS_CONFIRMED, STATUS_UNCERTAIN, STATUS_NONE, STATUS_REJECTED]
+
+
+def night_matrix(data, species, nights=None):
+    """
+    Nachweismatrix: Erkennungen je Art (Zeilen) und Nacht (Spalten, Datum des
+    Abends) und der beste Prüfstatus jeder Zelle: bestätigt vor unsicher vor
+    ungeprüft vor falsch. Leere Zellen (Anzahl 0) haben den Status ungeprüft.
+
+    nights: alle Nächte, die als Spalte erscheinen sollen (auch ohne
+    Nachweis der gezeigten Arten); Standard: die Nächte in data.
+
+    Rückgabe: (Anzahl, Status) als DataFrames gleicher Form.
+    """
+
+    data = data[data["species"].isin(species)]
+    night = night_of(data["time"])
+
+    if nights is None:
+        nights = night
+    columns = sorted(pd.Series(nights).dropna().unique())
+
+    counts = pd.crosstab(data["species"], night).reindex(
+        index=list(species), columns=columns, fill_value=0
+    )
+
+    rank = data["status"].map({status: i for i, status in enumerate(STATUS_RANK)})
+    best = rank.groupby([data["species"], night]).min().unstack()
+    best = best.reindex(index=list(species), columns=columns)
+
+    status = best.apply(
+        lambda column: column.map(lambda r: STATUS_RANK[int(r)] if pd.notna(r) else STATUS_NONE)
+    )
+
+    return counts, status
 
 
 def sun_range_text(event, times):
@@ -4680,7 +4720,9 @@ class ChartSettingsDialog(QDialog):
         self.chart_type_combo = self._combo(ChartSettings.CHART_TYPES, settings.chart_type)
         self.chart_type_combo.setToolTip(
             "Rufzeiten: jede Erkennung als Strich auf der Zeitachse.\n"
-            "Heatmap: Erkennungen je Art und Stunde, alle Nächte zusammengezählt."
+            "Heatmap: Erkennungen je Art und Stunde, alle Nächte zusammengezählt.\n"
+            "Nachweismatrix: in welcher Nacht die Art nachgewiesen wurde,\n"
+            "Farbe = bester Prüfstatus, Zahl = Erkennungen in der Nacht."
         )
         display_layout.addRow("Diagramm:", self.chart_type_combo)
 
@@ -5024,6 +5066,8 @@ class BirdNETChartWindow(QMainWindow):
             return
 
         hidden = data["species"].nunique() - len(species)
+        # Nachweismatrix: alle Nächte mit Erkennungen als Spalten
+        all_nights = night_of(data["time"])
         data = data[data["species"].isin(species)]
 
         self._fit_height(len(species))
@@ -5039,6 +5083,8 @@ class BirdNETChartWindow(QMainWindow):
 
         if settings.chart_type == "hours":
             self._draw_hours(ax, data, species)
+        elif settings.chart_type == "nights":
+            self._draw_nights(ax, data, species, all_nights)
         else:
             self._draw_timeline(ax, data, rows)
 
@@ -5214,10 +5260,84 @@ class BirdNETChartWindow(QMainWindow):
             mesh, ax.figure.axes, "Erkennungen pro Stunde (logarithmisch)"
         )
 
+    def _draw_nights(self, ax, data, species, all_nights):
+        """Nachweismatrix: Nacht mit Nachweis gefüllt, Farbe = bester Prüfstatus."""
+
+        counts, status = night_matrix(data, species, all_nights)
+        self.night_counts = counts
+
+        values = counts.to_numpy()
+        codes = status.apply(lambda c: c.map(STATUS_RANK.index)).to_numpy(dtype=float)
+        nights = list(counts.columns)
+
+        mesh = ax.pcolormesh(
+            np.arange(len(nights) + 1) - 0.5, np.arange(len(species) + 1) - 0.5,
+            np.ma.masked_where(values == 0, codes),
+            cmap=ListedColormap([CHART_STATUS_COLORS[s] for s in STATUS_RANK]),
+            vmin=-0.5, vmax=len(STATUS_RANK) - 0.5,
+            edgecolors=HEAT_EDGE_COLOR, linewidth=1.0,
+        )
+        ax.set_facecolor(HEAT_EMPTY_COLOR)
+
+        if len(nights) <= 45:
+            for (row, column), value in np.ndenumerate(values):
+                if value:
+                    ax.text(
+                        column, row, f"{int(value)}", ha="center", va="center",
+                        fontsize=7, color="white",
+                    )
+
+        # Legende nur mit den Status, die vorkommen
+        shown = set(np.unique(codes[values > 0]).astype(int))
+        handles = [
+            Patch(
+                color=CHART_STATUS_COLORS[STATUS_RANK[i]],
+                label=STATUS_LABELS[STATUS_RANK[i]],
+            )
+            for i in sorted(shown)
+        ]
+        ax.legend(
+            handles=handles, title="bester Prüfstatus der Nacht", title_fontsize=8,
+            loc="lower right", bbox_to_anchor=(1.0, 1.0), ncol=len(handles),
+            frameon=False, fontsize=8, handlelength=1.0, borderaxespad=0.2,
+        )
+
+        ax.set_xlim(-0.5, len(nights) - 0.5)
+        ax.set_xticks(range(len(nights)))
+        ax.set_xticklabels([weekday_date(mdates.date2num(n)) for n in nights])
+        ax.tick_params(axis="x", length=0)
+        ax.grid(False, axis="x")
+
+        if len(nights) > 12:
+            for label in ax.get_xticklabels():
+                label.set_rotation(90)
+
+        ax.set_xlabel(
+            "Nacht (Datum des Abends, 12 bis 12 Uhr) · Zahl = Erkennungen in der Nacht"
+        )
+
+        return mesh
+
     def _draw_counts(self, ax, data, species, counts):
-        """Schmale Balkenspalte rechts: Anzahl der Erkennungen je Art."""
+        """
+        Schmale Balkenspalte rechts: Anzahl der Erkennungen je Art, in der
+        Nachweismatrix die Zahl der Nächte mit Nachweis (Stetigkeit).
+        """
 
         y = np.arange(len(species))
+
+        if self.settings.chart_type == "nights":
+            present = (self.night_counts > 0)
+            totals = present.sum(axis=1).to_numpy()
+            nights = present.shape[1]
+            ax.barh(y, totals, height=0.7, color=COUNT_BAR_COLOR, linewidth=0)
+            for row, total in enumerate(totals):
+                ax.text(total, row, f" {total}/{nights}", va="center", ha="left", fontsize=7)
+            ax.set_xlim(0, nights * 1.9)
+            ax.set_xlabel("Nächte")
+            self._finish_counts(ax)
+            return
+
         totals = counts.reindex(species).to_numpy()
 
         if self.settings.chart_type == "timeline" and self.settings.color_by == "status":
@@ -5240,8 +5360,12 @@ class BirdNETChartWindow(QMainWindow):
             ax.text(total, row, f" {total}", va="center", ha="left", fontsize=7)
 
         ax.set_xlim(0, totals.max() * 1.7)
-        ax.set_xticks([])
         ax.set_xlabel("Anzahl")
+        self._finish_counts(ax)
+
+    @staticmethod
+    def _finish_counts(ax):
+        ax.set_xticks([])
         ax.grid(False, axis="x")
 
         for side in ("top", "right", "bottom"):

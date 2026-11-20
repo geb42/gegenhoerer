@@ -319,6 +319,12 @@ scrollt das Fenster; „Als PNG speichern“ speichert das ganze Diagramm.
     Nächte zusammengezählt; die Zahl steht in der Zelle, die Farbskala ist
     logarithmisch (sonst überstrahlt die Amsel alles), leere Zellen bleiben
     grau. Eine Linie markiert Mitternacht.
+  - **Nachweismatrix Art × Nacht** – eine Spalte je Nacht (Datum des Abends,
+    12 bis 12 Uhr); die Zelle ist gefüllt, wenn die Art in der Nacht
+    nachgewiesen wurde, die Farbe zeigt den besten Prüfstatus der Nacht
+    (bestätigt vor unsicher vor ungeprüft vor falsch), die Zahl die
+    Erkennungen. Mit „Anzahl … als Spalte rechts“ steht dort die Stetigkeit,
+    z. B. `3/4` Nächte.
 - **Zeitachse** (nur Rufzeiten) – Datum und Uhrzeit oder nur Uhrzeit, alle
   Nächte übereinander (12–12 Uhr), um die nächtliche Rufaktivität zu
   vergleichen. Bis zwei Wochen ist Mitternacht eine kräftige Linie mit
