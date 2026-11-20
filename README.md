@@ -16,10 +16,10 @@ Start automatisch.
 
 Ohne Python-Installation: fertige Programme für Windows (`Gegenhoerer.exe`),
 macOS (`Gegenhoerer.app`, Apple-Chip) und Linux gibt es unter
-**[Releases](https://github.com/geb42/birdnet_qt_player/releases)** –
+**[Releases](https://github.com/geb42/gegenhoerer/releases)** –
 Paket für das eigene System herunterladen, entpacken, starten.
 Die jeweils neuesten Bauten liegen außerdem unter
-[Actions → Build](https://github.com/geb42/birdnet_qt_player/actions/workflows/build.yml)
+[Actions → Build](https://github.com/geb42/gegenhoerer/actions/workflows/build.yml)
 im letzten Lauf unter *Artifacts* (dafür braucht es ein GitHub-Konto).
 Hinweise zum ersten Start (nicht signiert) siehe
 [Fertige Programme bauen](#fertige-programme-bauen).
@@ -962,10 +962,10 @@ Python-Installation läuft: für Linux eine einzelne Datei, für Windows
 `Gegenhoerer.exe`, für macOS `Gegenhoerer.app`. Jedes Programm wird
 nach dem Bau einmal ohne Bildschirm gestartet.
 
-- Von Hand: [*Actions → Build*](https://github.com/geb42/birdnet_qt_player/actions/workflows/build.yml) → *Run workflow*. Die drei Pakete liegen danach
+- Von Hand: [*Actions → Build*](https://github.com/geb42/gegenhoerer/actions/workflows/build.yml) → *Run workflow*. Die drei Pakete liegen danach
   unten im Lauf unter *Artifacts*.
 - Mit einem Versions-Tag (z. B. `v1.0`) entsteht zusätzlich ein
-  [GitHub-Release](https://github.com/geb42/birdnet_qt_player/releases) mit den drei Paketen.
+  [GitHub-Release](https://github.com/geb42/gegenhoerer/releases) mit den drei Paketen.
 
 Die Programme sind nicht signiert. Windows zeigt beim ersten Start einen
 SmartScreen-Hinweis (*Weitere Informationen → Trotzdem ausführen*), macOS
