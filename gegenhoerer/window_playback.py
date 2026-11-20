@@ -58,7 +58,7 @@ class PlaybackMixin:
     """
     Wiedergabe, Vor-/Nachlauf, Spektrogramm-Einstellungen, Datei anzeigen.
 
-    Teil von BirdNETPlayer (main_window.py); nutzt dessen Widgets und
+    Teil von Gegenhoerer (main_window.py); nutzt dessen Widgets und
     Methoden über self.
     """
 

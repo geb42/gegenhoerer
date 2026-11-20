@@ -49,16 +49,16 @@ jobs:
       - name: "Bauen (Linux/Windows: eine Datei)"
         if: runner.os != 'macOS'
         run: >
-          pyinstaller --noconfirm --onefile --windowed --name BirdNET-Player
+          pyinstaller --noconfirm --onefile --windowed --name Gegenhoerer
           --add-data "artnamen_de.csv${{ runner.os == 'Windows' && ';' || ':' }}."
-          birdnet_qt_player.py
+          gegenhoerer.py
 
       - name: "Bauen (macOS: App)"
         if: runner.os == 'macOS'
         run: >
-          pyinstaller --noconfirm --onedir --windowed --name BirdNET-Player
+          pyinstaller --noconfirm --onedir --windowed --name Gegenhoerer
           --add-data "artnamen_de.csv:."
-          birdnet_qt_player.py
+          gegenhoerer.py
 
       - name: Starttest
         shell: python
@@ -67,9 +67,9 @@ jobs:
         run: |
           import subprocess, sys, time
           exe = {
-              "Linux": "dist/BirdNET-Player",
-              "Windows": "dist/BirdNET-Player.exe",
-              "macOS": "dist/BirdNET-Player.app/Contents/MacOS/BirdNET-Player",
+              "Linux": "dist/Gegenhoerer",
+              "Windows": "dist/Gegenhoerer.exe",
+              "macOS": "dist/Gegenhoerer.app/Contents/MacOS/Gegenhoerer",
           }["${{ runner.os }}"]
           proc = subprocess.Popen([exe])
           time.sleep(20)
@@ -83,18 +83,18 @@ jobs:
         run: |
           cd dist
           case "${{ runner.os }}" in
-            Linux)   tar -czf ../BirdNET-Player-linux.tar.gz BirdNET-Player ;;
-            Windows) 7z a ../BirdNET-Player-windows.zip BirdNET-Player.exe ;;
-            macOS)   ditto -c -k --keepParent BirdNET-Player.app ../BirdNET-Player-macos.zip ;;
+            Linux)   tar -czf ../Gegenhoerer-linux.tar.gz Gegenhoerer ;;
+            Windows) 7z a ../Gegenhoerer-windows.zip Gegenhoerer.exe ;;
+            macOS)   ditto -c -k --keepParent Gegenhoerer.app ../Gegenhoerer-macos.zip ;;
           esac
 
       - uses: actions/upload-artifact@v4
         with:
-          name: BirdNET-Player-${{ matrix.name }}
-          path: BirdNET-Player-${{ matrix.name }}.*
+          name: Gegenhoerer-${{ matrix.name }}
+          path: Gegenhoerer-${{ matrix.name }}.*
 
       - name: Release anhängen
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
-          files: BirdNET-Player-${{ matrix.name }}.*
+          files: Gegenhoerer-${{ matrix.name }}.*

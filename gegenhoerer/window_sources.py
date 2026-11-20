@@ -46,7 +46,7 @@ class SourcesMixin:
     """
     CSV-Dateien öffnen und laden, Tabelle füllen.
 
-    Teil von BirdNETPlayer (main_window.py); nutzt dessen Widgets und
+    Teil von Gegenhoerer (main_window.py); nutzt dessen Widgets und
     Methoden über self.
     """
 
@@ -344,12 +344,12 @@ class SourcesMixin:
         names = [source.name for source in self.sources]
 
         if not names:
-            self.setWindowTitle("BirdNET CSV Player")
+            self.setWindowTitle("Gegenhörer")
         elif len(names) == 1:
-            self.setWindowTitle(f"BirdNET CSV Player – {names[0]}")
+            self.setWindowTitle(f"Gegenhörer – {names[0]}")
         else:
             self.setWindowTitle(
-                f"BirdNET CSV Player – {names[0]} + {len(names) - 1} weitere"
+                f"Gegenhörer – {names[0]} + {len(names) - 1} weitere"
             )
 
     def source_of_row(self, row):

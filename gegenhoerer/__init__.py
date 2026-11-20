@@ -1,5 +1,5 @@
 """
-BirdNET-CSV-Player: BirdNET- und BTO-Ergebnisse anhören, prüfen und auswerten.
+Gegenhörer: Erkennungen aus BirdNET, BTO und Raven anhören, prüfen und auswerten.
 
 Die Module nach Thema (jedes importiert nur, was es braucht):
 
@@ -27,7 +27,7 @@ Die Module nach Thema (jedes importiert nur, was es braucht):
                         playback, reference, analysis, export)
 
 Alle öffentlichen Namen sind zusätzlich direkt im Paket verfügbar
-(``birdnet_player.BirdNETPlayer``).
+(``gegenhoerer.Gegenhoerer``).
 """
 
 # Vor allen Modulen, die matplotlib-Abbildungen erzeugen

@@ -22,7 +22,7 @@ class FilterMixin:
     """
     Filterzeile des Hauptfensters: Recorder, Nacht und Zeitfenster.
 
-    Teil von BirdNETPlayer (main_window.py); nutzt dessen Widgets und
+    Teil von Gegenhoerer (main_window.py); nutzt dessen Widgets und
     Methoden über self. Die erlaubten Zeilen werden mit pandas berechnet
     und dem Filtermodell der Tabelle als Maske übergeben.
     """

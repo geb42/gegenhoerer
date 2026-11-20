@@ -78,26 +78,26 @@ class SilentAudioPlayer:
 
 @pytest.fixture(scope="session")
 def bp():
-    """Das Paket birdnet_player; alle öffentlichen Namen liegen direkt darin."""
+    """Das Paket gegenhoerer; alle öffentlichen Namen liegen direkt darin."""
 
-    import birdnet_player
-    return birdnet_player
+    import gegenhoerer
+    return gegenhoerer
 
 
 def patch_everywhere(monkeypatch, name, value):
     """
-    Ersetzt einen Namen in allen Modulen von birdnet_player, die ihn kennen.
+    Ersetzt einen Namen in allen Modulen von gegenhoerer, die ihn kennen.
 
     Nach der Aufteilung in Module hat jedes Modul seine eigene Bindung
     (z. B. ``QSettings`` oder ``create_audio_backend``); ein Patch nur im
     Paket würde die Module nicht erreichen.
     """
 
-    import birdnet_player
+    import gegenhoerer
 
-    modules = [birdnet_player] + [
+    modules = [gegenhoerer] + [
         module for key, module in sorted(sys.modules.items())
-        if key.startswith("birdnet_player.")
+        if key.startswith("gegenhoerer.")
     ]
     found = False
 
@@ -106,7 +106,7 @@ def patch_everywhere(monkeypatch, name, value):
             monkeypatch.setattr(module, name, value)
             found = True
 
-    assert found, f"{name} gibt es in birdnet_player nicht"
+    assert found, f"{name} gibt es in gegenhoerer nicht"
 
 
 @pytest.fixture(scope="session")
@@ -186,7 +186,7 @@ def player(bp, qapp, monkeypatch, tmp_path, messages):
         lambda: str(tmp_path / "cache" / "xeno-canto"),
     )
 
-    window = bp.BirdNETPlayer()
+    window = bp.Gegenhoerer()
     window.settings.setValue("last_wav_folder", TESTDATA)
     window.resize(1400, 950)
     window.show()

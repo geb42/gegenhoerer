@@ -573,7 +573,7 @@ class ExportDialog(SpeciesSelectionDialog):
 
         self.csv_checkbox = QCheckBox(
             "CSV der exportierten Erkennungen mit ablegen\n"
-            "(lässt sich direkt wieder im Player öffnen,\n"
+            "(lässt sich direkt wieder im Gegenhörer öffnen,\n"
             "die Prüfungen kommen in eine Prüfdatei daneben)"
         )
         self.csv_checkbox.setChecked(True)
