@@ -305,6 +305,8 @@ sie sich über „Einstellungen …“ ändern, „Aktualisieren“ übernimmt n
 Prüfungen. Die Einstellungen werden gespeichert.
 Die Höhe des Diagramms richtet sich nach der Zahl der Arten, bei vielen Arten
 scrollt das Fenster; „Als PNG speichern“ speichert das ganze Diagramm.
+Linien zwischen den Artzeilen liegen vor den Daten und laufen bis in die
+Anzahlspalte, so lässt sich jede Zahl rechts ihrer Art zuordnen.
 
 - **Arten** – mit Suchfeld; abgewählte Arten (z. B. Motor, Siren) bleiben
   auch für andere CSV-Dateien abgewählt.
@@ -324,7 +326,8 @@ scrollt das Fenster; „Als PNG speichern“ speichert das ganze Diagramm.
     nachgewiesen wurde, die Farbe zeigt den besten Prüfstatus der Nacht
     (bestätigt vor unsicher vor ungeprüft vor falsch), die Zahl die
     Erkennungen. Mit „Anzahl … als Spalte rechts“ steht dort die Stetigkeit,
-    z. B. `3/4` Nächte.
+    z. B. `3/4` Nächte. Bei wenigen Nächten sind die Spalten höchstens
+    0,8 Zoll breit, die Legende steht dann rechts daneben.
 - **Zeitachse** (nur Rufzeiten) – Datum und Uhrzeit oder nur Uhrzeit, alle
   Nächte übereinander (12–12 Uhr), um die nächtliche Rufaktivität zu
   vergleichen. Bis zwei Wochen ist Mitternacht eine kräftige Linie mit

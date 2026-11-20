@@ -83,6 +83,7 @@ matplotlib.use("Qt5Agg")
 import matplotlib.dates as mdates
 from matplotlib import ticker
 from matplotlib.colors import LinearSegmentedColormap, ListedColormap, LogNorm
+from matplotlib.collections import LineCollection
 from matplotlib.figure import Figure
 from matplotlib.patches import Patch
 from matplotlib.transforms import Affine2D
@@ -4888,6 +4889,9 @@ HEAT_CMAP = LinearSegmentedColormap.from_list(
 HEAT_EMPTY_COLOR = "#f3f4f6"
 HEAT_EDGE_COLOR = "white"
 ROW_LINE_COLOR = "#e4e7eb"
+# Linien zwischen den Artzeilen: vor den Daten, damit man jede Zeile bis zur
+# Anzahlspalte rechts verfolgen kann
+ROW_SEPARATOR_COLOR = "#aeb6c1"
 GRID_COLOR = "#d5d9de"
 MIDNIGHT_COLOR = "#8a939e"
 
@@ -4895,6 +4899,9 @@ MIDNIGHT_COLOR = "#8a939e"
 CHART_ROW_HEIGHT = 0.24
 CHART_EXTRA_HEIGHT = 1.9
 TIMELINE_MARKER_SIZE = 110
+
+# Höchstbreite einer Nacht in der Nachweismatrix (Zoll)
+NIGHT_CELL_MAX_WIDTH = 0.8
 
 WEEKDAYS = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"]
 
@@ -4986,6 +4993,12 @@ class BirdNETChartWindow(QMainWindow):
         self.figure = new_figure()
         self.canvas = ScrollingFigureCanvas(self.figure)
         self.chart_height = 0.0
+        self.spare_axes = None
+
+        self.resize_timer = QTimer(self)
+        self.resize_timer.setSingleShot(True)
+        self.resize_timer.setInterval(200)
+        self.resize_timer.timeout.connect(self.create_chart)
 
         # Viele Arten: Das Diagramm wird höher, das Fenster scrollt
         self.scroll_area = QScrollArea()
@@ -5072,12 +5085,9 @@ class BirdNETChartWindow(QMainWindow):
 
         self._fit_height(len(species))
 
-        if settings.show_counts:
-            ax, ax_counts = self.figure.subplots(
-                1, 2, sharey=True, gridspec_kw={"width_ratios": [10, 1]}
-            )
-        else:
-            ax, ax_counts = self.figure.add_subplot(111), None
+        ax, ax_counts = self._make_axes(
+            [self.species_label(name) for name in species], all_nights.nunique()
+        )
 
         rows = pd.Series(range(len(species)), index=species)
 
@@ -5088,17 +5098,22 @@ class BirdNETChartWindow(QMainWindow):
         else:
             self._draw_timeline(ax, data, rows)
 
-        # Arten von oben nach unten, feine Linien zwischen den Zeilen
+        # Arten von oben nach unten
         ax.set_yticks(range(len(species)))
         ax.set_yticklabels([self.species_label(name) for name in species])
-        ax.set_yticks(np.arange(len(species) + 1) - 0.5, minor=True)
         ax.set_ylim(len(species) - 0.5, -0.5)
+
+        # Linien zwischen den Zeilen vor den Daten, über die volle Breite
+        separators = [[(0, y), (1, y)] for y in np.arange(1, len(species)) - 0.5]
 
         for axes in (ax, ax_counts):
             if axes is not None:
                 axes.tick_params(axis="y", which="both", length=0)
-                axes.grid(True, axis="y", which="minor", color=ROW_LINE_COLOR, linewidth=0.6)
                 axes.set_axisbelow(True)
+                axes.add_collection(LineCollection(
+                    separators, transform=axes.get_yaxis_transform(),
+                    colors=ROW_SEPARATOR_COLOR, linewidths=0.7, zorder=2.5,
+                ), autolim=False)
 
         if ax_counts is not None:
             self._draw_counts(ax_counts, data, species, counts)
@@ -5114,6 +5129,61 @@ class BirdNETChartWindow(QMainWindow):
             ax.set_title(settings.title, loc="left")
 
         self.canvas.draw()
+
+    def _figure_width(self):
+        """Breite, die das Diagramm bekommt (Zoll), auch vor dem ersten Anzeigen."""
+
+        pixels = (
+            self.scroll_area.viewport().width() if self.isVisible() else self.width() - 20
+        )
+        ratio = getattr(self.canvas, "device_pixel_ratio", 1) or 1
+        return pixels * ratio / self.figure.dpi
+
+    def _make_axes(self, labels, nights):
+        """
+        Diagrammachse und (optional) Anzahlspalte rechts. In der
+        Nachweismatrix sind die Nächte höchstens NIGHT_CELL_MAX_WIDTH breit;
+        die Anzahlspalte rückt dann direkt an die Matrix, rechts bleibt Platz.
+        """
+
+        settings = self.settings
+        counts_width = 0.9 if settings.show_counts else 0.0
+        widths = [10.0, 1.0] if settings.show_counts else [10.0]
+        spacer = 0.0
+        self.spare_axes = None
+
+        if settings.chart_type == "nights":
+            label_width = max(len(label) for label in labels) * 0.075 + 0.5
+            free = self._figure_width() - label_width - counts_width - 0.4
+            matrix = nights * NIGHT_CELL_MAX_WIDTH
+            if free > matrix:
+                spacer = free - matrix
+                widths = [matrix] + ([counts_width] if settings.show_counts else [])
+
+        if spacer:
+            widths.append(spacer)
+
+        if len(widths) == 1:
+            return self.figure.add_subplot(111), None
+
+        axes = list(self.figure.subplots(
+            1, len(widths), sharey=True, gridspec_kw={"width_ratios": widths}
+        ))
+
+        # freier Platz rechts: Platz für die Legende
+        self.spare_axes = axes.pop() if spacer else None
+        if self.spare_axes is not None:
+            self.spare_axes.set_axis_off()
+
+        return axes[0], (axes[1] if settings.show_counts else None)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+
+        # Die Höchstbreite der Nächte hängt von der Fensterbreite ab
+        timer = getattr(self, "resize_timer", None)
+        if timer and self.settings.chart_type == "nights" and not self.dataframe.empty:
+            timer.start()
 
     def _colorbar(self, mappable, axes, label):
 
@@ -5296,11 +5366,19 @@ class BirdNETChartWindow(QMainWindow):
             )
             for i in sorted(shown)
         ]
-        ax.legend(
+        legend = dict(
             handles=handles, title="bester Prüfstatus der Nacht", title_fontsize=8,
-            loc="lower right", bbox_to_anchor=(1.0, 1.0), ncol=len(handles),
-            frameon=False, fontsize=8, handlelength=1.0, borderaxespad=0.2,
+            frameon=False, fontsize=8, handlelength=1.0,
         )
+
+        if self.spare_axes is not None:
+            # schmale Matrix: Legende rechts daneben, sonst stößt sie an den Titel
+            self.spare_axes.legend(loc="upper left", borderaxespad=0.0, **legend)
+        else:
+            ax.legend(
+                loc="lower right", bbox_to_anchor=(1.0, 1.0), ncol=len(handles),
+                borderaxespad=0.2, **legend,
+            )
 
         ax.set_xlim(-0.5, len(nights) - 0.5)
         ax.set_xticks(range(len(nights)))
