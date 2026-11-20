@@ -21,6 +21,9 @@ Die Module nach Thema (jedes importiert nur, was es braucht):
     summary_window      Dialog Artenliste, Fenster Artenübersicht
     location_dialog     Karte (OpenStreetMap) und Standortdialog
     main_window         Hauptfenster und main()
+    window_*            Teile des Hauptfensters als Mixin-Klassen
+                        (sources, locations, review, wav_folder,
+                        playback, reference, analysis, export)
 
 Alle öffentlichen Namen sind zusätzlich direkt im Paket verfügbar
 (``birdnet_player.BirdNETPlayer``).

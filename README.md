@@ -628,7 +628,22 @@ Abhängigkeiten laufen von oben nach unten (keine Zyklen).
 | `chart.py`              | Diagramm-Einstellungen und Diagrammfenster                    |
 | `summary_window.py`     | Dialog Artenliste, Fenster Artenübersicht                     |
 | `location_dialog.py`    | Karte (OpenStreetMap) und Standortdialog                      |
-| `main_window.py`        | Hauptfenster (`BirdNETPlayer`) und `main()`                   |
+| `main_window.py`        | Hauptfenster (`BirdNETPlayer`): Aufbau, Schließen, `main()`   |
+
+Das Hauptfenster selbst ist auf Mixin-Klassen verteilt, eine je Aufgabe.
+`BirdNETPlayer` erbt von allen; `init_ui` setzt das Fenster aus den
+Bausteinen `build_…_row` der Mixins zusammen.
+
+| Modul                   | Klasse           | Inhalt                                             |
+|-------------------------|------------------|----------------------------------------------------|
+| `window_sources.py`     | `SourcesMixin`   | CSVs öffnen und laden, Tabelle füllen              |
+| `window_locations.py`   | `LocationMixin`  | Recorder, Standorte, Sonnenzeiten                  |
+| `window_review.py`      | `ReviewMixin`    | Prüf-Buttons und Tasten, Prüfdatei, Sammelbewertung, Rückgängig |
+| `window_wav_folder.py`  | `WavFolderMixin` | fehlende WAV-Dateien suchen, WAV-Ordner            |
+| `window_playback.py`    | `PlaybackMixin`  | Wiedergabe, Vor-/Nachlauf, Spektrogramm-Einstellungen |
+| `window_reference.py`   | `ReferenceMixin` | Referenzruf von xeno-canto                         |
+| `window_analysis.py`    | `AnalysisMixin`  | Diagramm, Artenliste, Artenübersicht               |
+| `window_export.py`      | `ExportMixin`    | Datensatz-Export                                   |
 
 Alle öffentlichen Namen stehen zusätzlich direkt im Paket
 (`birdnet_player.BirdNETPlayer`), so greifen auch die Tests darauf zu.
