@@ -32,6 +32,7 @@ from .constants import (
     UNDO_KEYS_TEXT,
     changes_text,
 )
+from .helpers import map_unique
 from .review import (
     REVIEW_TABLE_COLUMNS,
     ReviewFileWriter,
@@ -371,13 +372,19 @@ class ReviewMixin:
         rows = self._shown_rows
         shown = self.df[REVIEW_COLUMN].iloc[rows]
 
-        species = (
-            self.df[CORRECTED_COLUMN].iloc[rows].fillna("").astype(str).str.strip()
+        # Je verschiedenem Namen statt je Zeile (oft Hunderttausende angezeigt)
+        def text(value):
+            return "" if pd.isna(value) else str(value)
+
+        corrected = map_unique(
+            self.df[CORRECTED_COLUMN].iloc[rows], lambda value: text(value).strip()
         )
-        species = species.where(
-            species != "", self.df["Common name"].iloc[rows].fillna("").astype(str)
-        )
-        names = set(species) - {""}
+        has_corrected = corrected != ""
+        common = self.df["Common name"].iloc[rows][~has_corrected]
+        names = (
+            set(pd.unique(corrected[has_corrected]))
+            | set(map_unique(pd.unique(common), text))
+        ) - {""}
 
         return shown, (names.pop() if len(names) == 1 else None)
 
