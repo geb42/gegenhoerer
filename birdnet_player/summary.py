@@ -2,11 +2,13 @@
 
 import re
 
+import numpy as np
 import pandas as pd
 
 from .constants import (
     CORRECTED_COLUMN,
     REVIEW_COLORS,
+    STATUS_LABELS,
     STATUS_CONFIRMED,
     STATUS_NONE,
     STATUS_REJECTED,
@@ -16,10 +18,10 @@ from .csv_import import (
     GERMAN_NAMES_FILE,
     german_names,
     is_missing,
-    recorder_name,
+    recorder_names,
     species_key,
 )
-from .helpers import detection_times, german_sort_key
+from .helpers import detection_times, german_sort_key, map_unique
 from .reference import BIRDNET_NON_SPECIES
 from .review import DEFAULT_STATUSES, effective_detections, review_mask
 
@@ -113,7 +115,11 @@ def scientific_lookup(df):
     for scientific, german in german_names_with_scientific():
         lookup.setdefault(german, scientific)
 
-    names = df.dropna(subset=["Common name", "Scientific name"])
+    # Je deutschem Namen gilt (wie bei dict.update) das letzte Vorkommen
+    names = (
+        df.dropna(subset=["Common name", "Scientific name"])
+        .drop_duplicates(subset=["Common name"], keep="last")
+    )
     lookup.update(
         zip(names["Common name"].astype(str), names["Scientific name"].astype(str))
     )
@@ -172,7 +178,11 @@ def species_summary(
         lookup = scientific_lookup(df)
         corrected = df[CORRECTED_COLUMN]
         scientific = scientific.where(
-            corrected == "", corrected.map(lambda name: lookup.get(name, ""))
+            corrected == "",
+            pd.Series(
+                map_unique(corrected, lambda name: lookup.get(name, "")),
+                index=corrected.index,
+            ),
         )
 
     times = detection_times(df)
@@ -187,23 +197,56 @@ def species_summary(
         "time": times,
         "night": night_of(times),
         "confidence": df["Confidence"],
-        "recorder": df["File"].map(recorder_name),
+        "recorder": recorder_names(df["File"]),
     })
 
     data = data[data["species"] != ""]
 
     if hide_non_species:
-        data = data[~data["scientific"].map(is_non_species)]
+        data = data[~map_unique(data["scientific"], is_non_species).astype(bool)]
+
+    # Alles je Art auf einmal berechnen (groupby) statt Art für Art
+    species_names = pd.unique(data["species"])   # Reihenfolge des ersten Auftretens
+
+    status_counts = (
+        data.groupby(["species", "status"]).size().unstack(fill_value=0)
+        .reindex(index=species_names, columns=list(STATUS_LABELS), fill_value=0)
+    )
+
+    # Häufigster wissenschaftlicher Name (bei Gleichstand der alphabetisch erste)
+    named = data[data["scientific"] != ""]
+    named = (
+        named.groupby(["species", "scientific"]).size().rename("count").reset_index()
+        .sort_values(["species", "count", "scientific"], ascending=[True, False, True])
+        .drop_duplicates("species")
+    )
+    scientific_names = dict(zip(named["species"], named["scientific"]))
+
+    counted = data[data["counted"]]
+    grouped = counted.groupby("species", sort=False)
+    stats = pd.DataFrame({
+        "count": grouped.size(),
+        "nights": grouped["night"].nunique(),
+        "first": grouped["time"].min(),
+        "last": grouped["time"].max(),
+        "confidence": grouped["confidence"].max(),
+    })
+    devices = (
+        counted.loc[counted["recorder"] != "", ["species", "recorder"]]
+        .drop_duplicates()
+        .groupby("species")["recorder"]
+        .agg(lambda names: ", ".join(sorted(set(names))))
+    )
 
     rows = []
 
-    for name, group in data.groupby("species", sort=False):
+    for name in species_names:
 
-        counts = group["status"].value_counts()
-        confirmed = int(counts.get(STATUS_CONFIRMED, 0))
-        uncertain = int(counts.get(STATUS_UNCERTAIN, 0))
-        unreviewed = int(counts.get(STATUS_NONE, 0))
-        rejected = int(counts.get(STATUS_REJECTED, 0))
+        counts = status_counts.loc[name]
+        confirmed = int(counts[STATUS_CONFIRMED])
+        uncertain = int(counts[STATUS_UNCERTAIN])
+        unreviewed = int(counts[STATUS_NONE])
+        rejected = int(counts[STATUS_REJECTED])
 
         if confirmed:
             evidence = EVIDENCE_VERIFIED
@@ -217,10 +260,7 @@ def species_summary(
         if hide_rejected and evidence == EVIDENCE_REJECTED:
             continue
 
-        names = group["scientific"][group["scientific"] != ""]
-        scientific_name = names.mode().iloc[0] if not names.empty else ""
-
-        counted = group[group["counted"]]
+        scientific_name = scientific_names.get(name, "")
 
         implausible = (
             allowed is not None
@@ -229,20 +269,27 @@ def species_summary(
             and species_key(scientific_name) not in allowed
         )
 
+        if name in stats.index:
+            row = stats.loc[name]
+            count, nights = int(row["count"]), int(row["nights"])
+            first, last, confidence = row["first"], row["last"], row["confidence"]
+        else:
+            count, nights, first, last, confidence = 0, 0, pd.NaT, pd.NaT, np.nan
+
         rows.append({
             "Art": name,
             "Wissenschaftlicher Name": scientific_name,
             "Nachweis": evidence,
-            "Erkennungen": len(counted),
+            "Erkennungen": count,
             "bestätigt": confirmed,
             "unsicher": uncertain,
             "ungeprüft": unreviewed,
             "falsch": rejected,
-            "Nächte": int(counted["night"].dropna().nunique()),
-            "Erster Nachweis": counted["time"].min(),
-            "Letzter Nachweis": counted["time"].max(),
-            "Max. Confidence": counted["confidence"].max(),
-            "Gerät/Standort": ", ".join(sorted(set(counted["recorder"]) - {""})),
+            "Nächte": nights,
+            "Erster Nachweis": first,
+            "Letzter Nachweis": last,
+            "Max. Confidence": confidence,
+            "Gerät/Standort": devices.get(name, ""),
             "Hinweis": IMPLAUSIBLE_TEXT if implausible else "",
         })
 
@@ -338,10 +385,12 @@ def implausible_mask(scientific_names, allowed):
     if allowed is None:
         return pd.Series(False, index=scientific_names.index)
 
-    names = scientific_names.fillna("").astype(str)
+    def implausible(value):
+        name = "" if pd.isna(value) else str(value)
+        return name != "" and not is_non_species(name) and species_key(name) not in allowed
 
-    return (
-        (names != "")
-        & ~names.map(is_non_species)
-        & ~names.map(species_key).isin(allowed)
+    # Je Art nur einmal prüfen
+    return pd.Series(
+        map_unique(scientific_names, implausible).astype(bool),
+        index=scientific_names.index,
     )

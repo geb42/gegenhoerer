@@ -249,12 +249,16 @@ class SummaryModel(QAbstractTableModel):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.summary = pd.DataFrame(columns=SUMMARY_COLUMNS)
-        self._text = self.summary
+        self._values = [[] for _ in SUMMARY_COLUMNS]
+        self._texts = [[] for _ in SUMMARY_COLUMNS]
 
     def set_summary(self, summary):
         self.beginResetModel()
         self.summary = summary.reset_index(drop=True)
-        self._text = summary_as_text(self.summary)
+        text = summary_as_text(self.summary)
+        # Spaltenweise als Listen: data() wird beim Zeichnen sehr oft gerufen
+        self._values = [self.summary[c].tolist() for c in SUMMARY_COLUMNS]
+        self._texts = [text[c].tolist() for c in SUMMARY_COLUMNS]
         self.endResetModel()
 
     def rowCount(self, parent=QModelIndex()):
@@ -270,8 +274,8 @@ class SummaryModel(QAbstractTableModel):
 
         row, column = index.row(), index.column()
         name = SUMMARY_COLUMNS[column]
-        value = self.summary.iat[row, column]
-        text = self._text.iat[row, column]
+        value = self._values[column][row]
+        text = self._texts[column][row]
 
         if role == Qt.DisplayRole:
             if name == "Hinweis" and text:

@@ -1,7 +1,8 @@
-"""Kleine Hilfsfunktionen: Ordnernamen, deutsche Sortierung, Rufzeiten."""
+"""Kleine Hilfsfunktionen: Ordnernamen, deutsche Sortierung, Rufzeiten, map_unique."""
 
 import re
 
+import numpy as np
 import pandas as pd
 
 
@@ -27,3 +28,34 @@ def detection_times(df):
         pd.to_datetime(df["File datetime"], errors="coerce")
         + pd.to_timedelta(df["Start (s)"], unit="s")
     )
+
+
+def map_unique(values, function):
+    """
+    function auf jeden Wert anwenden – aber nur einmal je verschiedenem Wert.
+
+    Viel schneller als Series.map, wenn sich Werte oft wiederholen (z. B.
+    WAV-Pfade, Artnamen: Hunderttausende Zeilen, aber nur einige tausend
+    verschiedene Werte). Fehlende Werte (None, NaN …) werden einzeln
+    übergeben, so wie sie in values stehen. Rückgabe: object-Array.
+    """
+
+    if not isinstance(values, (pd.Series, pd.Index, np.ndarray)):
+        values = np.asarray(list(values), dtype=object)
+
+    codes, uniques = pd.factorize(values)
+    mapped = np.empty(len(uniques), dtype=object)
+
+    for position, value in enumerate(uniques.tolist()):
+        mapped[position] = function(value)
+
+    result = np.empty(len(codes), dtype=object)
+    present = codes >= 0
+    result[present] = mapped[codes[present]]
+
+    if not present.all():
+        raw = np.asarray(values, dtype=object)
+        for position in np.flatnonzero(~present):
+            result[position] = function(raw[position])
+
+    return result

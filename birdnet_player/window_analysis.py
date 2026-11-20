@@ -7,7 +7,7 @@ from PyQt5.QtWidgets import QDialog, QMessageBox
 
 from .chart import BirdNETChartWindow, ChartSettings, ChartSettingsDialog
 from .constants import CORRECTED_COLUMN
-from .helpers import german_sort_key
+from .helpers import german_sort_key, map_unique
 from .summary import implausible_mask, is_non_species
 from .summary_window import (
     PLAUSIBILITY_DEFAULT,
@@ -40,8 +40,8 @@ class AnalysisMixin:
 
         species = sorted(
             (
-                set(self.df["Common name"].dropna().astype(str))
-                | set(self.df[CORRECTED_COLUMN])
+                {str(name) for name in pd.unique(self.df["Common name"].dropna())}
+                | set(pd.unique(self.df[CORRECTED_COLUMN]))
             )
             - {""},
             key=german_sort_key,
@@ -198,7 +198,8 @@ class AnalysisMixin:
             return "Es wird nichts markiert."
 
         mask = self.implausible_rows(allowed)
-        total = self.df.loc[~self.df["Scientific name"].map(is_non_species), "Scientific name"]
+        names = self.df["Scientific name"]
+        total = names[~map_unique(names, is_non_species).astype(bool)]
 
         return (
             f"In der geöffneten CSV stehen {self.df.loc[mask, 'Scientific name'].nunique()} "
