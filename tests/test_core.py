@@ -604,3 +604,66 @@ def test_emoji_labels_without_emoji_font(bp, monkeypatch):
 
     monkeypatch.setattr(bp, "_emoji_font_available", True)
     assert bp.with_emoji("📍", "Standort …") == "📍 Standort …"
+
+
+# Umwandlung der xeno-canto-Referenzen in WAV
+# ------------------------------------------------------------
+
+def write_test_mp3(path, seconds=1.0, rate=44100):
+    soundfile = pytest.importorskip("soundfile")
+    if "MP3" not in soundfile.available_formats():
+        pytest.skip("libsndfile ohne MP3-Unterstützung")
+    t = np.arange(int(seconds * rate)) / rate
+    # Absichtlich übersteuert: darf beim Umwandeln nicht umklappen.
+    tone = 1.5 * np.sin(2 * np.pi * 440 * t)
+    soundfile.write(str(path), np.clip(tone, -1, 1), rate, format="MP3")
+
+
+def test_convert_mp3_to_wav_with_soundfile(bp, tmp_path, monkeypatch):
+    import wave
+
+    source = tmp_path / "XC1.mp3"
+    target = tmp_path / "XC1.wav"
+    write_test_mp3(source)
+    # Kein externes Programm: muss allein über soundfile gehen.
+    monkeypatch.setattr(bp.shutil, "which", lambda name: None)
+
+    bp.convert_to_wav(str(source), str(target))
+
+    with wave.open(str(target), "rb") as wav:
+        assert wav.getsampwidth() == 2
+        assert wav.getnchannels() == 1
+        assert wav.getframerate() == 44100
+        assert wav.getnframes() > 0.9 * 44100
+        samples = np.frombuffer(wav.readframes(wav.getnframes()), dtype=np.int16)
+
+    assert np.abs(samples.astype(np.int32)).max() > 20000
+
+
+def test_convert_falls_back_to_program(bp, tmp_path, monkeypatch):
+    source = tmp_path / "XC2.m4a"
+    source.write_bytes(b"kein Audio")
+    target = tmp_path / "XC2.wav"
+    calls = []
+
+    def fake_run(command, **kwargs):
+        calls.append(command)
+        target.write_bytes(b"RIFF")
+        return bp.subprocess.CompletedProcess(command, 0, b"", b"")
+
+    monkeypatch.setattr(bp.shutil, "which", lambda name: f"/usr/bin/{name}" if name == "ffmpeg" else None)
+    monkeypatch.setattr(bp.subprocess, "run", fake_run)
+
+    bp.convert_to_wav(str(source), str(target))
+
+    assert calls and calls[0][0] == "/usr/bin/ffmpeg"
+
+
+def test_convert_without_any_decoder(bp, tmp_path, monkeypatch):
+    source = tmp_path / "XC3.mp3"
+    source.write_bytes(b"egal")
+    monkeypatch.setattr(bp, "soundfile", None)
+    monkeypatch.setattr(bp.shutil, "which", lambda name: None)
+
+    with pytest.raises(bp.ReferenceLoadError, match="soundfile"):
+        bp.convert_to_wav(str(source), str(tmp_path / "XC3.wav"))

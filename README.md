@@ -13,28 +13,28 @@ pip install -r requirements.txt
 python birdnet_qt_player.py
 ```
 
-`requirements.txt` enthält pandas, numpy, matplotlib und PyQt5. Abgespielt
+`requirements.txt` enthält pandas, numpy, matplotlib, PyQt5 und soundfile. Abgespielt
 wird auf allen Systemen über QtMultimedia, das in PyQt5 enthalten ist.
 
 | System  | Tonausgabe (QtMultimedia)  | Datei anzeigen             | Referenz umwandeln      |
 |---------|----------------------------|----------------------------|-------------------------|
-| macOS   | CoreAudio                  | Finder                     | `afconvert` (eingebaut) |
-| Windows | Windows-Audio              | Explorer                   | `ffmpeg`                |
-| Linux   | PulseAudio/PipeWire        | Dateimanager (freedesktop) | `ffmpeg`                |
+| macOS   | CoreAudio                  | Finder                     | `soundfile`             |
+| Windows | Windows-Audio              | Explorer                   | `soundfile`             |
+| Linux   | PulseAudio/PipeWire        | Dateimanager (freedesktop) | `soundfile`             |
 
 **Linux:** QtMultimedia aus PyQt5 braucht die PulseAudio-Bibliothek des
 Systems (läuft auch mit PipeWire). Unter Debian/Ubuntu:
 
 ```bash
-sudo apt install libpulse-mainloop-glib0 libxcb-xinerama0 libxkbcommon-x11-0 ffmpeg
+sudo apt install libpulse-mainloop-glib0 libxcb-xinerama0 libxkbcommon-x11-0
 ```
 
 Fehlt sie, startet der Player trotzdem; die Statuszeile meldet dann beim
 Abspielen, warum keine Wiedergabe möglich ist.
 
 **Windows:** Python von python.org installieren, dann wie oben. `curl` ist
-ab Windows 10 eingebaut. Für Referenzrufe von xeno-canto zusätzlich `ffmpeg`
-installieren (z. B. `winget install ffmpeg`) und in den `PATH` aufnehmen.
+ab Windows 10 eingebaut. Referenzrufe von xeno-canto wandelt das Paket
+`soundfile` um, ein eigenes `ffmpeg` ist nicht nötig.
 
 Die Wiedergabe liest die WAV-Dateien selbst (8, 16, 24
 oder 32 Bit). Nimmt das Audiogerät die Abtastrate der Aufnahme nicht an
@@ -511,8 +511,10 @@ Der Schlüssel wird nur in den Einstellungen des Players gespeichert.
 
 ### Zwischenspeicher und Offline-Betrieb
 
-Heruntergeladene Aufnahmen werden in WAV umgewandelt (unter macOS mit dem
-eingebauten `afconvert`, sonst mit `ffmpeg`) und dauerhaft gespeichert:
+Heruntergeladene Aufnahmen werden in WAV umgewandelt (mit dem Paket
+`soundfile`, das libsndfile samt MP3-Unterstützung für macOS, Windows und
+Linux mitbringt; nur für seltene Formate, die libsndfile nicht kennt, wird
+`afconvert` bzw. `ffmpeg` verwendet) und dauerhaft gespeichert:
 
 - macOS: `~/Library/Caches/birdnet_qt_player/xeno-canto/`
 - Linux: `~/.cache/birdnet_qt_player/xeno-canto/`

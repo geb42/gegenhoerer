@@ -22,6 +22,11 @@ from datetime import datetime, timedelta
 import numpy as np
 import pandas as pd
 
+try:
+    import soundfile
+except (ImportError, OSError):  # OSError: Paket da, libsndfile fehlt
+    soundfile = None
+
 from PyQt5.QtCore import (
     Qt,
     QAbstractTableModel,
@@ -3777,11 +3782,26 @@ def search_xeno_canto(api_key, genus, epithet, sound_type="", api_url=XENO_CANTO
     return [], restricted_total
 
 
-def convert_to_wav(source, target):
+def convert_with_soundfile(source, target):
     """
-    Beliebiges Audioformat -> 16-Bit-PCM-WAV, damit Spektrogramm (wave-Modul)
-    und Wiedergabe dieselbe Datei nutzen. macOS: afconvert, sonst ffmpeg.
+    Umwandlung in Python über libsndfile (Paket soundfile, ab libsndfile 1.1
+    auch MP3). Kommt ohne externe Programme aus und wird von Installern
+    (PyInstaller & Co.) samt Bibliothek mitgenommen.
     """
+
+    with soundfile.SoundFile(source) as audio:
+        with soundfile.SoundFile(
+            target, "w", samplerate=audio.samplerate, channels=audio.channels,
+            format="WAV", subtype="PCM_16",
+        ) as wav:
+            for block in audio.blocks(blocksize=65536, dtype="float32", always_2d=True):
+                # Selbst begrenzen, damit übersteuerte MP3s nicht umklappen.
+                samples = np.clip(block * 32768.0, -32768, 32767).astype(np.int16)
+                wav.write(samples)
+
+
+def convert_with_program(source, target):
+    """Rückfall: macOS afconvert, sonst ffmpeg aus dem PATH."""
 
     afconvert = shutil.which("afconvert")
     ffmpeg = shutil.which("ffmpeg")
@@ -3794,22 +3814,60 @@ def convert_to_wav(source, target):
             "-acodec", "pcm_s16le", target,
         ]
     else:
-        raise ReferenceLoadError(
-            "Die Referenz kann nicht umgewandelt werden (afconvert/ffmpeg fehlt)."
-        )
+        return None
 
     try:
         process = subprocess.run(
             command, capture_output=True, timeout=180, **SUBPROCESS_OPTIONS
         )
     except (OSError, subprocess.SubprocessError) as e:
-        raise ReferenceLoadError(f"Umwandlung der Referenz fehlgeschlagen ({e}).")
+        return f"Umwandlung der Referenz fehlgeschlagen ({e})."
 
     if process.returncode != 0 or not os.path.isfile(target):
         detail = process.stderr.decode("utf-8", "replace").strip()
-        raise ReferenceLoadError(
-            "Umwandlung der Referenz fehlgeschlagen" + (f":\n{detail}" if detail else ".")
-        )
+        return "Umwandlung der Referenz fehlgeschlagen" + (f":\n{detail}" if detail else ".")
+
+    return ""
+
+
+def convert_to_wav(source, target):
+    """
+    Beliebiges Audioformat -> 16-Bit-PCM-WAV, damit Spektrogramm (wave-Modul)
+    und Wiedergabe dieselbe Datei nutzen. Zuerst soundfile (libsndfile), für
+    Formate, die libsndfile nicht kennt, afconvert (macOS) bzw. ffmpeg.
+    """
+
+    soundfile_error = None
+
+    if soundfile is not None:
+        try:
+            convert_with_soundfile(source, target)
+            return
+        except Exception as e:  # libsndfile meldet unbekannte Formate uneinheitlich
+            soundfile_error = e
+            try:
+                os.remove(target)
+            except OSError:
+                pass
+
+    error = convert_with_program(source, target)
+
+    if error == "":
+        return
+
+    if error is None:
+        if soundfile is None:
+            error = (
+                "Die Referenz kann nicht umgewandelt werden "
+                "(Paket soundfile bzw. afconvert/ffmpeg fehlt)."
+            )
+        else:
+            error = (
+                f"Die Referenz kann nicht umgewandelt werden ({soundfile_error}); "
+                "afconvert/ffmpeg für andere Formate fehlt."
+            )
+
+    raise ReferenceLoadError(error)
 
 
 def reference_cache_directory():
