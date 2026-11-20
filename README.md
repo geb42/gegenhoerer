@@ -129,6 +129,11 @@ Zeile springt. Im Filterfeld bleibt die Leertaste normale Texteingabe; Enter
 startet/stoppt auch dort die Wiedergabe. Beim Bearbeiten von „Korrigierte Art“
 und „Notiz“ bestätigt Enter die Eingabe.
 
+**Vorlauf / Nachlauf:** Neben „Playback Loop“ lässt sich einstellen, wie viele
+Sekunden vor und nach dem erkannten Segment mit abgespielt werden
+(Voreinstellung 1 s Vorlauf, 0 s Nachlauf, jeweils bis 10 s). Die Werte werden
+gespeichert; das Spektrogramm zeigt den abgespielten Bereich immer ganz.
+
 ## Erkennungen prüfen
 
 Jede Erkennung lässt sich beim Durchhören bewerten – mit **S**, **D** oder

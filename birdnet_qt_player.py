@@ -228,8 +228,11 @@ class CsvSource:
         self.start = 0                 # Zeilen start … stop-1 in der Tabelle
         self.stop = 0
 
-# Sekunden, die vor dem BirdNET-Segment mit abgespielt werden
+# Sekunden, die vor bzw. nach dem BirdNET-Segment mit abgespielt werden
+# (Voreinstellung; in der Oberfläche einstellbar und gespeichert)
 PRE_ROLL_SECONDS = 1.0
+POST_ROLL_SECONDS = 0.0
+ROLL_MAX_SECONDS = 10.0
 
 # Rolle für typgerechtes Sortieren (Zahlen numerisch statt als Text)
 SORT_ROLE = Qt.UserRole
@@ -294,8 +297,8 @@ REFERENCE_PLAY_TEXT_IDLE = "▶ Referenz (R)"
 REFERENCE_PLAY_TEXT_PLAYING = "▶ Referenz spielt …"
 
 # Spektrogramm: Sekunden Kontext links und rechts vom BirdNET-Segment
-# (mindestens der Vorlauf, damit die Abspiellinie immer im Bild ist)
-SPECTROGRAM_CONTEXT_SECONDS = max(PRE_ROLL_SECONDS, 1.0)
+# (mindestens Vor- bzw. Nachlauf, damit die Abspiellinie immer im Bild ist)
+SPECTROGRAM_CONTEXT_SECONDS = 1.0
 
 # Auswahl für die obere Frequenzgrenze (0 = bis zur halben Abtastrate)
 SPECTROGRAM_MAX_FREQUENCIES = [
@@ -2228,6 +2231,9 @@ class SpectrogramWidget(QWidget):
         self.filename = None
         self.view_start = 0.0
         self.view_end = 0.0
+        # Kontext links/rechts vom Segment (wächst mit Vor-/Nachlauf)
+        self.context_before = SPECTROGRAM_CONTEXT_SECONDS
+        self.context_after = SPECTROGRAM_CONTEXT_SECONDS
         self.max_frequency = SPECTROGRAM_DEFAULT_MAX_FREQUENCY
         self.denoise = SPECTROGRAM_DEFAULT_DENOISE
         self.header_provider = None
@@ -2296,6 +2302,14 @@ class SpectrogramWidget(QWidget):
     def set_max_frequency(self, frequency):
         self.max_frequency = frequency or 0
         self._invalidate()
+
+    def set_context(self, before, after):
+        """Mindestkontext links/rechts vom Segment (Vor- und Nachlauf)."""
+        before = max(SPECTROGRAM_CONTEXT_SECONDS, float(before))
+        after = max(SPECTROGRAM_CONTEXT_SECONDS, float(after))
+        if (before, after) != (self.context_before, self.context_after):
+            self.context_before, self.context_after = before, after
+            self._invalidate()
 
     def set_denoise(self, enabled):
         """Rauschteppich je Frequenz abziehen (Spektrogramm und Referenz)."""
@@ -2471,8 +2485,8 @@ class SpectrogramWidget(QWidget):
         try:
             samples, rate, excerpt_start = read_wav_excerpt(
                 filename,
-                start - SPECTROGRAM_CONTEXT_SECONDS,
-                end + SPECTROGRAM_CONTEXT_SECONDS,
+                start - self.context_before,
+                end + self.context_after,
             )
             result = compute_spectrogram(samples, rate, self.max_frequency)
         except wave.Error as e:
@@ -6622,6 +6636,14 @@ class BirdNETPlayer(QMainWindow):
             self.max_frequency_combo.addItem(label, frequency)
         self.max_frequency_combo.currentIndexChanged.connect(self.max_frequency_changed)
 
+        # Vor- und Nachlauf beim Abspielen einer Erkennung
+        self.pre_roll_spin = self._roll_spin(
+            "Sekunden, die vor dem erkannten Segment mit abgespielt werden"
+        )
+        self.post_roll_spin = self._roll_spin(
+            "Sekunden, die nach dem erkannten Segment mit abgespielt werden"
+        )
+
         self.denoise_checkbox = QCheckBox("Rauschen ausgleichen")
         self.denoise_checkbox.setToolTip(
             "Rauschteppich je Frequenz abziehen: Gleichmäßiges Rauschen (Wind,\n"
@@ -6644,6 +6666,11 @@ class BirdNETPlayer(QMainWindow):
         audio_layout.addWidget(self.play_button)
         audio_layout.addWidget(self.stop_button)
         audio_layout.addWidget(self.loop_checkbox)
+        audio_layout.addSpacing(12)
+        audio_layout.addWidget(QLabel("Vorlauf"))
+        audio_layout.addWidget(self.pre_roll_spin)
+        audio_layout.addWidget(QLabel("Nachlauf"))
+        audio_layout.addWidget(self.post_roll_spin)
         audio_layout.addSpacing(16)
         audio_layout.addWidget(keys_hint)
         audio_layout.addSpacing(20)
@@ -6725,6 +6752,17 @@ class BirdNETPlayer(QMainWindow):
         self.audio.stateChanged.connect(self.update_transport_buttons)
         self.reference_audio.stateChanged.connect(self.update_transport_buttons)
         self.update_transport_buttons()
+
+        # Gespeicherter Vor- und Nachlauf
+        self.pre_roll_spin.setValue(
+            self.settings.value("playback_pre_roll", PRE_ROLL_SECONDS, type=float)
+        )
+        self.post_roll_spin.setValue(
+            self.settings.value("playback_post_roll", POST_ROLL_SECONDS, type=float)
+        )
+        self.roll_changed()
+        self.pre_roll_spin.valueChanged.connect(self.roll_changed)
+        self.post_roll_spin.valueChanged.connect(self.roll_changed)
 
         # Gespeicherte Spektrogramm-Einstellungen
         index = self.max_frequency_combo.findData(
@@ -8062,14 +8100,35 @@ class BirdNETPlayer(QMainWindow):
         )
         self.request_reference()
 
-        # Etwas vor dem BirdNET-Segment starten
+        # Mit Vor- und Nachlauf um das BirdNET-Segment abspielen
         self.reference_audio.stop()
         self.audio.play_segment(
             filename,
-            max(0.0, start - PRE_ROLL_SECONDS),
-            end,
+            max(0.0, start - self.pre_roll_spin.value()),
+            end + self.post_roll_spin.value(),
             self.loop_checkbox.isChecked(),
         )
+
+    @staticmethod
+    def _roll_spin(tooltip):
+        spin = QDoubleSpinBox()
+        spin.setRange(0.0, ROLL_MAX_SECONDS)
+        spin.setSingleStep(0.5)
+        spin.setDecimals(1)
+        spin.setSuffix(" s")
+        spin.setToolTip(tooltip)
+        # Fokus bleibt in der Tabelle, damit die Tastenkürzel weiter greifen
+        spin.setFocusPolicy(Qt.ClickFocus)
+        return spin
+
+    def roll_changed(self, _value=None):
+        """Vor-/Nachlauf speichern und den Spektrogramm-Kontext anpassen."""
+
+        pre = self.pre_roll_spin.value()
+        post = self.post_roll_spin.value()
+        self.settings.setValue("playback_pre_roll", pre)
+        self.settings.setValue("playback_post_roll", post)
+        self.spectrogram.set_context(pre, post)
 
     def loop_toggled(self, checked):
 

@@ -97,6 +97,26 @@ def test_spectrogram_and_playback(bp, player, examples):
     assert (player.audio.start_offset, player.audio.end_offset) == (28.0, data.excerpt_end)
 
 
+def test_pre_and_post_roll(bp, player, examples):
+    load_motte1(player, examples)
+    row = rows_with_wav(bp, player, "Waldkauz")[0]
+
+    player.pre_roll_spin.setValue(2.0)
+    player.post_roll_spin.setValue(1.5)
+    show_row(player, row)
+
+    # Wiedergabe von 2 s vor bis 1,5 s nach dem Segment (27–30 s)
+    assert (player.audio.start_offset, player.audio.end_offset) == (25.0, 31.5)
+
+    # Spektrogramm zeigt den ganzen abgespielten Bereich
+    data = player.spectrogram.data
+    assert data.excerpt_start <= 25.0 and data.excerpt_end >= 31.5
+
+    # Werte werden gespeichert
+    assert player.settings.value("playback_pre_roll", type=float) == 2.0
+    assert player.settings.value("playback_post_roll", type=float) == 1.5
+
+
 @pytest.mark.parametrize("frequency, expected_top", [(4000, 4000), (24000, 24000), (0, 48000)])
 def test_max_frequency(bp, player, examples, frequency, expected_top):
     load_motte1(player, examples)
