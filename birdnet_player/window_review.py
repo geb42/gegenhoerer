@@ -10,6 +10,7 @@ from PyQt5.QtWidgets import (
     QLabel,
     QMenu,
     QMessageBox,
+    QProgressBar,
     QPushButton,
     QShortcut,
 )
@@ -33,6 +34,7 @@ from .review import (
     apply_reviews,
     build_review_table,
     read_review_file,
+    review_progress,
     write_review_file,
 )
 
@@ -142,7 +144,37 @@ class ReviewMixin:
         self.review_summary_label = QLabel("")
         review_layout.addWidget(self.review_summary_label)
 
+        # Fortschritt der Prüfung (alle geöffneten Erkennungen)
+        self.review_progress_bar = QProgressBar()
+        self.review_progress_bar.setRange(0, 100)
+        self.review_progress_bar.setTextVisible(False)
+        self.review_progress_bar.setFixedWidth(100)
+        self.review_progress_bar.setFixedHeight(10)
+        self.review_progress_bar.setVisible(False)
+        review_layout.addWidget(self.review_progress_bar)
+
         main_layout.addLayout(review_layout)
+
+        # Angezeigte Zeilen geändert (Filter, Sortierung): Stand neu
+        # berechnen, gebündelt – beim Filtern kommen viele Signale
+        self._summary_timer = QTimer(self)
+        self._summary_timer.setSingleShot(True)
+        self._summary_timer.setInterval(0)
+        self._summary_timer.timeout.connect(self.update_review_summary)
+
+        self._shown_rows = None  # Zwischenspeicher: angezeigte Zeilen (Quelle)
+
+        for signal in (
+            self.proxy_model.rowsInserted,
+            self.proxy_model.rowsRemoved,
+            self.proxy_model.modelReset,
+            self.proxy_model.layoutChanged,
+        ):
+            signal.connect(self._shown_rows_changed)
+
+    def _shown_rows_changed(self, *_args):
+        self._shown_rows = None
+        self._summary_timer.start()
 
     # --------------------------------------------------------
     # Prüfung: laden / speichern
@@ -232,22 +264,58 @@ class ReviewMixin:
     def review_save_failed(self):
         return any(source.save_failed for source in self.sources)
 
+    def shown_review_statuses(self):
+        """
+        Prüfstatus der angezeigten Zeilen und deren Art, falls es nur eine
+        ist (korrigierte Art, sonst BirdNET-Art); (None, None), wenn die
+        Tabelle zu einer anderen Datenbasis gehört.
+        """
+
+        model = self.proxy_model.sourceModel()
+
+        if model is None or model.rowCount() != len(self.df):
+            return None, None
+
+        # Alles angezeigt: kein Zusatz (und nichts umzurechnen)
+        if self.proxy_model.rowCount() == len(self.df):
+            return None, None
+
+        # Nach jeder Prüfung gebraucht: die Zuordnung der angezeigten Zeilen
+        # nur neu bestimmen, wenn sich Filter oder Sortierung geändert haben
+        if self._shown_rows is None or len(self._shown_rows) != self.proxy_model.rowCount():
+            self._shown_rows = [
+                self.proxy_model.mapToSource(self.proxy_model.index(row, 0)).row()
+                for row in range(self.proxy_model.rowCount())
+            ]
+
+        rows = self._shown_rows
+        shown = self.df[REVIEW_COLUMN].iloc[rows]
+
+        species = (
+            self.df[CORRECTED_COLUMN].iloc[rows].fillna("").astype(str).str.strip()
+        )
+        species = species.where(
+            species != "", self.df["Common name"].iloc[rows].fillna("").astype(str)
+        )
+        names = set(species) - {""}
+
+        return shown, (names.pop() if len(names) == 1 else None)
+
     def update_review_summary(self):
 
         if self.df.empty:
             self.review_summary_label.setText("")
             self.review_summary_label.setToolTip("")
+            self.review_progress_bar.setVisible(False)
             return
 
         status = self.df[REVIEW_COLUMN]
-        counts = status.value_counts()
+        shown, species = self.shown_review_statuses()
+        text, percent = review_progress(status, shown, species)
 
-        text = (
-            f"Geprüft: {int((status != STATUS_NONE).sum())} von {len(status)}"
-            f"   ✔ {counts.get(STATUS_CONFIRMED, 0)}"
-            f"   ✘ {counts.get(STATUS_REJECTED, 0)}"
-            f"   ? {counts.get(STATUS_UNCERTAIN, 0)}"
-        )
+        self.review_progress_bar.setValue(percent)
+        self.review_progress_bar.setVisible(True)
+        self.review_progress_bar.setToolTip(f"{percent} % geprüft")
 
         unreadable = [source for source in self.sources if not source.review_path]
         failed = [source for source in self.sources if source.save_failed]

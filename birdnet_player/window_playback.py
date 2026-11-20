@@ -16,9 +16,17 @@ from PyQt5.QtWidgets import (
     QMessageBox,
     QPushButton,
     QShortcut,
+    QSpinBox,
     QTableView,
 )
 
+from .audio import (
+    FILTER_DEFAULT_LOW_HZ,
+    FILTER_MAX_LOW_HZ,
+    GAIN_MAX_DB,
+    PLAYBACK_SPEEDS,
+    PlaybackEffects,
+)
 from .constants import (
     PLAY_TEXT_IDLE,
     PLAY_TEXT_LOOP,
@@ -156,6 +164,124 @@ class PlaybackMixin:
         audio_layout.addWidget(self.denoise_checkbox)
         audio_layout.addStretch()
         main_layout.addLayout(audio_layout)
+
+    def build_listening_row(self, main_layout):
+        """Zeile „Abhören“: Verstärkung, Bandpass und Tempo."""
+
+        layout = QHBoxLayout()
+
+        self.gain_spin = QSpinBox()
+        self.gain_spin.setRange(0, GAIN_MAX_DB)
+        self.gain_spin.setSingleStep(3)
+        self.gain_spin.setPrefix("+")
+        self.gain_spin.setSuffix(" dB")
+        self.gain_spin.setToolTip(
+            "Leise Rufe lauter abhören, z. B. weit entfernte Käuze.\n"
+            "Laute Stellen werden sanft begrenzt statt zu übersteuern.\n"
+            "Gilt auch für den Referenzruf; Spektrogramm und Export bleiben unverändert."
+        )
+
+        self.filter_checkbox = QCheckBox("Filter")
+        self.filter_checkbox.setToolTip(
+            "Beim Abhören nur den Frequenzbereich durchlassen, den das\n"
+            "Spektrogramm zeigt: unten ab der eingestellten Grenze (gegen\n"
+            "Wind und Verkehr), oben bis zur Grenze „bis …“ des Spektrogramms."
+        )
+
+        self.filter_low_spin = QSpinBox()
+        self.filter_low_spin.setRange(0, FILTER_MAX_LOW_HZ)
+        self.filter_low_spin.setSingleStep(50)
+        self.filter_low_spin.setPrefix("ab ")
+        self.filter_low_spin.setSuffix(" Hz")
+        self.filter_low_spin.setToolTip(
+            "Untere Grenze des Filters (Hochpass); 0 = nur obere Grenze.\n"
+            "Für Eulen z. B. 300 Hz, der Waldkauz ruft um 0,8–1 kHz."
+        )
+
+        self.filter_high_label = QLabel("")
+        self.filter_high_label.setStyleSheet("color: gray;")
+
+        self.speed_combo = QComboBox()
+        for label, speed in PLAYBACK_SPEEDS:
+            self.speed_combo.addItem(label, speed)
+        self.speed_combo.setToolTip(
+            "Langsamer abspielen: schnelle Strophen und Triller werden\n"
+            "leichter erkennbar. Die Tonhöhe sinkt mit (Zeitdehnung), bei\n"
+            "96-kHz-Aufnahmen werden so auch Ultraschall-Anteile hörbar\n"
+            "(¼×: 40 kHz → 10 kHz). Das Spektrogramm zeigt die Originalfrequenzen."
+        )
+
+        # Fokus bleibt in der Tabelle, damit die Tastenkürzel weiter greifen
+        for widget in (self.filter_checkbox, self.speed_combo):
+            widget.setFocusPolicy(Qt.NoFocus)
+        for widget in (self.gain_spin, self.filter_low_spin):
+            widget.setFocusPolicy(Qt.ClickFocus)
+
+        layout.addWidget(QLabel("Abhören:"))
+        layout.addWidget(QLabel("Verstärkung"))
+        layout.addWidget(self.gain_spin)
+        layout.addSpacing(12)
+        layout.addWidget(self.filter_checkbox)
+        layout.addWidget(self.filter_low_spin)
+        layout.addWidget(self.filter_high_label)
+        layout.addSpacing(12)
+        layout.addWidget(QLabel("Tempo"))
+        layout.addWidget(self.speed_combo)
+        layout.addStretch()
+        main_layout.addLayout(layout)
+
+    def playback_effects(self):
+        """Einstellungen der Zeile „Abhören“ für die Wiedergabe."""
+
+        filtered = self.filter_checkbox.isChecked()
+
+        return PlaybackEffects(
+            gain_db=float(self.gain_spin.value()),
+            low_hz=float(self.filter_low_spin.value()) if filtered else 0.0,
+            high_hz=float(self.max_frequency_combo.currentData() or 0) if filtered else 0.0,
+            speed=float(self.speed_combo.currentData() or 1.0),
+        )
+
+    def effects_changed(self, _value=None):
+        """Abhör-Einstellungen übernehmen (auch während der Wiedergabe) und speichern."""
+
+        high = self.max_frequency_combo.currentData() or 0
+        self.filter_high_label.setText(
+            f"bis {high / 1000:g} kHz".replace(".", ",") if high else "bis Ende"
+        )
+        self.filter_low_spin.setEnabled(self.filter_checkbox.isChecked())
+        self.filter_high_label.setEnabled(self.filter_checkbox.isChecked())
+
+        effects = self.playback_effects()
+        self.audio.set_effects(effects)
+        self.reference_audio.set_effects(effects)
+
+        self.settings.setValue("playback_gain_db", self.gain_spin.value())
+        self.settings.setValue("playback_filter", self.filter_checkbox.isChecked())
+        self.settings.setValue("playback_filter_low_hz", self.filter_low_spin.value())
+        self.settings.setValue("playback_speed", self.speed_combo.currentData())
+
+    def restore_listening_settings(self):
+        """Gespeicherte Abhör-Einstellungen übernehmen."""
+
+        self.gain_spin.setValue(self.settings.value("playback_gain_db", 0, type=int))
+        self.filter_checkbox.setChecked(
+            self.settings.value("playback_filter", False, type=bool)
+        )
+        self.filter_low_spin.setValue(
+            self.settings.value("playback_filter_low_hz", FILTER_DEFAULT_LOW_HZ, type=int)
+        )
+        index = self.speed_combo.findData(
+            self.settings.value("playback_speed", 1.0, type=float)
+        )
+        self.speed_combo.setCurrentIndex(max(index, 0))
+        self._listening_ready = True
+        self.effects_changed()
+
+        self.gain_spin.valueChanged.connect(self.effects_changed)
+        self.filter_checkbox.toggled.connect(self.effects_changed)
+        self.filter_low_spin.valueChanged.connect(self.effects_changed)
+        self.speed_combo.currentIndexChanged.connect(self.effects_changed)
 
     # --------------------------------------------------------
     # Wiedergabe
@@ -459,6 +585,10 @@ class PlaybackMixin:
         frequency = self.max_frequency_combo.currentData()
         self.spectrogram.set_max_frequency(frequency)
         self.settings.setValue("spectrogram_max_frequency", frequency)
+
+        # Die obere Grenze des Filters ist die des Spektrogramms
+        if getattr(self, "_listening_ready", False):
+            self.effects_changed()
 
     # --------------------------------------------------------
     # Link zur Datei (Finder / Explorer / Dateimanager)

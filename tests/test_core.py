@@ -858,3 +858,131 @@ def test_export_confidence_range_and_best_per_species(bp, sample):
         sample, ["Waldkauz"], 0.0, False, top_n=1, max_confidence=0.45,
     )
     assert list(rows) == [2]
+
+
+# Filter nach Recorder, Nacht und Zeitfenster
+# ------------------------------------------------------------
+
+def filter_frame(bp):
+    """Vier Erkennungen: zwei Recorder, zwei Nächte, Sonnenbezug teils bekannt."""
+
+    return pd.DataFrame({
+        "File datetime": pd.to_datetime([
+            "2026-02-27 18:00", "2026-02-27 23:30", "2026-02-28 06:50", "2026-02-28 20:10",
+        ]),
+        "Start (s)": [0.0, 30.0, 0.0, 0.0],
+        bp.RECORDER_COLUMN: ["MOTTE1", "MOTTE2", "MOTTE1", "MOTTE1"],
+        bp.SUN_AFTER_SUNSET_COLUMN: [-20.0, 310.0, 1070.0, np.nan],
+        bp.SUN_BEFORE_SUNRISE_COLUMN: [790.0, 460.0, 0.0, np.nan],
+    })
+
+
+def test_row_filter_recorder_and_night(bp):
+    df = filter_frame(bp)
+
+    assert bp.row_filter_mask(df) is None
+    assert list(bp.row_filter_mask(df, recorder="MOTTE1")) == [True, False, True, True]
+
+    # Nacht von 12 bis 12 Uhr: 06:50 am 28. gehört zur Nacht des 27.
+    nights = bp.night_choices(df)
+    assert nights == [(pd.Timestamp("2026-02-27"), 3), (pd.Timestamp("2026-02-28"), 1)]
+    assert bp.night_label(nights[0][0]) == "Fr 27.02.2026"
+    assert list(bp.row_filter_mask(df, night="2026-02-27")) == [True, True, True, False]
+    assert list(bp.row_filter_mask(df, recorder="MOTTE1", night="2026-02-27")) == [
+        True, False, True, False,
+    ]
+
+    assert bp.recorder_choices(df) == [("MOTTE1", 3), ("MOTTE2", 1)]
+
+
+def test_time_filter_sun_and_clock(bp):
+    df = filter_frame(bp)
+
+    # Nacht: nach Untergang und vor Aufgang (Grenzen eingeschlossen)
+    assert list(bp.time_mask(df, bp.TIME_FILTER_NIGHT)) == [False, True, True, False]
+
+    # 30 min vor bis 2 h nach Sonnenuntergang
+    assert list(bp.time_mask(df, bp.TIME_FILTER_SUNSET, -30, 120)) == [True, False, False, False]
+
+    # um Sonnenaufgang: Minuten relativ, negativ = davor
+    assert list(bp.time_mask(df, bp.TIME_FILTER_SUNRISE, -60, 30)) == [False, False, True, False]
+
+    # Uhrzeit über Mitternacht: 20:00 bis 06:00 (Ende ausgeschlossen)
+    clock = bp.time_mask(df, bp.TIME_FILTER_CLOCK, 20 * 60, 6 * 60)
+    assert list(clock) == [False, True, False, True]
+    assert list(bp.time_mask(df, bp.TIME_FILTER_CLOCK, 18 * 60, 19 * 60)) == [True, False, False, False]
+
+    # Ohne Sonnenbezug (Standort fehlt) fällt die Erkennung heraus
+    assert not bp.time_mask(df, bp.TIME_FILTER_NIGHT)[3]
+    assert bp.has_sun_times(df)
+    assert not bp.has_sun_times(df.assign(**{bp.SUN_AFTER_SUNSET_COLUMN: np.nan}))
+
+
+# Fortschritt der Prüfung
+# ------------------------------------------------------------
+
+def test_review_progress_text(bp):
+    statuses = [bp.STATUS_CONFIRMED, bp.STATUS_REJECTED, bp.STATUS_NONE, bp.STATUS_UNCERTAIN] * 500
+
+    text, percent = bp.review_progress(statuses)
+    assert percent == 75
+    assert text.startswith("Geprüft: 1 500 von 2 000 (75 %)")
+    assert "✔ 500" in text and "✘ 500" in text and "? 500" in text
+    assert "angezeigt" not in text
+
+    # Gefiltert: Stand der angezeigten, mit Art, wenn es nur eine ist
+    text, _ = bp.review_progress(statuses, [bp.STATUS_CONFIRMED] * 7, "Waldkauz")
+    assert text.endswith("· Waldkauz: 7 von 7 geprüft")
+
+    text, _ = bp.review_progress(statuses, [bp.STATUS_NONE, bp.STATUS_CONFIRMED])
+    assert text.endswith("· angezeigt: 1 von 2 geprüft")
+
+    # 100 % erst, wenn wirklich alles geprüft ist
+    assert bp.review_percent(1999, 2000) == 99
+    assert bp.review_percent(2000, 2000) == 100
+    assert bp.review_percent(0, 0) == 0
+
+
+# Abhören: Filter und Begrenzer
+# ------------------------------------------------------------
+
+def test_bandpass_taps(bp):
+    rate = 48000
+    taps = bp.bandpass_taps(300, 4000, rate)
+    response = np.abs(np.fft.rfft(taps, 1 << 16))
+    freqs = np.fft.rfftfreq(1 << 16, 1 / rate)
+
+    def gain(frequency):
+        return response[np.argmin(np.abs(freqs - frequency))]
+
+    assert len(taps) % 2 == 1
+    assert gain(1000) == pytest.approx(1.0, abs=0.01)
+    assert gain(50) < 0.01
+    assert gain(8000) < 0.01
+
+    # Nur Hochpass / nur Tiefpass; nichts zu filtern
+    assert bp.bandpass_taps(300, 0, rate) is not None
+    assert bp.bandpass_taps(0, 4000, rate) is not None
+    assert bp.bandpass_taps(0, 0, rate) is None
+    assert bp.bandpass_taps(0, 30000, rate) is None  # über der halben Abtastrate
+    assert bp.bandpass_taps(5000, 4000, rate) is None
+
+
+def test_soft_limit(bp):
+    samples = np.array([0.1, -0.5, 0.8, 1.5, -3.0])
+    limited = bp.soft_limit(samples)
+
+    assert list(limited[:3]) == [0.1, -0.5, 0.8]
+    assert 0.8 < limited[3] < 1.0
+    assert -1.0 < limited[4] < limited[3] * -1 + 0.01
+    assert np.all(np.abs(limited) <= 1.0)
+
+
+def test_playback_effects_same_stream(bp):
+    plain = bp.PlaybackEffects()
+
+    assert not plain.active()
+    assert bp.PlaybackEffects(gain_db=12).same_stream(plain)
+    assert not bp.PlaybackEffects(speed=0.5).same_stream(plain)
+    assert not bp.PlaybackEffects(low_hz=300).same_stream(plain)
+    assert bp.PlaybackEffects(high_hz=4000).filter_active()

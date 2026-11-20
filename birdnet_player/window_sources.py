@@ -447,6 +447,7 @@ class SourcesMixin:
 
         self.update_column_visibility()
         self.apply_plausibility()
+        self.update_filter_choices()
 
     def top_filter_changed(self, _index=None):
         """Nur die besten N je Art: dann nach Art sortieren, beste zuerst."""

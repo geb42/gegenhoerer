@@ -6,6 +6,7 @@ Die Module nach Thema (jedes importiert nur, was es braucht):
     system              Plattform, Emoji-Schrift, Dateimanager
     constants           Spalten, Prüfstatus, Tasten, Wiedergabe-Knöpfe
     helpers             Ordnernamen, deutsche Sortierung, Rufzeiten
+    filters             Tabellenfilter: Recorder, Nacht, Zeitfenster
     csv_import          BirdNET-, BTO- und Excel-CSVs lesen, AudioMoth-Zeiten
     wav_files           WAV-Dateien suchen und zuordnen
     location            Standorte, Koordinaten, Sonnenauf- und -untergang
@@ -44,6 +45,7 @@ from .review import *  # noqa: E402,F401,F403
 from .spectrogram import *  # noqa: E402,F401,F403
 from .reference import *  # noqa: E402,F401,F403
 from .summary import *  # noqa: E402,F401,F403
+from .filters import *  # noqa: E402,F401,F403
 from .table import *  # noqa: E402,F401,F403
 from .audio import *  # noqa: E402,F401,F403
 from .spectrogram_widget import *  # noqa: E402,F401,F403

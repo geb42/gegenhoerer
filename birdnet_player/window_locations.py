@@ -68,6 +68,7 @@ class LocationMixin:
         model = self.proxy_model.sourceModel()
         if model is not None and model.rowCount() == len(self.df):
             model.set_column(self.df.columns.get_loc(RECORDER_COLUMN), recorders)
+            self.update_filter_choices()
 
     def recorder_names(self):
         """Recorder der geöffneten CSVs in Tabellenreihenfolge."""
@@ -107,6 +108,7 @@ class LocationMixin:
             for column in [SUN_COLUMN] + SUN_COLUMNS:
                 model.set_column(self.df.columns.get_loc(column), self.df[column])
             self.update_column_visibility()
+            self.apply_row_filters()
 
     def location_note(self):
         """Hinweis für die Statuszeile, wenn Standorte fehlen."""
