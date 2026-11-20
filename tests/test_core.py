@@ -989,6 +989,59 @@ def test_playback_effects_same_stream(bp):
 
 
 # ------------------------------------------------------------
+# Störabstand dB(ISO/ITU), Qualitätsvorschlag A–E
+# ------------------------------------------------------------
+
+def test_wsnr_weighting_curves(bp):
+    f = np.array([1000.0, 6300.0, 100.0])
+    iso = bp.iso226_weighting_db(f)
+    itu = bp.itu468_weighting_db(f)
+    assert abs(iso[0]) < 0.1
+    assert iso[2] < -8           # tiefe Töne hört man schwächer
+    assert abs(itu[0]) < 0.1
+    assert abs(itu[1] - 12.2) < 0.2
+
+
+def test_wsnr_tone_in_noise(bp):
+    rate = 48000
+    rng = np.random.default_rng(1)
+    t = np.arange(10 * rate) / rate
+    noise = rng.normal(0, 1e-5, len(t))
+    tone = np.where((t >= 4) & (t < 6), 0.5 * np.sin(2 * np.pi * 2000 * t), 0.0)
+
+    loud = bp.weighted_snr(noise + tone, rate, (4, 6))
+    quiet = bp.weighted_snr(noise + tone / 100, rate, (4, 6))
+
+    # deutlich über dem Rauschen: 40 dB leiser -> 40 dB weniger
+    assert abs((loud - quiet) - 40) < 1
+    assert bp.quality_from_snr(loud) == "A"
+    # Ohne Ton im Signalbereich: nur Rauschspitzen, deutlich schlechter
+    assert bp.weighted_snr(noise + tone, rate, (0, 3)) < quiet
+
+
+def test_wsnr_grades(bp):
+    assert [bp.quality_from_snr(v) for v in (60, 50, 49.9, 35, 20, 5, 4.9, -8)] == [
+        "A", "A", "B", "B", "C", "D", "E", "E",
+    ]
+
+
+def test_wsnr_errors(bp):
+    with pytest.raises(bp.WeightedSnrError):
+        bp.weighted_snr(np.zeros(48000), 48000)
+    with pytest.raises(bp.WeightedSnrError):
+        bp.weighted_snr(np.ones(100), 48000)
+    with pytest.raises(bp.WeightedSnrError):
+        bp.wav_weighted_snr("/gibt/es/nicht.wav")
+
+
+@pytest.mark.skipif(not os.path.exists(WALDKAUZ_WAV), reason="testdata fehlt")
+def test_wsnr_waldkauz_testdata(bp):
+    snr = bp.wav_weighted_snr(WALDKAUZ_WAV, 27.0, 30.0)
+    assert 15 < snr < 40
+    assert bp.quality_from_snr(snr) == "C"
+
+
+# ------------------------------------------------------------
 # xeno-canto-Batch
 # ------------------------------------------------------------
 
