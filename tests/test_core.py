@@ -129,6 +129,26 @@ def test_review_mask_keeps_confirmed_below_min_confidence(bp, sample):
     assert mask.tolist() == [False, True, True, True, False]
 
 
+def test_review_mask_confidence_range(bp, sample):
+    _species, status = bp.effective_detections(sample, use_corrected=False)
+    mask = bp.review_mask(sample, status, bp.DEFAULT_STATUSES, 0.3, 0.45)
+
+    # nur ungeprüft 0,40 im Bereich; Amsel 0,50 darüber; bestätigt bleibt drin
+    assert mask.tolist() == [False, True, True, False, False]
+
+    # Grenzen eingeschlossen
+    mask = bp.review_mask(sample, status, bp.DEFAULT_STATUSES, 0.4, 0.5)
+    assert mask.tolist() == [False, True, True, True, False]
+
+
+def test_export_plan_max_confidence(bp, sample):
+    rows, _copies, _targets = bp.build_export_plan(
+        sample, ["Waldkauz", "Amsel"], 0.0, False,
+        statuses=bp.DEFAULT_STATUSES, max_confidence=0.45,
+    )
+    assert list(rows) == [1, 2]
+
+
 def test_export_plan_respects_review(bp, sample):
     rows, copies, targets = bp.build_export_plan(
         sample, ["Waldkauz"], 0.0, per_species_folders=True,
@@ -319,6 +339,10 @@ def test_species_summary_options(bp, timed):
     summary = bp.species_summary(timed, min_confidence=0.45)
     assert summary_row(summary, "Waldkauz")["Erkennungen"] == 1
     assert summary_row(summary, "Amsel")["Erkennungen"] == 1
+
+    # Obergrenze: Amsel (0,50) fällt raus, bestätigter Waldkauz zählt weiter
+    summary = bp.species_summary(timed, max_confidence=0.45)
+    assert summary_row(summary, "Amsel")["Erkennungen"] == 0
 
     # Motor: nur „falsch“ -> verworfen, nie als unplausibel markiert
     summary = bp.species_summary(timed, hide_non_species=False, allowed=set())

@@ -821,3 +821,46 @@ def test_confidence_range_filter(bp, player, examples):
     player.confidence_min_spin.setValue(0.0)
     player.confidence_max_spin.setValue(1.0)
     assert shown() == len(player.df)
+
+
+def test_chart_confidence_range(bp, player, examples, tmp_path):
+    from PyQt5.QtCore import QSettings
+
+    load_motte1(player, examples)
+    df = player.df
+
+    settings = bp.ChartSettings()
+    settings.min_confidence = 0.3
+    settings.max_confidence = 0.5
+    data = bp.chart_detections(df, settings)
+
+    confidence = df["Confidence"].fillna(0)
+    counted = (confidence >= 0.3) & (confidence <= 0.5) & (df["Common name"] != "")
+    assert len(data) <= int(counted.sum())
+    assert len(data) < len(bp.chart_detections(df, bp.ChartSettings()))
+
+    # Obergrenze wird gespeichert und wieder geladen
+    qsettings = QSettings(str(tmp_path / "chart.ini"), QSettings.IniFormat)
+    settings.save(qsettings)
+    loaded = bp.ChartSettings.load(qsettings)
+    assert loaded.max_confidence == pytest.approx(0.5)
+
+
+def test_confidence_range_in_dialogs(bp, player, examples):
+    load_motte1(player, examples)
+
+    settings = bp.ChartSettings()
+    settings.min_confidence = 0.2
+    settings.max_confidence = 0.6
+    dialog = bp.ChartSettingsDialog(["Waldkauz", "Amsel"], settings, player)
+    assert dialog.confidence_range.range() == pytest.approx((0.2, 0.6))
+    dialog.confidence_range.max_spin.setValue(0.8)
+    assert dialog.chart_settings().max_confidence == pytest.approx(0.8)
+
+    # Artenübersicht: Obergrenze wirkt auf die Zählung
+    player.show_summary()
+    window = player.summary_window
+    full = window.summary()["Erkennungen"].sum()
+    window.confidence_range.set_range(0.0, 0.3)
+    assert window.summary()["Erkennungen"].sum() < full
+    window.confidence_range.set_range(0.0, 1.0)
