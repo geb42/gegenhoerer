@@ -8,7 +8,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from conftest import TESTDATA
+from conftest import TESTDATA, patch_everywhere
 
 WALDKAUZ_WAV = os.path.join(
     TESTDATA, "MOTTE1", "20260227", "24E1440163FA459B_20260227_190100.WAV"
@@ -709,10 +709,10 @@ def test_wav_index_skips_hidden_and_system_folders(bp, tmp_path):
 
 
 def test_emoji_labels_without_emoji_font(bp, monkeypatch):
-    monkeypatch.setattr(bp, "_emoji_font_available", False)
+    monkeypatch.setattr(bp.system, "_emoji_font_available", False)
     assert bp.with_emoji("📍", "Standort …") == "Standort …"
 
-    monkeypatch.setattr(bp, "_emoji_font_available", True)
+    monkeypatch.setattr(bp.system, "_emoji_font_available", True)
     assert bp.with_emoji("📍", "Standort …") == "📍 Standort …"
 
 
@@ -772,7 +772,7 @@ def test_convert_falls_back_to_program(bp, tmp_path, monkeypatch):
 def test_convert_without_any_decoder(bp, tmp_path, monkeypatch):
     source = tmp_path / "XC3.mp3"
     source.write_bytes(b"egal")
-    monkeypatch.setattr(bp, "soundfile", None)
+    patch_everywhere(monkeypatch, "soundfile", None)
     monkeypatch.setattr(bp.shutil, "which", lambda name: None)
 
     with pytest.raises(bp.ReferenceLoadError, match="soundfile"):

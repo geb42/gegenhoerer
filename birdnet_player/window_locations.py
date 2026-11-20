@@ -1,0 +1,217 @@
+"""Recorder, Standorte und Sonnenzeiten im Hauptfenster."""
+
+import os
+
+import pandas as pd
+from PyQt5.QtWidgets import QDialog, QMessageBox
+
+from .constants import RECORDER_COLUMN
+from .csv_import import audiomoth_timezone, recorder_name
+from .helpers import detection_times
+from .location import (
+    DEFAULT_FILE_TIMEZONE,
+    SUN_COLUMN,
+    SUN_COLUMNS,
+    location_file_path,
+    read_location_file,
+    sun_columns,
+    write_location_file,
+)
+from .location_dialog import LocationDialog
+from .system import with_emoji
+from .wav_files import file_missing
+
+
+class LocationMixin:
+    """
+    Recorder, Standorte und Sonnenzeiten im Hauptfenster.
+
+    Teil von BirdNETPlayer (main_window.py); nutzt dessen Widgets und
+    Methoden über self.
+    """
+
+    # --------------------------------------------------------
+    # Standort der Recorder, Sonnenauf- und -untergang
+    # --------------------------------------------------------
+
+    def update_recorders(self):
+        """
+        Recorder je Erkennung: Ordnername über den Tagesordnern aus dem Pfad
+        in der CSV (bleibt beim Verschieben der WAVs gleich), sonst aus dem
+        gefundenen Pfad, sonst der Name der CSV.
+        """
+
+        if self.df.empty:
+            return
+
+        recorders = []
+
+        for row, (key, path) in enumerate(zip(self.review_keys, self.df["File"])):
+
+            source = self.source_of_row(row)
+            name = ""
+
+            # Exportierter Datensatz: Recorder steht als Spalte in der CSV
+            if source is not None and RECORDER_COLUMN in source.raw.columns:
+                value = source.raw[RECORDER_COLUMN].iat[row - source.start]
+                name = "" if pd.isna(value) else str(value).strip()
+
+            name = name or recorder_name(key[0]) or recorder_name(path)
+
+            if not name:
+                name = source.name if source else ""
+
+            recorders.append(name)
+
+        self.df[RECORDER_COLUMN] = recorders
+
+        model = self.proxy_model.sourceModel()
+        if model is not None and model.rowCount() == len(self.df):
+            model.set_column(self.df.columns.get_loc(RECORDER_COLUMN), recorders)
+
+    def recorder_names(self):
+        """Recorder der geöffneten CSVs in Tabellenreihenfolge."""
+
+        if self.df.empty:
+            return []
+
+        return list(dict.fromkeys(self.df[RECORDER_COLUMN]))
+
+    def guess_file_timezone(self, recorder):
+        """Zeitzone der Dateinamen aus dem WAV-Kommentar (AudioMoth), sonst UTC."""
+
+        files = self.df.loc[self.df[RECORDER_COLUMN] == recorder, "File"]
+
+        for filename in files.drop_duplicates().head(20):
+            if not file_missing(filename):
+                timezone = audiomoth_timezone(filename)
+                if timezone:
+                    return timezone
+
+        return DEFAULT_FILE_TIMEZONE
+
+    def update_sun_columns(self, refresh_model=True):
+        """Sonnenbezug aller Erkennungen neu berechnen (nach Standortänderung)."""
+
+        if self.df.empty:
+            return
+
+        sun = sun_columns(detection_times(self.df), self.df[RECORDER_COLUMN], self.locations)
+
+        for column in [SUN_COLUMN] + SUN_COLUMNS:
+            self.df[column] = sun[column].values
+
+        model = self.proxy_model.sourceModel()
+
+        if refresh_model and model is not None and model.rowCount() == len(self.df):
+            for column in [SUN_COLUMN] + SUN_COLUMNS:
+                model.set_column(self.df.columns.get_loc(column), self.df[column])
+            self.update_column_visibility()
+
+    def location_note(self):
+        """Hinweis für die Statuszeile, wenn Standorte fehlen."""
+
+        recorders = self.recorder_names()
+        missing = [r for r in recorders if r not in self.locations]
+
+        if not recorders or not missing:
+            return ""
+
+        if len(missing) == len(recorders):
+            return f" Für Sonnenauf- und -untergang „{with_emoji('📍', 'Standort …')}“ festlegen."
+
+        return " Ohne Standort: " + ", ".join(missing) + "."
+
+    def save_locations(self):
+        """Standorte in die Standortdatei jeder CSV schreiben (nur ihre Recorder)."""
+
+        errors = []
+
+        for source in self.sources:
+
+            if not source.location_ok:
+                continue
+
+            recorders = set(self.df[RECORDER_COLUMN].iloc[source.start:source.stop])
+            path = location_file_path(source.path)
+
+            # Einträge für andere Recorder (z. B. aus früheren Analysen) behalten
+            try:
+                stored = read_location_file(path)
+            except (OSError, ValueError):
+                stored = {}
+
+            for recorder in recorders:
+                if recorder in self.locations:
+                    stored[recorder] = self.locations[recorder]
+                else:
+                    stored.pop(recorder, None)
+
+            try:
+                write_location_file(path, stored)
+            except OSError as e:
+                errors.append(f"{path}\n{e}")
+
+            source.locations = {r: stored[r] for r in recorders if r in stored}
+
+        if errors:
+            QMessageBox.warning(
+                self, "Standort nicht gespeichert",
+                "Die Standorte konnten nicht gespeichert werden:\n\n" + "\n\n".join(errors),
+            )
+
+    def edit_locations(self):
+        """Dialog: Standort je Recorder per Koordinaten oder Klick in die Karte."""
+
+        if self.df.empty:
+            QMessageBox.information(
+                self, "Standort", "Bitte zuerst eine CSV-Datei öffnen."
+            )
+            return
+
+        recorders = self.recorder_names()
+        counts = self.df[RECORDER_COLUMN].value_counts()
+
+        # Aktuelle Erkennung -> deren Recorder vorauswählen
+        current = None
+        index = self.table.currentIndex()
+        if index.isValid():
+            row = self.proxy_model.mapToSource(index).row()
+            current = self.df.at[row, RECORDER_COLUMN]
+
+        dialog = LocationDialog(
+            recorders,
+            {r: int(counts.get(r, 0)) for r in recorders},
+            dict(self.locations),
+            self.guess_file_timezone,
+            self.tile_cache_directory,
+            current=current,
+            parent=self,
+            tile_fetcher=self.tile_fetcher,
+            directory=self.settings.value(
+                "location_file_folder",
+                os.path.dirname(self.csv_path) if self.csv_path else "",
+                type=str,
+            ),
+        )
+
+        accepted = dialog.exec_() == QDialog.Accepted
+
+        if dialog.directory:
+            self.settings.setValue("location_file_folder", dialog.directory)
+
+        if not accepted:
+            return
+
+        self.locations = dialog.locations()
+        self.save_locations()
+        self.update_sun_columns()
+
+        if self.chart_window is not None:
+            self.show_chart()
+
+        located = sum(1 for r in recorders if r in self.locations)
+        self.status_label.setText(
+            f"Standort gespeichert ({located} von {len(recorders)} Recordern)."
+            + self.location_note()
+        )

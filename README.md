@@ -602,6 +602,52 @@ Abbildungen in bezahlten Gutachten oder anderen kommerziellen Veröffentlichunge
 gilt das NC-Verbot dagegen. Laut xeno-canto-FAQ fragt man in diesem Fall
 die aufnehmende Person. Der PNG-Export enthält deshalb keine Referenz.
 
+## Aufbau des Codes
+
+Gestartet wird weiterhin mit `python birdnet_qt_player.py`; die Datei ruft
+nur noch `main()` auf. Der Programmcode liegt im Paket `birdnet_player/`,
+ein Modul je Thema. Jedes Modul importiert nur, was es selbst braucht; die
+Abhängigkeiten laufen von oben nach unten (keine Zyklen).
+
+| Modul                   | Inhalt                                                        |
+|-------------------------|---------------------------------------------------------------|
+| `system.py`             | Plattform, QtMultimedia, Emoji-Schrift, Dateimanager          |
+| `constants.py`          | Spalten, Prüfstatus, Tasten, Wiedergabe-Knöpfe                |
+| `helpers.py`            | Ordnernamen, deutsche Sortierung, Rufzeiten                   |
+| `csv_import.py`         | BirdNET-, BTO- und Excel-CSVs lesen, AudioMoth-Zeiten, Artnamen |
+| `wav_files.py`          | WAV-Dateien suchen und zuordnen                               |
+| `location.py`           | Standorte, Koordinaten, Sonnenauf- und -untergang             |
+| `review.py`             | Prüfdatei, Auswahl nach Prüfstatus                            |
+| `summary.py`            | Artenübersicht und Artenliste (Berechnung)                    |
+| `table.py`              | Datenmodell, Filter, Editoren und Ansicht der Tabelle         |
+| `audio.py`              | Wiedergabe über QtMultimedia, Abspielposition                 |
+| `spectrogram.py`        | Spektrogramm berechnen und zeichnen, PNG-Export               |
+| `reference.py`          | Referenzrufe von xeno-canto, Dialog für den API-Schlüssel     |
+| `spectrogram_widget.py` | Spektrogramm mit Referenz und Overlay unter der Tabelle       |
+| `export.py`             | Datensatz-Export                                              |
+| `chart.py`              | Diagramm-Einstellungen und Diagrammfenster                    |
+| `summary_window.py`     | Dialog Artenliste, Fenster Artenübersicht                     |
+| `location_dialog.py`    | Karte (OpenStreetMap) und Standortdialog                      |
+| `main_window.py`        | Hauptfenster (`BirdNETPlayer`): Aufbau, Schließen, `main()`   |
+
+Das Hauptfenster selbst ist auf Mixin-Klassen verteilt, eine je Aufgabe.
+`BirdNETPlayer` erbt von allen; `init_ui` setzt das Fenster aus den
+Bausteinen `build_…_row` der Mixins zusammen.
+
+| Modul                   | Klasse           | Inhalt                                             |
+|-------------------------|------------------|----------------------------------------------------|
+| `window_sources.py`     | `SourcesMixin`   | CSVs öffnen und laden, Tabelle füllen              |
+| `window_locations.py`   | `LocationMixin`  | Recorder, Standorte, Sonnenzeiten                  |
+| `window_review.py`      | `ReviewMixin`    | Prüf-Buttons und Tasten, Prüfdatei, Sammelbewertung, Rückgängig |
+| `window_wav_folder.py`  | `WavFolderMixin` | fehlende WAV-Dateien suchen, WAV-Ordner            |
+| `window_playback.py`    | `PlaybackMixin`  | Wiedergabe, Vor-/Nachlauf, Spektrogramm-Einstellungen |
+| `window_reference.py`   | `ReferenceMixin` | Referenzruf von xeno-canto                         |
+| `window_analysis.py`    | `AnalysisMixin`  | Diagramm, Artenliste, Artenübersicht               |
+| `window_export.py`      | `ExportMixin`    | Datensatz-Export                                   |
+
+Alle öffentlichen Namen stehen zusätzlich direkt im Paket
+(`birdnet_player.BirdNETPlayer`), so greifen auch die Tests darauf zu.
+
 ## Tests
 
 Die Tests laufen ohne Bildschirm unter macOS, Linux und Windows (auf GitHub

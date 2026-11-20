@@ -1,0 +1,1261 @@
+"""Diagramm: Datenauswahl, Einstellungen und Diagrammfenster."""
+
+import math
+import re
+
+import numpy as np
+import pandas as pd
+import matplotlib.dates as mdates
+from matplotlib import ticker
+from matplotlib.backends.backend_qt5agg import FigureCanvasQTAgg as FigureCanvas
+from matplotlib.collections import LineCollection
+from matplotlib.colors import LinearSegmentedColormap, ListedColormap, LogNorm
+from matplotlib.patches import Patch
+from PyQt5.QtCore import QTimer, Qt, pyqtSignal
+from PyQt5.QtWidgets import (
+    QAction,
+    QCheckBox,
+    QComboBox,
+    QDialog,
+    QFormLayout,
+    QGroupBox,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QListWidget,
+    QListWidgetItem,
+    QMainWindow,
+    QMenu,
+    QMessageBox,
+    QPushButton,
+    QScrollArea,
+    QSpinBox,
+    QToolBar,
+    QVBoxLayout,
+)
+
+from .constants import (
+    CORRECTED_COLUMN,
+    REVIEW_COLORS,
+    REVIEW_COLUMN,
+    REVIEW_DISPLAY,
+    STATUS_CONFIRMED,
+    STATUS_LABELS,
+    STATUS_NONE,
+    STATUS_REJECTED,
+    STATUS_UNCERTAIN,
+)
+from .helpers import detection_times, german_sort_key
+from .location import SUNRISE_COLUMN, SUNSET_COLUMN
+from .review import (
+    DEFAULT_STATUSES,
+    effective_detections,
+    review_mask,
+    statuses_from_text,
+    statuses_to_text,
+)
+from .spectrogram import new_figure, save_figure_png
+from .summary import night_of, scientific_lookup
+from .system import with_emoji
+from .table import ConfidenceRangeWidget
+
+
+# ============================================================
+# Diagramm: Einstellungen und Datenauswahl
+# ============================================================
+
+
+CHART_COLUMNS = [
+    "Common name",
+    "Scientific name",
+    "Confidence",
+    "Start (s)",
+    "File datetime",
+    REVIEW_COLUMN,
+    CORRECTED_COLUMN,
+    SUNSET_COLUMN,
+    SUNRISE_COLUMN,
+]
+
+# Nacht (Sonnenuntergang bis -aufgang) im Diagramm
+NIGHT_SHADE_COLOR = "#dde5f0"
+SUN_LINE_COLOR = "#c26a00"
+
+# Bezugsdatum für die Darstellung „alle Nächte übereinander“
+NIGHT_BASE = pd.Timestamp("2000-01-01")
+
+
+class ChartSettings:
+    """Einstellungen für das Diagramm; werden in QSettings gespeichert."""
+
+    CHART_TYPES = {
+        "timeline": "Rufzeiten je Art",
+        "hours": "Heatmap Art × Stunde (alle Nächte zusammen)",
+        "nights": "Nachweismatrix Art × Nacht",
+    }
+
+    TIME_AXES = {
+        "datetime": "Datum und Uhrzeit",
+        "night": "Uhrzeit – alle Nächte übereinander (12–12 Uhr)",
+    }
+
+    NAME_STYLES = {
+        "common": "deutsch",
+        "both": "deutsch und wissenschaftlich",
+    }
+
+    COLORS = {
+        "status": "nach Prüfstatus",
+        "confidence": "nach Confidence",
+        "single": "einheitlich",
+    }
+
+    SORTS = {
+        "alpha": "alphabetisch",
+        "count": "nach Anzahl der Erkennungen",
+        "time": "nach mittlerer Rufzeit in der Nacht",
+    }
+
+    # Auswahllisten: Attribut → erlaubte Werte
+    CHOICES = {
+        "chart_type": CHART_TYPES,
+        "time_axis": TIME_AXES,
+        "names": NAME_STYLES,
+        "color_by": COLORS,
+        "sort": SORTS,
+    }
+
+    def __init__(self):
+        self.statuses = set(DEFAULT_STATUSES)
+        self.use_corrected = True
+        self.min_confidence = 0.0
+        self.max_confidence = 1.0
+        self.chart_type = "timeline"
+        self.time_axis = "datetime"
+        self.names = "common"
+        self.color_by = "status"
+        self.sort = "alpha"
+        self.min_count = 1
+        self.show_counts = False
+        self.show_sun = True
+        self.title = "BirdNET – Rufaktivität"
+        # Abgewählte Arten bleiben für alle CSV-Dateien abgewählt
+        self.excluded_species = set()
+
+    @classmethod
+    def load(cls, qsettings):
+
+        settings = cls()
+
+        def get(key, kind):
+            key = "chart/" + key
+            if not qsettings.contains(key):
+                return None
+            try:
+                return qsettings.value(key, type=kind)
+            except TypeError:
+                return None
+
+        statuses = statuses_from_text(get("statuses", str))
+
+        if statuses:
+            settings.statuses = statuses
+
+        for attribute, kind in (
+            ("use_corrected", bool),
+            ("min_confidence", float),
+            ("max_confidence", float),
+            ("min_count", int),
+            ("show_counts", bool),
+            ("show_sun", bool),
+            ("title", str),
+        ):
+            value = get(attribute, kind)
+            if value is not None:
+                setattr(settings, attribute, value)
+
+        for attribute, options in cls.CHOICES.items():
+            value = get(attribute, str)
+            if value in options:
+                setattr(settings, attribute, value)
+
+        settings.min_count = max(1, int(settings.min_count))
+
+        excluded = get("excluded_species", str)
+        if excluded:
+            settings.excluded_species = set(excluded.split("\n"))
+
+        return settings
+
+    def save(self, qsettings):
+
+        qsettings.setValue("chart/statuses", statuses_to_text(self.statuses))
+        qsettings.setValue("chart/use_corrected", self.use_corrected)
+        qsettings.setValue("chart/min_confidence", float(self.min_confidence))
+        qsettings.setValue("chart/max_confidence", float(self.max_confidence))
+        for attribute in self.CHOICES:
+            qsettings.setValue("chart/" + attribute, getattr(self, attribute))
+        qsettings.setValue("chart/min_count", int(self.min_count))
+        qsettings.setValue("chart/show_counts", self.show_counts)
+        qsettings.setValue("chart/show_sun", self.show_sun)
+        qsettings.setValue("chart/title", self.title)
+        qsettings.setValue(
+            "chart/excluded_species", "\n".join(sorted(self.excluded_species))
+        )
+
+
+def chart_detections(df, settings):
+    """
+    Erkennungen für das Diagramm nach den Einstellungen auswählen.
+
+    - Korrigierte Art übernehmen: Die Erkennung zählt für die korrigierte Art;
+      eine als „falsch“ markierte Erkennung mit korrigierter Art gilt dabei
+      als bestätigt (die tatsächliche Art wurde ja bestimmt).
+    - Der Confidence-Bereich (von … bis) gilt nicht für bestätigte Erkennungen.
+
+    Rückgabe: DataFrame mit den Spalten "species", "time", "status",
+    "confidence", "sunset" und "sunrise" (Sonnenuntergang und -aufgang der
+    Nacht, NaT ohne Standort).
+    """
+
+    species, status = effective_detections(df, settings.use_corrected)
+    times = detection_times(df)
+
+    mask = (
+        review_mask(
+            df, status, settings.statuses,
+            settings.min_confidence, settings.max_confidence,
+        )
+        & ~species.isin(settings.excluded_species)
+        & (species != "")
+        & times.notna()
+    )
+
+    def sun(column):
+        if column in df.columns:
+            return pd.to_datetime(df[column], errors="coerce")[mask]
+        return pd.Series(pd.NaT, index=df.index)[mask]
+
+    return pd.DataFrame({
+        "species": species[mask],
+        "time": times[mask],
+        "status": status[mask],
+        "confidence": df["Confidence"][mask].astype(float),
+        "sunset": sun(SUNSET_COLUMN),
+        "sunrise": sun(SUNRISE_COLUMN),
+    })
+
+
+def chart_species(data, sort="alpha", min_count=1):
+    """
+    Arten für das Diagramm in Darstellungsreihenfolge (von oben nach unten)
+    und die Anzahl ihrer Erkennungen. Arten mit weniger als min_count
+    Erkennungen fallen weg.
+    """
+
+    counts = data["species"].value_counts()
+    counts = counts[counts >= max(1, int(min_count))]
+
+    species = sorted(counts.index, key=german_sort_key)
+
+    if sort == "count":
+        species.sort(key=lambda name: -counts[name])   # stabil: sonst alphabetisch
+    elif sort == "time":
+        median = fold_to_night(data["time"]).groupby(data["species"]).median()
+        species.sort(key=lambda name: median[name])
+
+    return species, counts
+
+
+def night_hours(times):
+    """Stunde in der Nacht als Zahl: 12 bis 36 (12 Uhr bis 12 Uhr am Folgetag)."""
+
+    return (fold_to_night(times) - NIGHT_BASE).dt.total_seconds() / 3600
+
+
+def hour_matrix(data, species):
+    """
+    Erkennungen je Art (Zeilen, in der Reihenfolge von species) und Stunde
+    (Spalten 12 … 35, über alle Nächte zusammengezählt). Die Spalten reichen
+    lückenlos von der ersten bis zur letzten Stunde mit Erkennungen.
+    """
+
+    data = data[data["species"].isin(species)]
+    hours = night_hours(data["time"]).astype(int)
+
+    table = pd.crosstab(data["species"], hours)
+    columns = range(int(hours.min()), int(hours.max()) + 1) if len(hours) else []
+
+    return table.reindex(index=list(species), columns=columns, fill_value=0)
+
+
+# Bester Prüfstatus einer Art in einer Nacht (Nachweismatrix)
+STATUS_RANK = [STATUS_CONFIRMED, STATUS_UNCERTAIN, STATUS_NONE, STATUS_REJECTED]
+
+
+def night_matrix(data, species, nights=None):
+    """
+    Nachweismatrix: Erkennungen je Art (Zeilen) und Nacht (Spalten, Datum des
+    Abends) und der beste Prüfstatus jeder Zelle: bestätigt vor unsicher vor
+    ungeprüft vor falsch. Leere Zellen (Anzahl 0) haben den Status ungeprüft.
+
+    nights: alle Nächte, die als Spalte erscheinen sollen (auch ohne
+    Nachweis der gezeigten Arten); Standard: die Nächte in data.
+
+    Rückgabe: (Anzahl, Status) als DataFrames gleicher Form.
+    """
+
+    data = data[data["species"].isin(species)]
+    night = night_of(data["time"])
+
+    if nights is None:
+        nights = night
+    columns = sorted(pd.Series(nights).dropna().unique())
+
+    counts = pd.crosstab(data["species"], night).reindex(
+        index=list(species), columns=columns, fill_value=0
+    )
+
+    rank = data["status"].map({status: i for i, status in enumerate(STATUS_RANK)})
+    best = rank.groupby([data["species"], night]).min().unstack()
+    best = best.reindex(index=list(species), columns=columns)
+
+    status = best.apply(
+        lambda column: column.map(lambda r: STATUS_RANK[int(r)] if pd.notna(r) else STATUS_NONE)
+    )
+
+    return counts, status
+
+
+def sun_range_text(event, times):
+    """„SU 17:54“ bzw. „SU 17:41–18:05“ für mehrere Nächte."""
+
+    # früheste/späteste Uhrzeit über die Nacht gerechnet (12–12 Uhr)
+    folded = fold_to_night(times)
+    earliest = times[folded == folded.min()].iloc[0].strftime("%H:%M")
+    latest = times[folded == folded.max()].iloc[0].strftime("%H:%M")
+
+    return f"{event} {earliest}" if earliest == latest else f"{event} {earliest}–{latest}"
+
+
+def draw_sun(ax, data, night_mode):
+    """
+    Nacht (Sonnenuntergang bis -aufgang) blass hinterlegen, Untergang und
+    Aufgang als gestrichelte Linien. Rückgabe: die gezeichneten Zeitpunkte
+    (für die Achsengrenzen) oder eine leere Liste.
+    """
+
+    nights = data[["sunset", "sunrise"]].dropna().drop_duplicates()
+
+    if nights.empty:
+        return []
+
+    line = dict(color=SUN_LINE_COLOR, linestyle="--", linewidth=1, alpha=0.8, zorder=1)
+    label_transform = ax.get_xaxis_transform()
+
+    if night_mode:
+        sunsets = fold_to_night(nights["sunset"])
+        sunrises = fold_to_night(nights["sunrise"])
+        sunset = sunsets.min() + (sunsets.max() - sunsets.min()) / 2
+        sunrise = sunrises.min() + (sunrises.max() - sunrises.min()) / 2
+
+        ax.axvspan(sunset, sunrise, color=NIGHT_SHADE_COLOR, zorder=0, lw=0)
+
+        for value, event, times in (
+            (sunset, "SU", nights["sunset"]), (sunrise, "SA", nights["sunrise"]),
+        ):
+            ax.axvline(value, **line)
+            ax.text(
+                value, 1.0, sun_range_text(event, times) + " ",
+                transform=label_transform, rotation=90, ha="right", va="top",
+                fontsize=8, color=SUN_LINE_COLOR,
+            )
+
+        return [sunsets.min(), sunsets.max(), sunrises.min(), sunrises.max()]
+
+    for sunset, sunrise in nights.itertuples(index=False):
+        ax.axvspan(sunset, sunrise, color=NIGHT_SHADE_COLOR, zorder=0, lw=0)
+        ax.axvline(sunset, **line)
+        ax.axvline(sunrise, **line)
+
+    return list(nights["sunset"]) + list(nights["sunrise"])
+
+
+def fold_to_night(times):
+    """Nur die Uhrzeit, Nacht durchgehend von 12 Uhr bis 12 Uhr."""
+
+    seconds = (times - times.dt.normalize()).dt.total_seconds()
+    seconds = seconds.where(seconds >= 12 * 3600, seconds + 24 * 3600)
+
+    return NIGHT_BASE + pd.to_timedelta(seconds, unit="s")
+
+
+def italic(text):
+    """Kursiv über Mathtext (gleiche Schriftfamilie wie der übrige Text)."""
+
+    if re.fullmatch(r"[A-Za-z][A-Za-z .]*", text):
+        return r"$\mathit{" + text.replace(" ", r"\ ") + "}$"
+
+    return text
+
+
+# ============================================================
+# Dialog: Diagramm-Einstellungen
+# ============================================================
+
+class ChartSettingsDialog(QDialog):
+
+    def __init__(self, species, settings, parent=None, accept_text="Diagramm erstellen"):
+        super().__init__(parent)
+
+        self.setWindowTitle("Diagramm-Einstellungen")
+        self.resize(760, 560)
+
+        self.species = list(species)
+        self.settings = settings
+
+        layout = QVBoxLayout(self)
+        columns = QHBoxLayout()
+        layout.addLayout(columns)
+
+        # ---------------- Arten ----------------
+        species_box = QGroupBox("Arten")
+        species_layout = QVBoxLayout(species_box)
+
+        self.species_search = QLineEdit()
+        self.species_search.setPlaceholderText("Art suchen …")
+        self.species_search.setClearButtonEnabled(True)
+        self.species_search.textChanged.connect(self._filter_species)
+        species_layout.addWidget(self.species_search)
+
+        self.list_widget = QListWidget()
+        species_layout.addWidget(self.list_widget)
+
+        for name in self.species:
+            item = QListWidgetItem(name)
+            item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
+            item.setCheckState(
+                Qt.Unchecked if name in settings.excluded_species else Qt.Checked
+            )
+            self.list_widget.addItem(item)
+
+        select_all = QPushButton("Alle")
+        select_none = QPushButton("Keine")
+        select_all.clicked.connect(lambda: self._set_all(Qt.Checked))
+        select_none.clicked.connect(lambda: self._set_all(Qt.Unchecked))
+
+        species_buttons = QHBoxLayout()
+        species_buttons.addWidget(select_all)
+        species_buttons.addWidget(select_none)
+        species_buttons.addStretch()
+        species_layout.addLayout(species_buttons)
+
+        species_layout.addWidget(self._hint(
+            "„Alle“ / „Keine“ gelten für die angezeigten Arten.\n"
+            "Abgewählte Arten bleiben auch für andere CSV-Dateien abgewählt."
+        ))
+
+        columns.addWidget(species_box, 1)
+
+        right = QVBoxLayout()
+        columns.addLayout(right, 1)
+
+        # ---------------- Erkennungen ----------------
+        detections_box = QGroupBox("Erkennungen")
+        detections_layout = QVBoxLayout(detections_box)
+
+        detections_layout.addWidget(QLabel("Prüfung:"))
+
+        self.status_checkboxes = {}
+        status_layout = QHBoxLayout()
+
+        for status, label in STATUS_LABELS.items():
+            checkbox = QCheckBox(REVIEW_DISPLAY.get(status, label))
+            checkbox.setChecked(status in settings.statuses)
+            self.status_checkboxes[status] = checkbox
+            status_layout.addWidget(checkbox)
+
+        status_layout.addStretch()
+        detections_layout.addLayout(status_layout)
+
+        self.corrected_checkbox = QCheckBox("Korrigierte Art übernehmen")
+        self.corrected_checkbox.setChecked(settings.use_corrected)
+        detections_layout.addWidget(self.corrected_checkbox)
+        detections_layout.addWidget(self._hint(
+            "Erkennungen mit korrigierter Art zählen für die korrigierte Art,\n"
+            "„falsch“ mit korrigierter Art zählt dabei als bestätigt."
+        ))
+
+        confidence_layout = QHBoxLayout()
+
+        self.confidence_range = ConfidenceRangeWidget(
+            settings.min_confidence, settings.max_confidence,
+            tooltip="Gilt nicht für bestätigte Erkennungen.",
+        )
+        confidence_layout.addWidget(self.confidence_range)
+        confidence_layout.addStretch()
+
+        detections_layout.addLayout(confidence_layout)
+        detections_layout.addWidget(self._hint(
+            "Gilt nicht für bestätigte Erkennungen."
+        ))
+
+        right.addWidget(detections_box)
+
+        # ---------------- Darstellung ----------------
+        display_box = QGroupBox("Darstellung")
+        display_layout = QFormLayout(display_box)
+
+        self.chart_type_combo = self._combo(ChartSettings.CHART_TYPES, settings.chart_type)
+        self.chart_type_combo.setToolTip(
+            "Rufzeiten: jede Erkennung als Strich auf der Zeitachse.\n"
+            "Heatmap: Erkennungen je Art und Stunde, alle Nächte zusammengezählt.\n"
+            "Nachweismatrix: in welcher Nacht die Art nachgewiesen wurde,\n"
+            "Farbe = bester Prüfstatus, Zahl = Erkennungen in der Nacht."
+        )
+        display_layout.addRow("Diagramm:", self.chart_type_combo)
+
+        self.time_axis_combo = self._combo(ChartSettings.TIME_AXES, settings.time_axis)
+        display_layout.addRow("Zeitachse:", self.time_axis_combo)
+
+        self.color_combo = self._combo(ChartSettings.COLORS, settings.color_by)
+        display_layout.addRow("Farbe:", self.color_combo)
+
+        self.sort_combo = self._combo(ChartSettings.SORTS, settings.sort)
+        display_layout.addRow("Arten sortieren:", self.sort_combo)
+
+        self.names_combo = self._combo(ChartSettings.NAME_STYLES, settings.names)
+        display_layout.addRow("Artnamen:", self.names_combo)
+
+        self.min_count_spin = QSpinBox()
+        self.min_count_spin.setRange(1, 100000)
+        self.min_count_spin.setValue(settings.min_count)
+        self.min_count_spin.setSuffix(" Erkennungen")
+        self.min_count_spin.setSpecialValueText("alle Arten")
+        self.min_count_spin.setToolTip(
+            "Arten mit weniger Erkennungen werden ausgeblendet,\n"
+            "z. B. um bei ungeprüften Daten Einzelmeldungen wegzulassen."
+        )
+        display_layout.addRow("Arten ab:", self.min_count_spin)
+
+        self.counts_checkbox = QCheckBox("Anzahl der Erkennungen als Spalte rechts")
+        self.counts_checkbox.setChecked(settings.show_counts)
+        display_layout.addRow("", self.counts_checkbox)
+
+        self.sun_checkbox = QCheckBox("Sonnenuntergang und -aufgang einzeichnen")
+        self.sun_checkbox.setToolTip(
+            "Nacht blau hinterlegt, Untergang (SU) und Aufgang (SA) gestrichelt.\n"
+            f"Braucht den Standort der Recorder („{with_emoji('📍', 'Standort …')}“)."
+        )
+        self.sun_checkbox.setChecked(settings.show_sun)
+        display_layout.addRow("", self.sun_checkbox)
+
+        self.title_edit = QLineEdit(settings.title)
+        self.title_edit.setPlaceholderText("ohne Titel")
+        display_layout.addRow("Titel:", self.title_edit)
+
+        right.addWidget(display_box)
+        right.addStretch()
+
+        self.chart_type_combo.currentIndexChanged.connect(self._update_display_options)
+        self._update_display_options()
+
+        # ---------------- Buttons ----------------
+        cancel_button = QPushButton("Abbrechen")
+        ok_button = QPushButton(accept_text)
+        ok_button.setDefault(True)
+        cancel_button.clicked.connect(self.reject)
+        ok_button.clicked.connect(self.accept)
+
+        button_layout = QHBoxLayout()
+        button_layout.addStretch()
+        button_layout.addWidget(cancel_button)
+        button_layout.addWidget(ok_button)
+        layout.addLayout(button_layout)
+
+    @staticmethod
+    def _hint(text):
+        label = QLabel(text)
+        label.setStyleSheet("color: gray;")
+        return label
+
+    @staticmethod
+    def _combo(options, current):
+        combo = QComboBox()
+        for key, label in options.items():
+            combo.addItem(label, key)
+        combo.setCurrentIndex(max(0, combo.findData(current)))
+        return combo
+
+    def _items(self):
+        return (self.list_widget.item(i) for i in range(self.list_widget.count()))
+
+    def _set_all(self, state):
+        for item in self._items():
+            if not item.isHidden():
+                item.setCheckState(state)
+
+    def _filter_species(self, text):
+        text = text.strip().casefold()
+        for item in self._items():
+            item.setHidden(bool(text) and text not in item.text().casefold())
+
+    def _update_display_options(self):
+        # Zeitachse und Farbe gibt es nur bei den Rufzeiten
+        timeline = self.chart_type_combo.currentData() == "timeline"
+        self.time_axis_combo.setEnabled(timeline)
+        self.color_combo.setEnabled(timeline)
+
+    def accept(self):
+
+        if all(item.checkState() != Qt.Checked for item in self._items()):
+            QMessageBox.information(
+                self, "Diagramm", "Bitte mindestens eine Art auswählen."
+            )
+            return
+
+        if not any(c.isChecked() for c in self.status_checkboxes.values()):
+            QMessageBox.information(
+                self, "Diagramm", "Bitte mindestens einen Prüfstatus auswählen."
+            )
+            return
+
+        super().accept()
+
+    def chart_settings(self):
+
+        settings = ChartSettings()
+
+        unchecked = {
+            item.text() for item in self._items() if item.checkState() != Qt.Checked
+        }
+
+        # Abwahlen von Arten, die in dieser CSV nicht vorkommen, bleiben erhalten
+        settings.excluded_species = (
+            self.settings.excluded_species - set(self.species)
+        ) | unchecked
+
+        settings.statuses = {
+            status for status, c in self.status_checkboxes.items() if c.isChecked()
+        }
+        settings.use_corrected = self.corrected_checkbox.isChecked()
+        settings.min_confidence = round(self.confidence_range.minimum(), 2)
+        settings.max_confidence = round(self.confidence_range.maximum(), 2)
+        settings.chart_type = self.chart_type_combo.currentData()
+        settings.time_axis = self.time_axis_combo.currentData()
+        settings.color_by = self.color_combo.currentData()
+        settings.sort = self.sort_combo.currentData()
+        settings.min_count = self.min_count_spin.value()
+        settings.names = self.names_combo.currentData()
+        settings.show_counts = self.counts_checkbox.isChecked()
+        settings.show_sun = self.sun_checkbox.isChecked()
+        settings.title = self.title_edit.text().strip()
+
+        return settings
+
+
+# ============================================================
+# Diagrammfenster
+# ============================================================
+
+# Farben nach Prüfstatus; Zeichenreihenfolge: ungeprüft zuunterst
+CHART_STATUS_COLORS = {
+    STATUS_CONFIRMED: REVIEW_COLORS[STATUS_CONFIRMED],
+    STATUS_UNCERTAIN: REVIEW_COLORS[STATUS_UNCERTAIN],
+    STATUS_NONE: "#8c96a3",
+    STATUS_REJECTED: REVIEW_COLORS[STATUS_REJECTED],
+}
+CHART_STATUS_DRAW_ORDER = [STATUS_NONE, STATUS_REJECTED, STATUS_UNCERTAIN, STATUS_CONFIRMED]
+
+SINGLE_COLOR = "#2b6cb0"
+COUNT_BAR_COLOR = "#8fb3d9"
+CONFIDENCE_CMAP = LinearSegmentedColormap.from_list(
+    "confidence", ["#9ecae1", "#4a98c9", "#2171b5", "#08306b"]
+)
+HEAT_CMAP = LinearSegmentedColormap.from_list(
+    "heat", ["#e3eef9", "#9cc3e4", "#3f84c4", "#174a8b", "#0b2350"]
+)
+HEAT_EMPTY_COLOR = "#f3f4f6"
+HEAT_EDGE_COLOR = "white"
+ROW_LINE_COLOR = "#e4e7eb"
+# Linien zwischen den Artzeilen: vor den Daten, damit man jede Zeile bis zur
+# Anzahlspalte rechts verfolgen kann
+ROW_SEPARATOR_COLOR = "#aeb6c1"
+GRID_COLOR = "#d5d9de"
+MIDNIGHT_COLOR = "#8a939e"
+
+# Höhe je Art und für Titel, Legende und Zeitachse (Zoll)
+CHART_ROW_HEIGHT = 0.24
+CHART_EXTRA_HEIGHT = 1.9
+TIMELINE_MARKER_SIZE = 110
+
+# Höchstbreite einer Nacht in der Nachweismatrix (Zoll)
+NIGHT_CELL_MAX_WIDTH = 0.8
+
+WEEKDAYS = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"]
+
+
+def weekday_date(value, _pos=None):
+    """Achsenbeschriftung „Sa 28.02.“ (unabhängig von der Systemsprache)."""
+
+    day = mdates.num2date(value)
+    return f"{WEEKDAYS[day.weekday()]} {day:%d.%m.}"
+
+
+def format_time_axis(ax, night):
+    """
+    Zeitachse der Rufzeiten beschriften. Bis zwei Wochen: Mitternacht als
+    kräftige Linie mit Wochentag und Datum, dazu Stundenstriche. Rückgabe:
+    True, wenn die Beschriftung schräg gestellt werden soll.
+    """
+
+    low, high = ax.get_xlim()
+    span = high - low  # in Tagen
+
+    ax.grid(True, axis="x", which="major", color=GRID_COLOR, linewidth=0.8)
+    ax.grid(True, axis="x", which="minor", color=ROW_LINE_COLOR, linewidth=0.5)
+
+    if night:
+        ax.xaxis.set_major_locator(
+            mdates.HourLocator(byhour=range(0, 24, 2 if span > 0.5 else 1))
+        )
+        ax.xaxis.set_major_formatter(mdates.DateFormatter("%H:%M"))
+        ax.xaxis.set_minor_locator(mdates.HourLocator())
+
+        midnight = NIGHT_BASE + pd.Timedelta(days=1)
+        if low < mdates.date2num(midnight) < high:
+            ax.axvline(midnight, color=MIDNIGHT_COLOR, linewidth=1.2, zorder=1)
+
+        return False
+
+    if span <= 14:
+        ax.xaxis.set_major_locator(mdates.DayLocator())
+        ax.xaxis.set_major_formatter(ticker.FuncFormatter(weekday_date))
+        ax.xaxis.set_minor_locator(
+            mdates.HourLocator(byhour=range(0, 24, 3 if span <= 2 else 6))
+        )
+        ax.grid(True, axis="x", which="major", color=MIDNIGHT_COLOR, linewidth=1.2)
+
+        if span <= 4:
+            # Stunden direkt an der Achse, Datum darunter
+            ax.xaxis.set_minor_formatter(mdates.DateFormatter("%H"))
+            ax.tick_params(axis="x", which="minor", labelsize=7, labelcolor="#5f6b7a")
+            ax.tick_params(axis="x", which="major", pad=13)
+
+        return False
+
+    locator = mdates.AutoDateLocator()
+    ax.xaxis.set_major_locator(locator)
+    # Deutsches Datumsformat; das Jahr steht in der Achsenbeschriftung
+    ax.xaxis.set_major_formatter(mdates.ConciseDateFormatter(
+        locator,
+        formats=["%Y", "%m.%Y", "%d.%m.", "%H:%M", "%H:%M", "%S"],
+        zero_formats=["", "%Y", "%d.%m.", "%d.%m.", "%H:%M", "%H:%M"],
+        show_offset=False,
+    ))
+
+    return True
+
+
+class ScrollingFigureCanvas(FigureCanvas):
+    """Das Mausrad scrollt das Fenster (das Diagramm selbst zoomt nicht)."""
+
+    def wheelEvent(self, event):
+        event.ignore()
+
+
+class BirdNETChartWindow(QMainWindow):
+
+    settingsRequested = pyqtSignal()
+    refreshRequested = pyqtSignal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent, Qt.Window)
+
+        self.setWindowTitle("BirdNET – Rufaktivität")
+        self.resize(1200, 750)
+
+        self.dataframe = pd.DataFrame(columns=CHART_COLUMNS)
+        self.settings = ChartSettings()
+        self.scientific_names = {}
+
+        self.figure = new_figure()
+        self.canvas = ScrollingFigureCanvas(self.figure)
+        self.chart_height = 0.0
+        self.spare_axes = None
+
+        self.resize_timer = QTimer(self)
+        self.resize_timer.setSingleShot(True)
+        self.resize_timer.setInterval(200)
+        self.resize_timer.timeout.connect(self.create_chart)
+
+        # Viele Arten: Das Diagramm wird höher, das Fenster scrollt
+        self.scroll_area = QScrollArea()
+        self.scroll_area.setWidgetResizable(True)
+        self.scroll_area.setWidget(self.canvas)
+        self.setCentralWidget(self.scroll_area)
+
+        self.settings_action = QAction("Einstellungen …", self)
+        self.settings_action.triggered.connect(self.settingsRequested.emit)
+
+        self.refresh_action = QAction("Aktualisieren", self)
+        self.refresh_action.setToolTip("Mit den aktuellen Prüfungen neu zeichnen")
+        self.refresh_action.triggered.connect(self.refreshRequested.emit)
+
+        self.save_action = QAction("Als PNG speichern …", self)
+        self.save_action.triggered.connect(self.save_png)
+
+        toolbar = QToolBar("Diagramm")
+        toolbar.setMovable(False)
+        toolbar.addAction(self.settings_action)
+        toolbar.addAction(self.refresh_action)
+        toolbar.addAction(self.save_action)
+        self.addToolBar(toolbar)
+
+        self.canvas.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.canvas.customContextMenuRequested.connect(self.show_context_menu)
+
+    def set_data(self, dataframe, settings):
+
+        self.dataframe = dataframe[CHART_COLUMNS].copy()
+        self.settings = settings
+
+        # auch für korrigierte Arten, die BirdNET nie gemeldet hat
+        self.scientific_names = scientific_lookup(self.dataframe)
+
+        self.create_chart()
+
+    def _show_message(self, ax, text):
+        ax.set_axis_off()
+        ax.text(0.5, 0.5, text, ha="center", va="center", transform=ax.transAxes)
+        self.canvas.draw()
+
+    def species_label(self, name):
+
+        label = name
+
+        if self.settings.names == "both":
+            scientific = self.scientific_names.get(name, "")
+            if scientific and scientific != name:
+                label += f" ({italic(scientific)})"
+
+        return label
+
+    def _fit_height(self, rows):
+        """Höhe nach Artenzahl; bei vielen Arten scrollt das Fenster."""
+
+        self.chart_height = rows * CHART_ROW_HEIGHT + CHART_EXTRA_HEIGHT
+        ratio = getattr(self.canvas, "device_pixel_ratio", 1) or 1
+        self.canvas.setMinimumHeight(int(self.chart_height * self.figure.dpi / ratio))
+
+    def create_chart(self):
+
+        self.figure.clear()
+        settings = self.settings
+
+        # Tatsächliche Rufzeit: Dateistart (AudioMoth-Dateiname) + Start (s)
+        data = chart_detections(self.dataframe, settings)
+        species, counts = chart_species(data, settings.sort, settings.min_count)
+
+        if not species:
+            self.canvas.setMinimumHeight(0)
+            self._show_message(
+                self.figure.add_subplot(111),
+                "Keine Erkennungen für die gewählten Einstellungen."
+                if data.empty else
+                f"Keine Art mit mindestens {settings.min_count} Erkennungen.",
+            )
+            return
+
+        hidden = data["species"].nunique() - len(species)
+        # Nachweismatrix: alle Nächte mit Erkennungen als Spalten
+        all_nights = night_of(data["time"])
+        data = data[data["species"].isin(species)]
+
+        self._fit_height(len(species))
+
+        ax, ax_counts = self._make_axes(
+            [self.species_label(name) for name in species], all_nights.nunique()
+        )
+
+        rows = pd.Series(range(len(species)), index=species)
+
+        if settings.chart_type == "hours":
+            self._draw_hours(ax, data, species)
+        elif settings.chart_type == "nights":
+            self._draw_nights(ax, data, species, all_nights)
+        else:
+            self._draw_timeline(ax, data, rows)
+
+        # Arten von oben nach unten
+        ax.set_yticks(range(len(species)))
+        ax.set_yticklabels([self.species_label(name) for name in species])
+        ax.set_ylim(len(species) - 0.5, -0.5)
+
+        # Linien zwischen den Zeilen vor den Daten, über die volle Breite
+        separators = [[(0, y), (1, y)] for y in np.arange(1, len(species)) - 0.5]
+
+        for axes in (ax, ax_counts):
+            if axes is not None:
+                axes.tick_params(axis="y", which="both", length=0)
+                axes.set_axisbelow(True)
+                axes.add_collection(LineCollection(
+                    separators, transform=axes.get_yaxis_transform(),
+                    colors=ROW_SEPARATOR_COLOR, linewidths=0.7, zorder=2.5,
+                ), autolim=False)
+
+        if ax_counts is not None:
+            self._draw_counts(ax_counts, data, species, counts)
+
+        if hidden:
+            ax.set_xlabel(
+                ax.get_xlabel() + "\n"
+                + (f"{hidden} Art" if hidden == 1 else f"{hidden} Arten")
+                + f" mit weniger als {settings.min_count} Erkennungen ausgeblendet"
+            )
+
+        if settings.title:
+            ax.set_title(settings.title, loc="left")
+
+        self.canvas.draw()
+
+    def _figure_width(self):
+        """Breite, die das Diagramm bekommt (Zoll), auch vor dem ersten Anzeigen."""
+
+        pixels = (
+            self.scroll_area.viewport().width() if self.isVisible() else self.width() - 20
+        )
+        ratio = getattr(self.canvas, "device_pixel_ratio", 1) or 1
+        return pixels * ratio / self.figure.dpi
+
+    def _make_axes(self, labels, nights):
+        """
+        Diagrammachse und (optional) Anzahlspalte rechts. In der
+        Nachweismatrix sind die Nächte höchstens NIGHT_CELL_MAX_WIDTH breit;
+        die Anzahlspalte rückt dann direkt an die Matrix, rechts bleibt Platz.
+        """
+
+        settings = self.settings
+        counts_width = 0.9 if settings.show_counts else 0.0
+        widths = [10.0, 1.0] if settings.show_counts else [10.0]
+        spacer = 0.0
+        self.spare_axes = None
+
+        if settings.chart_type == "nights":
+            label_width = max(len(label) for label in labels) * 0.075 + 0.5
+            free = self._figure_width() - label_width - counts_width - 0.4
+            matrix = nights * NIGHT_CELL_MAX_WIDTH
+            if free > matrix:
+                spacer = free - matrix
+                widths = [matrix] + ([counts_width] if settings.show_counts else [])
+
+        if spacer:
+            widths.append(spacer)
+
+        if len(widths) == 1:
+            return self.figure.add_subplot(111), None
+
+        axes = list(self.figure.subplots(
+            1, len(widths), sharey=True, gridspec_kw={"width_ratios": widths}
+        ))
+
+        # freier Platz rechts: Platz für die Legende
+        self.spare_axes = axes.pop() if spacer else None
+        if self.spare_axes is not None:
+            self.spare_axes.set_axis_off()
+
+        return axes[0], (axes[1] if settings.show_counts else None)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+
+        # Die Höchstbreite der Nächte hängt von der Fensterbreite ab
+        timer = getattr(self, "resize_timer", None)
+        if timer and self.settings.chart_type == "nights" and not self.dataframe.empty:
+            timer.start()
+
+    def _colorbar(self, mappable, axes, label):
+
+        shrink = min(1.0, 3.5 / self.chart_height)
+        colorbar = self.figure.colorbar(
+            mappable, ax=[a for a in axes if a is not None],
+            location="right", shrink=shrink, pad=0.01, aspect=20 * shrink,
+        )
+        colorbar.set_label(label)
+        colorbar.ax.yaxis.set_major_formatter(
+            ticker.FuncFormatter(lambda value, _pos: f"{value:g}".replace(".", ","))
+        )
+        return colorbar
+
+    def _draw_timeline(self, ax, data, rows):
+        """Jede Erkennung als senkrechter Strich in der Zeile ihrer Art."""
+
+        settings = self.settings
+        night = settings.time_axis == "night"
+
+        times = fold_to_night(data["time"]) if night else data["time"]
+        y = data["species"].map(rows)
+        style = dict(marker="|", s=TIMELINE_MARKER_SIZE, linewidths=1.1, zorder=2)
+
+        if settings.color_by == "status":
+            handles = {}
+            for status in CHART_STATUS_DRAW_ORDER:
+                mask = data["status"] == status
+                if mask.any():
+                    handles[status] = ax.scatter(
+                        times[mask], y[mask], color=CHART_STATUS_COLORS[status],
+                        alpha=0.7, label=f"{STATUS_LABELS[status]} ({int(mask.sum())})",
+                        **style,
+                    )
+            order = [handles[s] for s in STATUS_LABELS if s in handles]
+            ax.legend(
+                handles=order, loc="lower right", bbox_to_anchor=(1.0, 1.0),
+                ncol=len(order), frameon=False, fontsize=8,
+                handletextpad=0.2, columnspacing=1.2, borderaxespad=0.2,
+            )
+        elif settings.color_by == "confidence":
+            confidence = data["confidence"]
+            points = ax.scatter(
+                times, y, c=confidence, cmap=CONFIDENCE_CMAP,
+                vmin=max(0.0, min(settings.min_confidence, confidence.min())), vmax=1.0,
+                alpha=0.85, **style,
+            )
+            self._colorbar(points, ax.figure.axes, "Confidence")
+        else:
+            ax.scatter(times, y, color=SINGLE_COLOR, alpha=0.6, **style)
+
+        # Sonnenuntergang und -aufgang (wenn ein Standort festgelegt ist)
+        sun_times = draw_sun(ax, data, night) if settings.show_sun else []
+
+        if sun_times:
+            values = list(times) + sun_times
+            margin = pd.Timedelta(minutes=20)
+            ax.set_xlim(min(values) - margin, max(values) + margin)
+
+        rotate = format_time_axis(ax, night)
+
+        if night:
+            ax.set_xlabel(
+                "Uhrzeit des Rufs (alle Nächte übereinander)"
+                + (" · Nacht blau hinterlegt" if sun_times else "")
+            )
+        else:
+            years = sorted(data["time"].dt.year.unique())
+            year_text = (
+                str(years[0]) if len(years) == 1 else f"{years[0]}–{years[-1]}"
+            )
+            ax.set_xlabel(
+                f"Datum und Uhrzeit des Rufs ({year_text})"
+                + (" · Nacht blau hinterlegt" if sun_times else "")
+            )
+
+        if rotate:
+            for label in ax.get_xticklabels():
+                label.set_rotation(45)
+                label.set_horizontalalignment("right")
+
+    def _draw_hours(self, ax, data, species):
+        """Heatmap: Erkennungen je Art und Stunde, alle Nächte zusammen."""
+
+        table = hour_matrix(data, species)
+        first, last = table.columns[0], table.columns[-1] + 1
+
+        nights = data[["sunset", "sunrise"]].dropna().drop_duplicates()
+        show_sun = self.settings.show_sun and not nights.empty
+
+        if show_sun:
+            sunsets = night_hours(nights["sunset"])
+            sunrises = night_hours(nights["sunrise"])
+            first = min(first, math.floor(sunsets.min()))
+            last = max(last, math.ceil(sunrises.max()))
+            table = table.reindex(columns=range(first, last), fill_value=0)
+
+        values = table.to_numpy(dtype=float)
+
+        mesh = ax.pcolormesh(
+            np.arange(first, last + 1), np.arange(len(species) + 1) - 0.5,
+            np.ma.masked_equal(values, 0),
+            cmap=HEAT_CMAP, norm=LogNorm(vmin=1, vmax=max(2.0, values.max())),
+            edgecolors=HEAT_EDGE_COLOR, linewidth=0.8,
+        )
+        ax.set_facecolor(HEAT_EMPTY_COLOR)
+
+        # Anzahl in der Zelle, auf dunklen Zellen weiß
+        for (row, column), value in np.ndenumerate(values):
+            if value:
+                ax.text(
+                    first + column + 0.5, row, f"{int(value)}",
+                    ha="center", va="center", fontsize=7,
+                    color="white" if mesh.norm(value) > 0.55 else "#1f2933",
+                )
+
+        if first < 24 < last:
+            ax.axvline(24, color=MIDNIGHT_COLOR, linewidth=1.4, zorder=2)
+
+        if show_sun:
+            label_transform = ax.get_xaxis_transform()
+            for event, hours, times in (
+                ("SU", sunsets, nights["sunset"]), ("SA", sunrises, nights["sunrise"]),
+            ):
+                value = hours.min() + (hours.max() - hours.min()) / 2
+                ax.axvline(
+                    value, color=SUN_LINE_COLOR, linestyle="--", linewidth=1.2, zorder=3
+                )
+                ax.text(
+                    value, 0.995, sun_range_text(event, times) + " ",
+                    transform=label_transform, rotation=90, ha="right", va="top",
+                    fontsize=8, color=SUN_LINE_COLOR, zorder=4,
+                    bbox=dict(facecolor="white", edgecolor="none", alpha=0.8, pad=1),
+                )
+
+        ax.set_xlim(first, last)
+        ax.set_xticks(np.arange(first, last) + 0.5)
+        ax.set_xticklabels([f"{hour % 24:02d}" for hour in range(first, last)])
+        ax.tick_params(axis="x", length=0)
+        ax.grid(False, axis="x")
+        ax.set_xlabel("Stunde (18 = 18:00–18:59 Uhr), alle Nächte zusammengezählt")
+
+        self._colorbar(
+            mesh, ax.figure.axes, "Erkennungen pro Stunde (logarithmisch)"
+        )
+
+    def _draw_nights(self, ax, data, species, all_nights):
+        """Nachweismatrix: Nacht mit Nachweis gefüllt, Farbe = bester Prüfstatus."""
+
+        counts, status = night_matrix(data, species, all_nights)
+        self.night_counts = counts
+
+        values = counts.to_numpy()
+        codes = status.apply(lambda c: c.map(STATUS_RANK.index)).to_numpy(dtype=float)
+        nights = list(counts.columns)
+
+        mesh = ax.pcolormesh(
+            np.arange(len(nights) + 1) - 0.5, np.arange(len(species) + 1) - 0.5,
+            np.ma.masked_where(values == 0, codes),
+            cmap=ListedColormap([CHART_STATUS_COLORS[s] for s in STATUS_RANK]),
+            vmin=-0.5, vmax=len(STATUS_RANK) - 0.5,
+            edgecolors=HEAT_EDGE_COLOR, linewidth=1.0,
+        )
+        ax.set_facecolor(HEAT_EMPTY_COLOR)
+
+        if len(nights) <= 45:
+            for (row, column), value in np.ndenumerate(values):
+                if value:
+                    ax.text(
+                        column, row, f"{int(value)}", ha="center", va="center",
+                        fontsize=7, color="white",
+                    )
+
+        # Legende nur mit den Status, die vorkommen
+        shown = set(np.unique(codes[values > 0]).astype(int))
+        handles = [
+            Patch(
+                color=CHART_STATUS_COLORS[STATUS_RANK[i]],
+                label=STATUS_LABELS[STATUS_RANK[i]],
+            )
+            for i in sorted(shown)
+        ]
+        legend = dict(
+            handles=handles, title="bester Prüfstatus der Nacht", title_fontsize=8,
+            frameon=False, fontsize=8, handlelength=1.0,
+        )
+
+        if self.spare_axes is not None:
+            # schmale Matrix: Legende rechts daneben, sonst stößt sie an den Titel
+            self.spare_axes.legend(loc="upper left", borderaxespad=0.0, **legend)
+        else:
+            ax.legend(
+                loc="lower right", bbox_to_anchor=(1.0, 1.0), ncol=len(handles),
+                borderaxespad=0.2, **legend,
+            )
+
+        ax.set_xlim(-0.5, len(nights) - 0.5)
+        ax.set_xticks(range(len(nights)))
+        ax.set_xticklabels([weekday_date(mdates.date2num(n)) for n in nights])
+        ax.tick_params(axis="x", length=0)
+        ax.grid(False, axis="x")
+
+        if len(nights) > 12:
+            for label in ax.get_xticklabels():
+                label.set_rotation(90)
+
+        ax.set_xlabel(
+            "Nacht (Datum des Abends, 12 bis 12 Uhr) · Zahl = Erkennungen in der Nacht"
+        )
+
+        return mesh
+
+    def _draw_counts(self, ax, data, species, counts):
+        """
+        Schmale Balkenspalte rechts: Anzahl der Erkennungen je Art, in der
+        Nachweismatrix die Zahl der Nächte mit Nachweis (Stetigkeit).
+        """
+
+        y = np.arange(len(species))
+
+        if self.settings.chart_type == "nights":
+            present = (self.night_counts > 0)
+            totals = present.sum(axis=1).to_numpy()
+            nights = present.shape[1]
+            ax.barh(y, totals, height=0.7, color=COUNT_BAR_COLOR, linewidth=0)
+            for row, total in enumerate(totals):
+                ax.text(total, row, f" {total}/{nights}", va="center", ha="left", fontsize=7)
+            ax.set_xlim(0, nights * 1.9)
+            ax.set_xlabel("Nächte")
+            self._finish_counts(ax)
+            return
+
+        totals = counts.reindex(species).to_numpy()
+
+        if self.settings.chart_type == "timeline" and self.settings.color_by == "status":
+            table = pd.crosstab(data["species"], data["status"]).reindex(
+                index=species, fill_value=0
+            )
+            left = np.zeros(len(species))
+            for status in STATUS_LABELS:
+                if status in table.columns:
+                    widths = table[status].to_numpy()
+                    ax.barh(
+                        y, widths, left=left, height=0.7,
+                        color=CHART_STATUS_COLORS[status], linewidth=0,
+                    )
+                    left += widths
+        else:
+            ax.barh(y, totals, height=0.7, color=COUNT_BAR_COLOR, linewidth=0)
+
+        for row, total in enumerate(totals):
+            ax.text(total, row, f" {total}", va="center", ha="left", fontsize=7)
+
+        ax.set_xlim(0, totals.max() * 1.7)
+        ax.set_xlabel("Anzahl")
+        self._finish_counts(ax)
+
+    @staticmethod
+    def _finish_counts(ax):
+        ax.set_xticks([])
+        ax.grid(False, axis="x")
+
+        for side in ("top", "right", "bottom"):
+            ax.spines[side].set_visible(False)
+
+    def show_context_menu(self, position):
+
+        menu = QMenu(self)
+        menu.addAction(self.settings_action)
+        menu.addAction(self.refresh_action)
+        menu.addSeparator()
+        menu.addAction(self.save_action)
+        menu.addSeparator()
+        close_action = menu.addAction("Fenster schließen")
+
+        if menu.exec_(self.canvas.mapToGlobal(position)) == close_action:
+            self.close()
+
+    def save_png(self):
+
+        save_figure_png(
+            self,
+            self.figure,
+            "birdnet_rufaktivitaet.png",
+            "Diagramm als PNG speichern",
+        )
