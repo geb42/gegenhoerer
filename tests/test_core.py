@@ -1230,3 +1230,51 @@ def test_raven_table_per_file_with_views(bp):
     # Aufnahme aus dem Namen der Tabelle
     assert set(df["File"]) == {"20260227_190100.wav"}
     assert bp.raven_audio_name("x/abc.selection.table.txt") == "abc.wav"
+
+
+# ------------------------------------------------------------
+# Umbenennung: Einstellungen und Zwischenspeicher übernehmen
+# ------------------------------------------------------------
+
+def test_old_settings_are_migrated(tmp_path, monkeypatch):
+    from PyQt5.QtCore import QSettings
+    from gegenhoerer import main_window
+
+    old_file = str(tmp_path / "alt.ini")
+    old = QSettings(old_file, QSettings.IniFormat)
+    old.setValue("last_wav_folder", "/aufnahmen")
+    old.setValue("xeno_canto_key", "abc")
+    old.sync()
+
+    monkeypatch.setattr(
+        main_window, "QSettings",
+        lambda *args, **kwargs: QSettings(old_file, QSettings.IniFormat),
+    )
+
+    new = QSettings(str(tmp_path / "neu.ini"), QSettings.IniFormat)
+    main_window.migrate_old_settings(new)
+    assert new.value("last_wav_folder") == "/aufnahmen"
+    assert new.value("xeno_canto_key") == "abc"
+
+    # Vorhandene neue Einstellungen werden nicht überschrieben
+    old.setValue("last_wav_folder", "/anders")
+    old.sync()
+    main_window.migrate_old_settings(new)
+    assert new.value("last_wav_folder") == "/aufnahmen"
+
+
+def test_old_reference_cache_is_renamed(tmp_path, monkeypatch):
+    from PyQt5.QtCore import QStandardPaths
+    from gegenhoerer import reference
+
+    (tmp_path / "birdnet_qt_player" / "xeno-canto").mkdir(parents=True)
+    (tmp_path / "birdnet_qt_player" / "xeno-canto" / "a.json").write_text("{}")
+
+    monkeypatch.setattr(
+        QStandardPaths, "writableLocation", staticmethod(lambda _location: str(tmp_path))
+    )
+
+    directory = reference.reference_cache_directory()
+    assert directory == str(tmp_path / "gegenhoerer" / "xeno-canto")
+    assert (tmp_path / "gegenhoerer" / "xeno-canto" / "a.json").exists()
+    assert not (tmp_path / "birdnet_qt_player").exists()

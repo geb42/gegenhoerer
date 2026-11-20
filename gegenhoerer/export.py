@@ -391,7 +391,7 @@ def write_export_csv(
     CSV der exportierten Erkennungen schreiben, Dateipfade relativ zum
     Zielordner. Die Prüfungen dieser Erkennungen kommen in eine eigene
     Prüfdatei daneben, zugeordnet über die neuen Pfade – so bleiben sie
-    erhalten, wenn der exportierte Datensatz im Player geöffnet wird.
+    erhalten, wenn der exportierte Datensatz im Gegenhörer geöffnet wird.
 
     Der Recorder steht als eigene Spalte in der CSV (die neuen Pfade haben
     keine Recorder-Ordner mehr); mit locations kommt eine Standortdatei
@@ -575,7 +575,7 @@ class ExportDialog(SpeciesSelectionDialog):
 
         self.csv_checkbox = QCheckBox(
             "CSV der exportierten Erkennungen mit ablegen\n"
-            "(lässt sich direkt wieder im Player öffnen,\n"
+            "(lässt sich direkt wieder im Gegenhörer öffnen,\n"
             "die Prüfungen kommen in eine Prüfdatei daneben)"
         )
         self.csv_checkbox.setChecked(True)
