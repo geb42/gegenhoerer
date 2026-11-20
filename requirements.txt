@@ -2,4 +2,5 @@ pandas
 numpy>=1.20
 matplotlib
 PyQt5
+soundfile>=0.12
 pyobjc-framework-AVFoundation; sys_platform == "darwin"

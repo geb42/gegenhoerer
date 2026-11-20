@@ -459,8 +459,10 @@ Der Schlüssel wird nur in den Einstellungen des Players gespeichert.
 
 ### Zwischenspeicher und Offline-Betrieb
 
-Heruntergeladene Aufnahmen werden in WAV umgewandelt (unter macOS mit dem
-eingebauten `afconvert`, sonst mit `ffmpeg`) und dauerhaft gespeichert, unter
+Heruntergeladene Aufnahmen werden in WAV umgewandelt (mit dem Paket
+`soundfile`, das libsndfile samt MP3-Unterstützung für macOS, Windows und
+Linux mitbringt; nur für seltene Formate, die libsndfile nicht kennt, wird
+`afconvert` bzw. `ffmpeg` verwendet) und dauerhaft gespeichert, unter
 macOS in `~/Library/Caches/birdnet_qt_player/xeno-canto/`. Suchergebnisse
 werden 30 Tage zwischengespeichert. Einmal geladene Referenzen stehen also
 auch ohne Internet zur Verfügung, z. B. im Feld. Die Verbindung läuft über das
