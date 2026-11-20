@@ -5,10 +5,15 @@ import pandas as pd
 from PyQt5.QtCore import Qt
 from PyQt5.QtWidgets import QDialog, QMessageBox
 
-from .chart import BirdNETChartWindow, ChartSettings, ChartSettingsDialog
+from .chart import (
+    BirdNETChartWindow,
+    ChartSettings,
+    ChartSettingsDialog,
+    species_on_list,
+)
 from .constants import CORRECTED_COLUMN
 from .helpers import german_sort_key, map_unique
-from .summary import implausible_mask, is_non_species
+from .summary import implausible_mask, is_non_species, scientific_lookup
 from .summary_window import (
     PLAUSIBILITY_DEFAULT,
     SpeciesListDialog,
@@ -51,11 +56,19 @@ class AnalysisMixin:
             QMessageBox.information(self, "Diagramm", "Keine Arten gefunden.")
             return
 
+        on_list = None
+        if self.allowed_species is not None:
+            on_list = species_on_list(
+                species, scientific_lookup(self.df), self.allowed_species
+            )
+
         dialog = ChartSettingsDialog(
             species,
             ChartSettings.load(self.settings),
             dialog_parent or self,
             "Übernehmen" if self.chart_window is not None else "Diagramm erstellen",
+            on_list=on_list,
+            list_label=self.species_list_label,
         )
 
         if dialog.exec_() != QDialog.Accepted:
@@ -66,8 +79,11 @@ class AnalysisMixin:
 
         self.show_chart(settings)
 
-    def show_chart(self, settings=None):
-        """Diagramm mit den aktuellen Daten zeigen (vorhandenes Fenster wird neu gezeichnet)."""
+    def show_chart(self, settings=None, activate=True):
+        """
+        Diagramm mit den aktuellen Daten zeigen (vorhandenes Fenster wird neu
+        gezeichnet); activate=False zeichnet nur neu, ohne es nach vorn zu holen.
+        """
 
         if self.df.empty:
             return
@@ -87,10 +103,13 @@ class AnalysisMixin:
             window.refreshRequested.connect(lambda: self.show_chart())
             self.chart_window = window
 
-        window.set_data(self.df, settings)
-        window.show()
-        window.raise_()
-        window.activateWindow()
+        window.set_data(
+            self.df, settings, self.allowed_species, self.species_list_label
+        )
+        if activate:
+            window.show()
+            window.raise_()
+            window.activateWindow()
 
     def close_chart_window(self):
 
@@ -230,6 +249,13 @@ class AnalysisMixin:
 
         if self.summary_window is not None:
             self.refresh_summary()
+
+        if self.chart_window is not None:
+            # „Nur Arten der Artenliste“ folgt der neuen Liste
+            try:
+                self.show_chart(activate=False)
+            except RuntimeError:
+                self.chart_window = None
 
     # --------------------------------------------------------
     # Artenübersicht
