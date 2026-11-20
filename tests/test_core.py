@@ -691,3 +691,84 @@ def test_convert_without_any_decoder(bp, tmp_path, monkeypatch):
 
     with pytest.raises(bp.ReferenceLoadError, match="soundfile"):
         bp.convert_to_wav(str(source), str(tmp_path / "XC3.wav"))
+
+
+def test_export_best_per_species(bp, sample):
+    # Je Art nur die beste: Waldkauz 0,56 (Zeile 0), Amsel, Motor
+    mask, _names = bp.export_selection(sample, ["Waldkauz", "Amsel", "Motor"], 0.0, top_n=1)
+    assert list(sample.index[mask]) == [0, 3, 4]
+
+    # Nach Prüfung: ohne „falsch“ ist die beste Waldkauz-Erkennung 0,40 (Zeile 2)
+    rows, _copies, _targets = bp.build_export_plan(
+        sample, ["Waldkauz"], 0.0, False, bp.DEFAULT_STATUSES, False, top_n=1,
+    )
+    assert list(rows) == [2]
+
+
+def test_excerpt_plan_and_csv(bp, sample, tmp_path):
+    rows, copies, targets, starts = bp.build_excerpt_plan(
+        sample, ["Waldkauz"], 0.0, True, bp.DEFAULT_STATUSES, False, top_n=2, padding=1.0,
+    )
+
+    # Beste zuerst: 0,40 (x2 ab 3 s), dann 0,10 (x1 ab 12 s, bestätigt)
+    assert list(rows) == [2, 1]
+    assert copies == [
+        ("/a/MOTTE1/x2.WAV", os.path.join("Waldkauz", "Waldkauz_01_x2_2.0s.wav"), 2.0, 7.0),
+        ("/a/MOTTE1/x1.WAV", os.path.join("Waldkauz", "Waldkauz_02_x1_11.0s.wav"), 11.0, 16.0),
+    ]
+    assert starts.tolist() == [2.0, 11.0]
+
+    csv_path = str(tmp_path / "ref.csv")
+    review_path = bp.write_export_csv(sample, sample, rows, targets, csv_path, excerpt_starts=starts)
+
+    exported = pd.read_csv(csv_path)
+    assert exported["Start (s)"].tolist() == [1.0, 1.0]
+    assert exported["End (s)"].tolist() == [4.0, 4.0]
+    assert exported["Original Start (s)"].tolist() == [3.0, 12.0]
+    assert exported["Originaldatei"].tolist() == ["/a/MOTTE1/x2.WAV", "/a/MOTTE1/x1.WAV"]
+
+    # Prüfung passt zum Ausschnitt
+    fresh = exported.copy()
+    for column in bp.REVIEW_COLUMNS:
+        fresh[column] = ""
+    matched, _unmatched = bp.apply_reviews(
+        fresh, bp.review_keys_from_dataframe(exported), bp.read_review_file(review_path)
+    )
+    assert matched == 1
+    assert fresh[bp.REVIEW_COLUMN].tolist() == ["", "bestätigt"]
+
+
+def test_write_wav_excerpt(bp, tmp_path):
+    import wave
+
+    source = str(tmp_path / "src.wav")
+    with wave.open(source, "wb") as wav:
+        wav.setnchannels(1)
+        wav.setsampwidth(2)
+        wav.setframerate(8000)
+        wav.writeframes(bytes(2 * 8000 * 10))
+
+    target = str(tmp_path / "out.wav")
+    bp.write_wav_excerpt(source, target, 2.0, 5.5)
+
+    with wave.open(target, "rb") as wav:
+        assert wav.getframerate() == 8000
+        assert wav.getnframes() == int(3.5 * 8000)
+
+    # Ende hinter dem Dateiende wird gekürzt
+    bp.write_wav_excerpt(source, target, 9.0, 12.0)
+    with wave.open(target, "rb") as wav:
+        assert wav.getnframes() == 8000
+
+
+def test_export_confidence_range_and_best_per_species(bp, sample):
+    # Erst der Bereich (0,56 fällt heraus), dann die beste je Art: 0,40
+    mask, _names = bp.export_selection(
+        sample, ["Waldkauz"], 0.0, max_confidence=0.45, top_n=1,
+    )
+    assert list(sample.index[mask]) == [2]
+
+    rows, _copies, _targets, _starts = bp.build_excerpt_plan(
+        sample, ["Waldkauz"], 0.0, False, top_n=1, max_confidence=0.45,
+    )
+    assert list(rows) == [2]

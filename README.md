@@ -198,6 +198,13 @@ Erkennung“). Im Normalfall reicht also eine Taste pro Erkennung.
   Der Filter wirkt nur auf die Tabelle; Artenübersicht, Diagramm und Export
   haben einen eigenen Confidence-Bereich.
 - Die Spalte „Prüfung“ lässt sich sortieren: ungeprüft – bestätigt – unsicher – falsch.
+- **„🏆 je Art“** zeigt je Art nur die besten 1, 3, 5 oder 10 Erkennungen
+  (höchste Confidence), nach Art sortiert, die beste zuerst. So lassen sich
+  schnell die deutlichsten Rufe jeder Art anhören – etwa um gute Aufnahmen als
+  Referenz zu finden oder um zu prüfen, ob eine Art überhaupt sicher dabei
+  ist. Der Filter wirkt auf die Erkennungen, die Art- und Prüffilter
+  durchlassen: „✔ Bestätigt“ + „beste 3“ ergibt die drei besten bestätigten
+  Rufe je Art. Mit korrigierter Art zählt die Erkennung für die korrigierte Art.
 - **„Alle angezeigten ungeprüften …“** bewertet alle ungeprüften
   Erkennungen, die gerade angezeigt werden, auf einmal: als falsch, unsicher
   oder bestätigt. Vorher fragt der Player nach und nennt Anzahl und Arten.
@@ -395,6 +402,22 @@ wie das Diagramm, die Einstellungen werden gespeichert:
   auch die korrigierten Arten.
 - **Confidence von … bis** – nur Erkennungen in diesem Bereich (Grenzen
   eingeschlossen); gilt nicht für bestätigte Erkennungen.
+- **🏆 Je Art … beste Erkennungen** – nur die N Erkennungen mit der höchsten
+  Confidence je Art (nach Prüfung und Confidence-Bereich), „alle“ = ohne
+  Begrenzung. Vorbelegt mit der Einstellung „🏆 je Art“ der Tabelle.
+- **Nur Ausschnitte als eigene WAVs, ± … s** – statt der ganzen Aufnahme je
+  Erkennung eine kurze WAV-Datei: die Erkennung plus Vor- und Nachlauf
+  (Standard ± 1 s), Abtastrate und Bittiefe wie im Original. Gedacht für
+  Referenzrufe, etwa für eine eigene Rufsammlung oder eine Datenbank.
+  Name: Art, Rang (01 = höchste Confidence der Art) und bei
+  AudioMoth-Dateien die Uhrzeit des Ausschnittbeginns, z. B.
+  `Waldkauz_01_20260227_013012.wav` – der Ausschnitt lässt sich also wie
+  eine AudioMoth-Datei wieder öffnen, Rufzeit und Sonnenbezug stimmen.
+  Die CSV (`BirdNET_Referenzen_….csv`) zeigt mit Start/Ende auf den
+  Ausschnitt und enthält zusätzlich `Originaldatei`, `Original Start (s)`,
+  `Ausschnitt ab (s)`, `Rufzeit`, Prüfung, korrigierte Art, Notiz und mit
+  Standort `Breite`/`Länge`. Typisch: Prüfung nur „✔ bestätigt“, beste 3,
+  Ausschnitte, Unterordner pro Art.
 - **Unterordner pro Art** – sonst landen alle Dateien in einem Ordner.
 - **CSV mit ablegen** – eine BirdNET-CSV der exportierten Erkennungen mit
   Pfaden relativ zum Zielordner. Die Prüfungen dieser Erkennungen kommen in
