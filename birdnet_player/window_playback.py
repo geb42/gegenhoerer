@@ -1,0 +1,527 @@
+"""Wiedergabe, Vor-/Nachlauf, Spektrogramm-Einstellungen, Datei anzeigen."""
+
+import html
+import os
+from datetime import timedelta
+
+import pandas as pd
+from PyQt5.QtCore import QItemSelectionModel, Qt
+from PyQt5.QtGui import QFont, QFontMetrics, QKeySequence
+from PyQt5.QtWidgets import (
+    QCheckBox,
+    QComboBox,
+    QDoubleSpinBox,
+    QHBoxLayout,
+    QLabel,
+    QMessageBox,
+    QPushButton,
+    QShortcut,
+    QTableView,
+)
+
+from .constants import (
+    PLAY_TEXT_IDLE,
+    PLAY_TEXT_LOOP,
+    PLAY_TEXT_PLAYING,
+    POST_ROLL_SECONDS,
+    PRE_ROLL_SECONDS,
+    REFERENCE_PLAY_TEXT_IDLE,
+    REFERENCE_PLAY_TEXT_PLAYING,
+    ROLL_MAX_SECONDS,
+    STOP_TEXT_IDLE,
+    STOP_TEXT_STOPPED,
+    TRANSPORT_BUTTON_STYLE,
+    TRANSPORT_BUTTON_TEXTS,
+)
+from .csv_import import audiomoth_timezone, extract_audiomoth_datetime
+from .location import SUN_COLUMN
+from .review import review_status_text
+from .spectrogram import (
+    SPECTROGRAM_DEFAULT_DENOISE,
+    SPECTROGRAM_DEFAULT_MAX_FREQUENCY,
+    SPECTROGRAM_MAX_FREQUENCIES,
+    de_number,
+)
+from .system import FILE_MANAGER_NAME, reveal_in_file_manager
+from .wav_files import file_missing
+
+
+class PlaybackMixin:
+    """
+    Wiedergabe, Vor-/Nachlauf, Spektrogramm-Einstellungen, Datei anzeigen.
+
+    Teil von BirdNETPlayer (main_window.py); nutzt dessen Widgets und
+    Methoden über self.
+    """
+
+    def build_audio_row(self, main_layout):
+        """Zeile mit Abspielen/Stop, Vor-/Nachlauf und Spektrogramm-Einstellungen."""
+
+        # Audio-Steuerung
+        audio_layout = QHBoxLayout()
+
+        keys_hint = QLabel("A ← zurück   G → weiter   Leertaste ▶/■   R Referenz")
+        keys_hint.setStyleSheet("color: gray;")
+        keys_hint.setToolTip(
+            "Linke Hand auf der Grundreihe:\n"
+            "A  zurück · S  bestätigt · D  unsicher · F  falsch · G  weiter\n"
+            "Leertaste oder Enter  abspielen/stoppen · ⌫  Prüfstatus entfernen\n"
+            "R (über F)  Referenzruf abspielen/stoppen\n"
+            "Pfeiltasten ↑ ↓ funktionieren weiterhin."
+        )
+
+        self.play_button = QPushButton()
+        self.play_button.setObjectName("playButton")
+        self.play_button.clicked.connect(self.play_current)
+
+        self.stop_button = QPushButton()
+        self.stop_button.setObjectName("stopButton")
+        self.stop_button.clicked.connect(self.stop_all)
+
+        # Breite fest an der längsten (fetten) Beschriftung ausrichten,
+        # damit die Buttons beim Zustandswechsel nicht springen.
+        bold_font = QFont(self.play_button.font())
+        bold_font.setBold(True)
+        metrics = QFontMetrics(bold_font)
+        button_width = max(
+            metrics.horizontalAdvance(text) for text in TRANSPORT_BUTTON_TEXTS
+        ) + 40
+
+        for button in (self.play_button, self.stop_button):
+            button.setStyleSheet(TRANSPORT_BUTTON_STYLE)
+            button.setMinimumWidth(button_width)
+
+        # Leertaste / Enter: Wiedergabe der aktuellen Zeile starten bzw. stoppen.
+        # Im Filterfeld bleibt die Leertaste normale Texteingabe; in den
+        # Zellen-Editoren bestätigt Enter die Eingabe (siehe EditorDelegate).
+        for key in (Qt.Key_Space, Qt.Key_Return, Qt.Key_Enter):
+            shortcut = QShortcut(QKeySequence(key), self)
+            shortcut.setContext(Qt.WindowShortcut)
+            shortcut.setAutoRepeat(False)
+            shortcut.activated.connect(self.toggle_playback)
+
+        self.loop_checkbox = QCheckBox("Playback Loop")
+        self.loop_checkbox.toggled.connect(self.loop_toggled)
+
+        self.spectrogram_checkbox = QCheckBox("Spektrogramm")
+        self.spectrogram_checkbox.toggled.connect(self.toggle_spectrogram)
+
+        self.max_frequency_combo = QComboBox()
+        self.max_frequency_combo.setToolTip("Obere Frequenzgrenze des Spektrogramms")
+        for label, frequency in SPECTROGRAM_MAX_FREQUENCIES:
+            self.max_frequency_combo.addItem(label, frequency)
+        self.max_frequency_combo.currentIndexChanged.connect(self.max_frequency_changed)
+
+        # Vor- und Nachlauf beim Abspielen einer Erkennung
+        self.pre_roll_spin = self._roll_spin(
+            "Sekunden, die vor dem erkannten Segment mit abgespielt werden"
+        )
+        self.post_roll_spin = self._roll_spin(
+            "Sekunden, die nach dem erkannten Segment mit abgespielt werden"
+        )
+
+        self.denoise_checkbox = QCheckBox("Rauschen ausgleichen")
+        self.denoise_checkbox.setToolTip(
+            "Rauschteppich je Frequenz abziehen: Gleichmäßiges Rauschen (Wind,\n"
+            "Verkehr) wird überall gleich hell, leise Rufe – z. B. Eulen im\n"
+            "tiefen Bereich – heben sich deutlicher ab. Gilt auch für den\n"
+            "PNG-Export und die Referenz."
+        )
+
+        # Fokus bleibt in der Tabelle, damit die Tastenkürzel weiter greifen
+        for widget in (
+            self.play_button,
+            self.stop_button,
+            self.loop_checkbox,
+            self.spectrogram_checkbox,
+            self.max_frequency_combo,
+            self.denoise_checkbox,
+        ):
+            widget.setFocusPolicy(Qt.NoFocus)
+
+        audio_layout.addWidget(self.play_button)
+        audio_layout.addWidget(self.stop_button)
+        audio_layout.addWidget(self.loop_checkbox)
+        audio_layout.addSpacing(12)
+        audio_layout.addWidget(QLabel("Vorlauf"))
+        audio_layout.addWidget(self.pre_roll_spin)
+        audio_layout.addWidget(QLabel("Nachlauf"))
+        audio_layout.addWidget(self.post_roll_spin)
+        audio_layout.addSpacing(16)
+        audio_layout.addWidget(keys_hint)
+        audio_layout.addSpacing(20)
+        audio_layout.addWidget(self.spectrogram_checkbox)
+        audio_layout.addWidget(QLabel("bis"))
+        audio_layout.addWidget(self.max_frequency_combo)
+        audio_layout.addWidget(self.denoise_checkbox)
+        audio_layout.addStretch()
+        main_layout.addLayout(audio_layout)
+
+    # --------------------------------------------------------
+    # Wiedergabe
+    # --------------------------------------------------------
+
+    def play_proxy_row(self, proxy_row):
+
+        proxy_index = self.proxy_model.index(proxy_row, 0)
+
+        if not proxy_index.isValid():
+            return
+
+        source_index = self.proxy_model.mapToSource(proxy_index)
+
+        if source_index.isValid():
+            self.play_dataframe_row(source_index.row())
+
+    def play_current(self):
+
+        current = self.table.currentIndex()
+
+        if not current.isValid():
+            QMessageBox.information(
+                self,
+                "Keine Auswahl",
+                "Bitte zuerst eine Zeile auswählen.",
+            )
+            return
+
+        self.play_proxy_row(current.row())
+
+    def toggle_playback(self):
+        """Leertaste/Enter: laufende Wiedergabe stoppen, sonst aktuelle Zeile abspielen."""
+
+        if self.audio.is_playing() or self.reference_audio.is_playing():
+            self.stop_all()
+            return
+
+        current = self.table.currentIndex()
+
+        if not current.isValid():
+
+            # Noch keine Zeile gewählt -> mit der ersten sichtbaren beginnen
+            if self.proxy_model.rowCount() == 0:
+                return
+
+            current = self.proxy_model.index(0, 0)
+            self.table.selectionModel().setCurrentIndex(
+                current,
+                QItemSelectionModel.ClearAndSelect | QItemSelectionModel.Rows,
+            )
+            self.table.scrollTo(current, QTableView.PositionAtCenter)
+
+        self.play_proxy_row(current.row())
+
+    def play_dataframe_row(self, row):
+
+        if not 0 <= row < len(self.df):
+            return
+
+        data = self.df.iloc[row]
+
+        filename = str(data["File"])
+        start = data["Start (s)"]
+        end = data["End (s)"]
+
+        if pd.isna(start) or pd.isna(end):
+            QMessageBox.warning(self, "Fehler", "Start- oder Endzeit ist ungültig.")
+            return
+
+        start = float(start)
+        end = float(end)
+
+        # WAV-Datei fehlt -> nach dem Speicherort fragen
+        if file_missing(filename):
+
+            answer = QMessageBox.question(
+                self,
+                "WAV-Datei nicht gefunden",
+                "Die WAV-Datei wurde nicht gefunden:\n\n" + filename
+                + "\n\nMöchtest du den Ordner wählen, in dem die WAV-Dateien liegen?",
+                QMessageBox.Yes | QMessageBox.No,
+                QMessageBox.Yes,
+            )
+
+            if answer == QMessageBox.Yes:
+                self.choose_wav_folder()
+                filename = str(self.df.at[row, "File"])
+
+        # Anzeige der Datei
+        self.current_file_path = filename
+        self.current_file_label.setText(
+            '<a href="file">' + html.escape(filename, quote=True) + "</a>"
+        )
+
+        # AudioMoth-Dateistart und tatsächliche Rufzeit
+        file_dt = extract_audiomoth_datetime(filename)
+
+        if file_dt is not None:
+            file_time_text = file_dt.strftime("%d.%m.%Y %H:%M:%S")
+
+            detection_dt = file_dt + timedelta(seconds=start)
+            detection_time_text = (
+                detection_dt.strftime("%d.%m.%Y %H:%M:%S")
+                + f".{detection_dt.microsecond // 100000}"
+            )
+        else:
+            file_time_text = "Zeit nicht aus Dateinamen lesbar"
+            detection_time_text = "nicht berechenbar"
+
+        confidence = data["Confidence"]
+        confidence_text = "–" if pd.isna(confidence) else f"{confidence:g}"
+
+        self.status_label.setText(
+            f"{data['Common name']} ({data['Scientific name']}) | "
+            f"Confidence: {confidence_text} | "
+            f"Datei: {file_time_text} | "
+            f"Ruf: {detection_time_text}"
+            + (f" | {data[SUN_COLUMN]}" if data[SUN_COLUMN] else "")
+        )
+
+        self.spectrogram_row = row
+        source = self.source_of_row(row)
+        self.spectrogram.source_label = source.label if source else self.source_label
+        self.spectrogram.show_segment(
+            filename,
+            start,
+            end,
+            title=f"{data['Common name']} ({data['Scientific name']}) · "
+                  f"Confidence {confidence_text}",
+            name=str(data["Common name"]),
+        )
+        self.request_reference()
+
+        # Mit Vor- und Nachlauf um das BirdNET-Segment abspielen
+        self.reference_audio.stop()
+        self.audio.play_segment(
+            filename,
+            max(0.0, start - self.pre_roll_spin.value()),
+            end + self.post_roll_spin.value(),
+            self.loop_checkbox.isChecked(),
+        )
+
+    @staticmethod
+    def _roll_spin(tooltip):
+        spin = QDoubleSpinBox()
+        spin.setRange(0.0, ROLL_MAX_SECONDS)
+        spin.setSingleStep(0.5)
+        spin.setDecimals(1)
+        spin.setSuffix(" s")
+        spin.setToolTip(tooltip)
+        # Fokus bleibt in der Tabelle, damit die Tastenkürzel weiter greifen
+        spin.setFocusPolicy(Qt.ClickFocus)
+        return spin
+
+    def roll_changed(self, _value=None):
+        """Vor-/Nachlauf speichern und den Spektrogramm-Kontext anpassen."""
+
+        pre = self.pre_roll_spin.value()
+        post = self.post_roll_spin.value()
+        self.settings.setValue("playback_pre_roll", pre)
+        self.settings.setValue("playback_post_roll", post)
+        self.spectrogram.set_context(pre, post)
+
+    def loop_toggled(self, checked):
+
+        self.audio.set_loop(checked)
+        self.reference_audio.set_loop(checked)
+        self.update_transport_buttons()
+
+    def stop_all(self):
+        """Erkennung und Referenz stoppen."""
+
+        self.audio.stop()
+        self.reference_audio.stop()
+
+    def update_transport_buttons(self, _playing=None):
+        """Hebt den Button des aktuellen Zustands (spielt / gestoppt) hervor."""
+
+        playing = self.audio.is_playing()
+        reference_playing = self.reference_audio.is_playing()
+        stopped = not (playing or reference_playing)
+
+        if playing:
+            play_text = PLAY_TEXT_LOOP if self.audio.loop else PLAY_TEXT_PLAYING
+        else:
+            play_text = PLAY_TEXT_IDLE
+
+        stop_text = STOP_TEXT_STOPPED if stopped else STOP_TEXT_IDLE
+
+        self.play_button.setText(play_text)
+        self.stop_button.setText(stop_text)
+
+        shortcut_hint = "\nLeertaste oder Enter: Wiedergabe starten/stoppen"
+
+        self.play_button.setToolTip(
+            ("Wiedergabe läuft – klicken, um die ausgewählte Zeile neu abzuspielen"
+             if playing else "Ausgewählte Zeile abspielen")
+            + shortcut_hint
+        )
+        self.stop_button.setToolTip(
+            ("Keine Wiedergabe aktiv" if stopped else "Wiedergabe stoppen")
+            + shortcut_hint
+        )
+
+        self.reference_play_button.setText(
+            REFERENCE_PLAY_TEXT_PLAYING if reference_playing else REFERENCE_PLAY_TEXT_IDLE
+        )
+        self.reference_play_button.setToolTip(
+            "Referenzausschnitt abspielen bzw. stoppen (Taste R).\n"
+            "Ein Klick in die Referenz spielt ab dieser Stelle."
+        )
+
+        for button, active in (
+            (self.play_button, playing),
+            (self.stop_button, stopped),
+            (self.reference_play_button, reference_playing),
+        ):
+            button.setProperty("active", active)
+            # Dynamische Property -> Stylesheet neu anwenden
+            button.style().unpolish(button)
+            button.style().polish(button)
+
+    # --------------------------------------------------------
+    # Spektrogramm
+    # --------------------------------------------------------
+
+    def update_playback_marker(self, seconds):
+        """Abspielposition vom Player -> Linie im Spektrogramm."""
+
+        if seconds < 0 or self.audio.filename != self.spectrogram.filename:
+            self.spectrogram.set_playback_position(None)
+        else:
+            self.spectrogram.set_playback_position(seconds)
+
+    def spectrogram_header(self):
+        """Kopfzeile für den PNG-Export (Art, Confidence, Prüfstatus, Rufzeit)."""
+
+        row = self.spectrogram_row
+
+        if row is None or not 0 <= row < len(self.df):
+            return {}
+
+        data = self.df.iloc[row]
+        filename = str(data["File"])
+        start = float(data["Start (s)"])
+
+        confidence = data["Confidence"]
+        confidence_text = "–" if pd.isna(confidence) else de_number(confidence, 2)
+
+        # Rufzeit = Dateistart (AudioMoth-Name) + Segmentbeginn
+        file_dt = extract_audiomoth_datetime(filename)
+
+        if file_dt is not None:
+            detection_dt = file_dt + timedelta(seconds=start)
+            time_text = detection_dt.strftime("%d.%m.%Y, %H:%M:%S Uhr")
+            timezone = audiomoth_timezone(filename)
+            if timezone:
+                time_text += f" ({timezone})"
+            if data[SUN_COLUMN]:
+                time_text += f" · {data[SUN_COLUMN]}"
+        else:
+            time_text = "Zeitpunkt nicht aus Dateinamen lesbar"
+
+        return {
+            "species": f"{data['Common name']} ({data['Scientific name']})",
+            "details": f"{self.score_label(row)} {confidence_text} · "
+                       f"Prüfung: {review_status_text(data)}",
+            "time": time_text,
+        }
+
+    def play_from_position(self, seconds):
+        """Klick ins Spektrogramm: ab dort bis zum Ende des Ausschnitts abspielen."""
+
+        filename = self.spectrogram.filename
+
+        if not filename or file_missing(filename):
+            return
+
+        self.reference_audio.stop()
+        self.audio.play_segment(
+            filename,
+            seconds,
+            self.spectrogram.view_end,
+            self.loop_checkbox.isChecked(),
+        )
+
+    def toggle_spectrogram(self, visible):
+
+        self.spectrogram.setVisible(visible)
+        self.max_frequency_combo.setEnabled(visible)
+        self.denoise_checkbox.setEnabled(visible)
+        self.settings.setValue("spectrogram_visible", visible)
+
+    def denoise_toggled(self, checked):
+        self.spectrogram.set_denoise(checked)
+        self.settings.setValue("spectrogram_denoise", checked)
+
+    def max_frequency_changed(self, _index=None):
+
+        frequency = self.max_frequency_combo.currentData()
+        self.spectrogram.set_max_frequency(frequency)
+        self.settings.setValue("spectrogram_max_frequency", frequency)
+
+    # --------------------------------------------------------
+    # Link zur Datei (Finder / Explorer / Dateimanager)
+    # --------------------------------------------------------
+
+    def show_audio_error(self, message):
+        self.status_label.setText(f"Wiedergabe: {message}")
+
+    def file_link_clicked(self, _link):
+
+        if self.current_file_path:
+            self.open_file_in_file_manager(self.current_file_path)
+
+    def open_file_in_file_manager(self, filename):
+
+        if not filename:
+            return
+
+        if not os.path.exists(filename):
+            QMessageBox.warning(
+                self,
+                "Datei nicht gefunden",
+                "Die Datei existiert nicht mehr:\n\n" + filename,
+            )
+            return
+
+        try:
+            reveal_in_file_manager(filename)
+        except Exception as e:
+            QMessageBox.warning(
+                self, f"{FILE_MANAGER_NAME} konnte nicht geöffnet werden", str(e)
+            )
+
+    def restore_playback_settings(self):
+        """Gespeicherten Vor-/Nachlauf und die Spektrogramm-Einstellungen übernehmen."""
+
+        # Gespeicherter Vor- und Nachlauf
+        self.pre_roll_spin.setValue(
+            self.settings.value("playback_pre_roll", PRE_ROLL_SECONDS, type=float)
+        )
+        self.post_roll_spin.setValue(
+            self.settings.value("playback_post_roll", POST_ROLL_SECONDS, type=float)
+        )
+        self.roll_changed()
+        self.pre_roll_spin.valueChanged.connect(self.roll_changed)
+        self.post_roll_spin.valueChanged.connect(self.roll_changed)
+
+        # Gespeicherte Spektrogramm-Einstellungen
+        index = self.max_frequency_combo.findData(
+            self.settings.value(
+                "spectrogram_max_frequency", SPECTROGRAM_DEFAULT_MAX_FREQUENCY, type=int
+            )
+        )
+        self.max_frequency_combo.setCurrentIndex(max(index, 0))
+        self.max_frequency_changed()
+
+        denoise = self.settings.value(
+            "spectrogram_denoise", SPECTROGRAM_DEFAULT_DENOISE, type=bool
+        )
+        self.denoise_checkbox.setChecked(denoise)
+        self.spectrogram.set_denoise(denoise)
+        self.denoise_checkbox.toggled.connect(self.denoise_toggled)
+
+        visible = self.settings.value("spectrogram_visible", True, type=bool)
+        self.spectrogram_checkbox.setChecked(visible)
+        self.toggle_spectrogram(visible)

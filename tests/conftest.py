@@ -74,8 +74,35 @@ class SilentAudioPlayer:
 
 @pytest.fixture(scope="session")
 def bp():
-    import birdnet_qt_player
-    return birdnet_qt_player
+    """Das Paket birdnet_player; alle öffentlichen Namen liegen direkt darin."""
+
+    import birdnet_player
+    return birdnet_player
+
+
+def patch_everywhere(monkeypatch, name, value):
+    """
+    Ersetzt einen Namen in allen Modulen von birdnet_player, die ihn kennen.
+
+    Nach der Aufteilung in Module hat jedes Modul seine eigene Bindung
+    (z. B. ``QSettings`` oder ``create_audio_backend``); ein Patch nur im
+    Paket würde die Module nicht erreichen.
+    """
+
+    import birdnet_player
+
+    modules = [birdnet_player] + [
+        module for key, module in sorted(sys.modules.items())
+        if key.startswith("birdnet_player.")
+    ]
+    found = False
+
+    for module in modules:
+        if hasattr(module, name):
+            monkeypatch.setattr(module, name, value)
+            found = True
+
+    assert found, f"{name} gibt es in birdnet_player nicht"
 
 
 @pytest.fixture(scope="session")
@@ -145,12 +172,14 @@ def player(bp, qapp, monkeypatch, tmp_path, messages):
 
     settings_file = str(tmp_path / "einstellungen.ini")
 
-    monkeypatch.setattr(
-        bp, "QSettings", lambda *args, **kwargs: QSettings(settings_file, QSettings.IniFormat)
+    patch_everywhere(
+        monkeypatch, "QSettings",
+        lambda *args, **kwargs: QSettings(settings_file, QSettings.IniFormat),
     )
-    monkeypatch.setattr(bp, "create_audio_backend", SilentAudioPlayer)
-    monkeypatch.setattr(
-        bp, "reference_cache_directory", lambda: str(tmp_path / "cache" / "xeno-canto")
+    patch_everywhere(monkeypatch, "create_audio_backend", SilentAudioPlayer)
+    patch_everywhere(
+        monkeypatch, "reference_cache_directory",
+        lambda: str(tmp_path / "cache" / "xeno-canto"),
     )
 
     window = bp.BirdNETPlayer()

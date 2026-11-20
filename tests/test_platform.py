@@ -5,6 +5,8 @@ import wave
 import numpy as np
 import pytest
 
+from conftest import patch_everywhere
+
 
 def write_wav(path, samples, rate, channels=1):
     """Schreibt float-Samples (-1 … 1, Frames × Kanäle) als 16-Bit-WAV."""
@@ -91,8 +93,8 @@ def test_audio_error_without_device(bp, monkeypatch, tmp_path):
     path = tmp_path / "stille.wav"
     write_wav(path, np.zeros(100), 8000)
 
-    monkeypatch.setattr(bp, "QAudioOutput", None)
-    monkeypatch.setattr(bp, "QT_MULTIMEDIA_ERROR", "libpulse fehlt")
+    patch_everywhere(monkeypatch, "QAudioOutput", None)
+    patch_everywhere(monkeypatch, "QT_MULTIMEDIA_ERROR", "libpulse fehlt")
 
     with pytest.raises(bp.AudioError, match="QtMultimedia"):
         bp.create_audio_backend(str(path))
@@ -105,7 +107,7 @@ def test_segment_player_reports_errors(bp, qapp, monkeypatch, tmp_path):
     def failing_backend(_filename):
         raise bp.AudioError("kein Audioausgabegerät")
 
-    monkeypatch.setattr(bp, "create_audio_backend", failing_backend)
+    patch_everywhere(monkeypatch, "create_audio_backend", failing_backend)
 
     audio = bp.SegmentAudioPlayer()
     errors = []

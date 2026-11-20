@@ -1,0 +1,231 @@
+"""Prüfung der Erkennungen: Prüfdatei lesen/schreiben, Auswahl nach Prüfstatus."""
+
+import math
+import os
+
+import pandas as pd
+
+from .constants import (
+    CORRECTED_COLUMN,
+    NOTE_COLUMN,
+    REVIEW_COLUMN,
+    REVIEW_COLUMNS,
+    REVIEW_FILE_COLUMNS,
+    REVIEW_FILE_SUFFIX,
+    REVIEW_KEY_COLUMNS,
+    STATUS_CONFIRMED,
+    STATUS_LABELS,
+    STATUS_NONE,
+    STATUS_REJECTED,
+    STATUS_UNCERTAIN,
+)
+from .csv_import import is_missing
+
+
+# Spalten der Prüfung der Erkennungen: "Prüfung" ist leer (= ungeprüft) oder
+# "bestätigt" / "falsch" / "unsicher", dazu ggf. eine korrigierte Art.
+# Fehlen die Spalten, gilt die Erkennung als ungeprüft.
+REVIEW_STATUS_COLUMN = "Prüfung"
+REVIEW_CORRECTED_COLUMN = "Korrigierte Art"
+
+
+def review_status_text(row):
+    """Prüfstatus einer Tabellenzeile als Text, z. B. "falsch, korrigiert: Waldohreule"."""
+
+    def text(column):
+        value = row.get(column, "")
+        return "" if is_missing(value) else str(value).strip()
+
+    status = text(REVIEW_STATUS_COLUMN) or "ungeprüft"
+    corrected = text(REVIEW_CORRECTED_COLUMN)
+
+    return f"{status}, korrigiert: {corrected}" if corrected else status
+
+
+# ============================================================
+# Prüfdatei lesen / schreiben
+# ============================================================
+
+def review_file_path(csv_path):
+    return os.path.splitext(csv_path)[0] + REVIEW_FILE_SUFFIX
+
+
+def _round_time(value):
+    try:
+        value = float(value)
+    except (TypeError, ValueError):
+        return None
+    return None if math.isnan(value) else round(value, 3)
+
+
+def review_key(file, start, end, scientific_name):
+    """Schlüssel einer Erkennung: Pfad wie in der CSV, Segment, Art."""
+
+    return (
+        "" if is_missing(file) else str(file),
+        _round_time(start),
+        _round_time(end),
+        "" if is_missing(scientific_name) else str(scientific_name),
+    )
+
+
+def review_keys_from_dataframe(df):
+    """Schlüssel aller Zeilen einer BirdNET-CSV (vor dem Auflösen der Pfade)."""
+
+    return [
+        review_key(*values)
+        for values in zip(*(df[column] for column in REVIEW_KEY_COLUMNS))
+    ]
+
+
+def read_review_file(path):
+    """Prüfdatei lesen. Alle Werte bleiben Text; fehlende Spalten werden ergänzt."""
+
+    review = pd.read_csv(path, dtype=str, keep_default_na=False, encoding="utf-8-sig")
+
+    missing = [c for c in REVIEW_KEY_COLUMNS + [REVIEW_COLUMN] if c not in review.columns]
+
+    if missing:
+        raise ValueError("Folgende Spalten fehlen: " + ", ".join(missing))
+
+    for column in REVIEW_FILE_COLUMNS:
+        if column not in review.columns:
+            review[column] = ""
+
+    review = review[REVIEW_FILE_COLUMNS].copy()
+
+    for column in REVIEW_COLUMNS:
+        review[column] = review[column].str.strip()
+
+    review[REVIEW_COLUMN] = review[REVIEW_COLUMN].str.lower()
+
+    return review
+
+
+def apply_reviews(df, keys, review):
+    """
+    Gespeicherte Prüfungen in df übernehmen.
+
+    Rückgabe: (Anzahl übernommener Erkennungen, nicht zuordenbare Zeilen der Prüfdatei).
+    Die nicht zuordenbaren Zeilen werden beim Speichern wieder mitgeschrieben,
+    damit nichts verloren geht (z. B. nach einer neuen BirdNET-Analyse).
+    """
+
+    review_keys = review_keys_from_dataframe(review)
+    lookup = dict(zip(review_keys, zip(*(review[c] for c in REVIEW_COLUMNS))))
+
+    matched = 0
+
+    for row, key in enumerate(keys):
+
+        values = lookup.get(key)
+
+        if values is None:
+            continue
+
+        for column, value in zip(REVIEW_COLUMNS, values):
+            df.at[row, column] = value
+
+        matched += 1
+
+    known = set(keys)
+    unmatched = review[[key not in known for key in review_keys]]
+
+    return matched, unmatched.reset_index(drop=True)
+
+
+def build_review_table(df, files, unmatched=None):
+    """
+    Alle geprüften oder kommentierten Erkennungen als Tabelle für die Prüfdatei.
+
+    files: Dateipfad je Zeile von df, so wie er in der zugehörigen CSV steht
+    (beim Datensatz-Export also der neue, relative Pfad).
+    """
+
+    rows = df.loc[(df[REVIEW_COLUMNS] != "").any(axis=1)]
+    positions = df.index.get_indexer(rows.index)
+
+    table = pd.DataFrame({
+        "File": [files[position] for position in positions],
+        "Start (s)": rows["Start (s)"].to_numpy(),
+        "End (s)": rows["End (s)"].to_numpy(),
+        "Scientific name": rows["Scientific name"].to_numpy(),
+        "Common name": rows["Common name"].to_numpy(),
+        "Confidence": rows["Confidence"].to_numpy(),
+        REVIEW_COLUMN: rows[REVIEW_COLUMN].to_numpy(),
+        CORRECTED_COLUMN: rows[CORRECTED_COLUMN].to_numpy(),
+        NOTE_COLUMN: rows[NOTE_COLUMN].to_numpy(),
+    })
+
+    if unmatched is not None and not unmatched.empty:
+        table = pd.concat([table, unmatched[REVIEW_FILE_COLUMNS]], ignore_index=True)
+
+    return table
+
+
+def write_review_file(path, table):
+    """Atomar schreiben: bei einem Fehler bleibt die alte Datei erhalten."""
+
+    temporary = path + ".tmp"
+    table.to_csv(temporary, index=False, encoding="utf-8-sig")
+    os.replace(temporary, path)
+
+
+# ============================================================
+# Auswahl nach Prüfung (Diagramm und Datensatz-Export)
+# ============================================================
+
+# Standard: alles außer „falsch“
+DEFAULT_STATUSES = frozenset({STATUS_CONFIRMED, STATUS_UNCERTAIN, STATUS_NONE})
+
+
+def statuses_to_text(statuses):
+    """Prüfstatus für QSettings, z. B. "bestätigt,unsicher,ungeprüft"."""
+    return ",".join(STATUS_LABELS[s] for s in STATUS_LABELS if s in statuses)
+
+
+def statuses_from_text(text):
+    """Gegenstück zu statuses_to_text; None, wenn nichts Gültiges drinsteht."""
+
+    labels = {label: status for status, label in STATUS_LABELS.items()}
+    parsed = {labels[t] for t in str(text or "").split(",") if t in labels}
+
+    return parsed or None
+
+
+def effective_detections(df, use_corrected):
+    """
+    Art und Prüfstatus, für die eine Erkennung zählt.
+
+    Mit use_corrected zählt eine Erkennung mit korrigierter Art für die
+    korrigierte Art; eine als „falsch“ markierte Erkennung mit korrigierter
+    Art gilt dabei als bestätigt (die tatsächliche Art wurde ja bestimmt).
+
+    Rückgabe: (Art, Prüfstatus) als Series.
+    """
+
+    species = df["Common name"].fillna("").astype(str)
+    status = df[REVIEW_COLUMN]
+
+    if use_corrected:
+        corrected = df[CORRECTED_COLUMN]
+        has_corrected = corrected != ""
+        species = species.where(~has_corrected, corrected)
+        status = status.where(
+            ~(has_corrected & (status == STATUS_REJECTED)), STATUS_CONFIRMED
+        )
+
+    return species, status
+
+
+def review_mask(df, status, statuses, min_confidence, max_confidence=1.0):
+    """
+    Erkennungen mit einem der gewählten Prüfstatus und einer Confidence von
+    min_confidence bis max_confidence (Grenzen eingeschlossen). Der
+    Confidence-Bereich gilt nicht für bestätigte Erkennungen.
+    """
+
+    confidence = df["Confidence"].fillna(0)
+    confident = (confidence >= min_confidence) & (confidence <= max_confidence)
+
+    return status.isin(statuses) & (confident | (status == STATUS_CONFIRMED))
