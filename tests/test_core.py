@@ -517,3 +517,90 @@ def test_map_projection_roundtrip(bp):
     for lat, lon, zoom in ((48.137, 11.575, 15), (-33.9, 18.4, 3), (0, 0, 2)):
         x, y = bp.world_pixel(lat, lon, zoom)
         assert bp.world_coordinates(x, y, zoom) == pytest.approx((lat, lon), abs=1e-9)
+
+
+# ------------------------------------------------------------
+# CSVs aus Excel (Windows/macOS): Semikolon, Windows-1252, Dezimalkomma
+# ------------------------------------------------------------
+
+EXCEL_ROWS = [
+    ["Start (s)", "End (s)", "Scientific name", "Common name", "Confidence", "File"],
+    ["27,0", "30,0", "Strix aluco", "Waldkauz", "0,5641", r"C:\Aufnahmen\MOTTE1\a.WAV"],
+    ["3", "6", "Turdus merula", "Amsel", "0,9", r"C:\Aufnahmen\MOTTE1\b.WAV"],
+    ["12,5", "15,5", "Cyanistes caeruleus", "Blaumeise, Männchen", "0,25", r"C:\Aufnahmen\Größe\c.WAV"],
+]
+
+
+def write_rows(path, rows, separator, encoding):
+    def cell(value):
+        return f'"{value}"' if separator in value else value
+
+    text = "\r\n".join(separator.join(cell(v) for v in row) for row in rows) + "\r\n"
+    path.write_bytes(text.encode(encoding))
+
+
+@pytest.mark.parametrize("separator, encoding", [
+    (";", "cp1252"),      # Excel unter Windows, deutsch
+    (";", "utf-8-sig"),   # Excel „CSV UTF-8“
+    ("\t", "utf-8"),
+    (",", "utf-8"),
+])
+def test_excel_csv_variants(bp, tmp_path, separator, encoding):
+
+    rows = EXCEL_ROWS
+    if separator == ",":
+        rows = [[v.replace(",", ".") if v[:1].isdigit() else v for v in row] for row in rows]
+
+    path = tmp_path / "excel.csv"
+    write_rows(path, rows, separator, encoding)
+
+    df = bp.read_detection_csv(str(path))
+
+    assert list(df.columns) == EXCEL_ROWS[0]
+    assert df["Confidence"].tolist() == [0.5641, 0.9, 0.25]
+    assert df["Start (s)"].tolist() == [27.0, 3.0, 12.5]
+    assert df["Common name"].tolist() == ["Waldkauz", "Amsel", "Blaumeise, Männchen"]
+    assert df["File"].iloc[2] == r"C:\Aufnahmen\Größe\c.WAV"
+
+
+def test_excel_empty_columns_and_rows_are_dropped(bp, tmp_path):
+
+    path = tmp_path / "excel.csv"
+    rows = [row + [""] for row in EXCEL_ROWS] + [[""] * 7]
+    write_rows(path, rows, ";", "cp1252")
+
+    df = bp.read_detection_csv(str(path))
+
+    assert list(df.columns) == EXCEL_ROWS[0]
+    assert len(df) == 3
+
+
+def test_text_with_commas_stays_text(bp):
+    df = pd.DataFrame({"Notiz": ["1,5 m hoch", "2,0"], "Zahl": ["1,5", None]})
+    df = bp.fix_decimal_commas(df)
+
+    assert df["Notiz"].tolist() == ["1,5 m hoch", "2,0"]
+    assert df["Zahl"].iloc[0] == 1.5 and pd.isna(df["Zahl"].iloc[1])
+
+
+def test_birdnet_examples_read_unchanged(bp):
+    path = glob.glob(os.path.join(os.path.dirname(TESTDATA), "examples", "Card 1", "*.csv"))[0]
+    pd.testing.assert_frame_equal(bp.read_detection_csv(path), pd.read_csv(path))
+
+
+def test_wav_index_skips_hidden_and_system_folders(bp, tmp_path):
+    for folder in (".Trashes", "System Volume Information", "$RECYCLE.BIN", "MOTTE1"):
+        (tmp_path / folder).mkdir()
+        (tmp_path / folder / "a.WAV").write_bytes(b"")
+
+    index = bp.build_wav_index(str(tmp_path))
+
+    assert index["a.wav"] == [str(tmp_path / "MOTTE1" / "a.WAV")]
+
+
+def test_emoji_labels_without_emoji_font(bp, monkeypatch):
+    monkeypatch.setattr(bp, "_emoji_font_available", False)
+    assert bp.with_emoji("📍", "Standort …") == "Standort …"
+
+    monkeypatch.setattr(bp, "_emoji_font_available", True)
+    assert bp.with_emoji("📍", "Standort …") == "📍 Standort …"

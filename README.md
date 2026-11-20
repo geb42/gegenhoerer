@@ -49,6 +49,10 @@ Pfade in den CSV-Dateien dürfen von einem anderen System stammen
 sucht die WAV-Dateien dann wie unten beschrieben anhand von Dateiname und
 Ordnern.
 
+Die Knöpfe zeigen bunte Symbole (📍, 📋, 📊, 📁, 🔑), wenn eine Emoji-Schrift
+installiert ist. Fehlt sie unter Linux, steht dort nur Text; nachinstallieren
+z. B. mit `sudo apt install fonts-noto-color-emoji`.
+
 ## Beispieldaten
 
 Im Ordner `examples/` liegen zwei BirdNET-Exporte (AudioMoth „Motte 1“ und
@@ -77,6 +81,16 @@ unter den Pfaden aus der CSV, fragt der Player nach dem WAV-Ordner: dann
 Die Tests (siehe unten) verwenden dieselben Dateien.
 
 Die BTO-Beispieldatei verweist auf Aufnahmen, die nicht in `testdata/` liegen.
+
+## CSVs aus Excel
+
+Wurde eine Ergebnis-CSV in Excel bearbeitet und wieder als CSV gespeichert,
+öffnet der Player sie trotzdem: Er erkennt Komma, Semikolon (deutsches Excel)
+oder Tabulator als Trennzeichen, UTF-8 oder den Windows-Zeichensatz
+(Umlaute in Artnamen und Pfaden) und Dezimalkommas wie `0,85`. Leere
+Spalten und Zeilen, die Excel anhängt, werden ignoriert. Windows-Pfade
+(`C:\Aufnahmen\…`) werden wie macOS- und Linux-Pfade nach dem Dateinamen
+und den Ordnern davor zugeordnet.
 
 ## BTO Acoustic Pipeline
 
@@ -200,7 +214,7 @@ Prüfdatei erhalten.
 ## Mehrere CSV-Dateien
 
 Im Dialog von **„CSV öffnen …“** lassen sich mehrere Dateien auf einmal
-wählen, z. B. die Ergebnisse von Motte 1 und Motte 2. **„＋ CSV …“** fügt
+wählen, z. B. die Ergebnisse von Motte 1 und Motte 2. **„+ CSV …“** fügt
 weitere zu den geöffneten hinzu. Alle Erkennungen stehen dann in einer
 gemeinsamen Tabelle:
 
@@ -534,7 +548,8 @@ python -m pytest
 
 - `tests/test_core.py` – WAV-Zuordnung, Prüfdatei, Auswahl nach Prüfung,
   Export-Plan, BTO-Import, Spektrogramm-Berechnung, Artenübersicht,
-  Artenlisten, Sonnenauf- und -untergang, Koordinaten, Standortdatei.
+  Artenlisten, Sonnenauf- und -untergang, Koordinaten, Standortdatei,
+  CSVs aus Excel, versteckte Ordner, Beschriftung ohne Emoji-Schrift.
 - `tests/test_gui.py` – das Hauptfenster mit den Beispiel-CSVs und
   `testdata/`: WAV-Suche, Spektrogramm, Abspiellinie, Prüfung per Taste,
   PNG-Export, Datensatz-Export samt Prüfdatei, BTO-Import, Diagramm,

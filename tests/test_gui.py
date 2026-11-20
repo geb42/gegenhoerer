@@ -795,3 +795,19 @@ def test_export_keeps_recorder_and_locations(bp, player, examples, tmp_path):
     player.load_csv(out)
     assert set(player.df[bp.RECORDER_COLUMN]) == {"MOTTE1"}
     assert (player.df[bp.SUN_COLUMN] != "").all()
+
+
+def test_excel_csv_from_windows_loads(bp, player, examples, tmp_path):
+    """Beispiel-CSV, wie Excel (deutsch, Windows) sie speichert, findet ihre WAVs."""
+
+    source = pd.read_csv(examples / MOTTE1_CSV)
+    source["File"] = source["File"].str.replace("/", "\\", regex=False)
+    path = tmp_path / "excel_motte1.csv"
+    text = source.to_csv(sep=";", decimal=",", index=False, lineterminator="\r\n")
+    path.write_bytes(text.encode("cp1252"))
+
+    player.load_csv(str(path))
+
+    assert len(player.df) == len(source)
+    assert player.df["Confidence"].tolist() == pytest.approx(source["Confidence"].tolist())
+    assert rows_with_wav(bp, player, "Waldkauz")

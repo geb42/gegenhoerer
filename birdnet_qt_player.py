@@ -3,9 +3,11 @@ import os
 import queue
 import re
 import html
+import io
 import json
 import math
 import shutil
+import stat
 import struct
 import subprocess
 import threading
@@ -101,6 +103,39 @@ elif IS_WINDOWS:
 else:
     FILE_MANAGER_NAME = "Dateimanager"
 
+# Bunte Symbole (📍, 📋, …) brauchen eine Emoji-Schrift. macOS und Windows
+# bringen eine mit, unter Linux fehlt sie manchmal (Paket fonts-noto-color-emoji);
+# dann erscheinen Kästchen, deshalb lassen die Beschriftungen sie dort weg.
+EMOJI_FONT_HINTS = ("emoji", "symbola", "twemoji", "joypixels")
+_emoji_font_available = None
+
+
+def emoji_font_available():
+
+    global _emoji_font_available
+
+    if _emoji_font_available is None:
+
+        if IS_MACOS or IS_WINDOWS:
+            _emoji_font_available = True
+        elif QApplication.instance() is None:
+            return True
+        else:
+            from PyQt5.QtGui import QFontDatabase
+            families = [f.lower() for f in QFontDatabase().families()]
+            _emoji_font_available = any(
+                hint in family for family in families for hint in EMOJI_FONT_HINTS
+            )
+
+    return _emoji_font_available
+
+
+def with_emoji(symbol, text):
+    """„📍 Standort …“ – ohne Emoji-Schrift nur „Standort …“."""
+
+    return f"{symbol} {text}" if emoji_font_available() else text
+
+
 import matplotlib
 matplotlib.use("Qt5Agg")
 
@@ -194,6 +229,10 @@ NAVIGATION_KEYS = {
 # eingetragen (auf dem Mac wird Ctrl zu ⌘).
 UNDO_KEYS = [QKeySequence("Ctrl+Z")]
 REDO_KEYS = [QKeySequence("Ctrl+Shift+Z"), QKeySequence("Ctrl+Y")]
+
+# Beschriftung der Tastenkürzel im Tooltip, passend zum System
+UNDO_KEYS_TEXT = "⌘Z" if IS_MACOS else "Strg+Z"
+REDO_KEYS_TEXT = "⌘⇧Z" if IS_MACOS else "Strg+Y / Strg+Umschalt+Z"
 
 
 def changes_text(count):
@@ -502,6 +541,100 @@ def german_names():
             _german_names = {}
 
     return _german_names
+
+
+# Zeichensätze, in denen CSVs gelesen werden: UTF-8 (BirdNET, BTO, dieser
+# Player) und Windows-1252 (Excel unter Windows speichert „CSV (Trennzeichen-
+# getrennt)“ so). Latin-1 als Rückfall liest jede Datei.
+CSV_ENCODINGS = ("utf-8-sig", "cp1252", "latin-1")
+
+CSV_SEPARATORS = (",", ";", "\t")
+
+_DECIMAL_COMMA_REGEX = re.compile(r"^\s*[+-]?\d+(,\d+)?\s*$")
+
+
+def decode_csv_bytes(data):
+    """Bytes -> (Text, Zeichensatz) nach CSV_ENCODINGS."""
+
+    for encoding in CSV_ENCODINGS:
+        try:
+            return data.decode(encoding), encoding
+        except UnicodeDecodeError:
+            continue
+
+    return data.decode("utf-8", "replace"), "utf-8"
+
+
+def guess_csv_separator(text):
+    """
+    Trennzeichen aus der Kopfzeile: Komma (BirdNET), Semikolon (Excel mit
+    deutschen Ländereinstellungen) oder Tabulator.
+    """
+
+    header = next((line for line in text.splitlines() if line.strip()), "")
+
+    # Text in Anführungszeichen zählt nicht mit ("Start (s)" ist harmlos,
+    # aber z. B. "Kohlmeise, Männchen" nicht)
+    header = re.sub(r'"[^"]*"', "", header)
+
+    counts = {sep: header.count(sep) for sep in CSV_SEPARATORS}
+    best = max(CSV_SEPARATORS, key=lambda sep: counts[sep])
+
+    return best if counts[best] else ","
+
+
+def fix_decimal_commas(df):
+    """
+    Spalten mit Dezimalkomma („0,85“, wie Excel sie deutsch speichert) in
+    Zahlen umwandeln. Nur Spalten, die vollständig aus solchen Zahlen
+    bestehen, damit Text mit Kommas unverändert bleibt.
+    """
+
+    for column in df.columns:
+
+        # object (pandas < 3) oder str (pandas 3)
+        if (pd.api.types.is_numeric_dtype(df[column])
+                or pd.api.types.is_datetime64_any_dtype(df[column])):
+            continue
+
+        values = df[column].dropna().astype(str)
+        values = values[values.str.strip() != ""]
+
+        if values.empty or not values.str.contains(",").any():
+            continue
+
+        if not values.map(lambda v: bool(_DECIMAL_COMMA_REGEX.match(v))).all():
+            continue
+
+        df[column] = pd.to_numeric(
+            df[column].map(
+                lambda v: str(v).strip().replace(",", ".") if isinstance(v, str) else v
+            ),
+            errors="coerce",
+        )
+
+    return df
+
+
+def read_detection_csv(filename):
+    """
+    Ergebnis-CSV lesen, egal ob von BirdNET/BTO (UTF-8, Komma) oder nach
+    dem Bearbeiten in Excel unter Windows oder macOS gespeichert
+    (Windows-1252, Semikolon, Dezimalkomma).
+    """
+
+    with open(filename, "rb") as f:
+        text, _encoding = decode_csv_bytes(f.read())
+
+    separator = guess_csv_separator(text)
+    df = pd.read_csv(io.StringIO(text), sep=separator)
+
+    # Excel hängt gern leere Spalten („Unnamed: 7“) und Zeilen an
+    df = df.loc[:, ~(df.columns.astype(str).str.startswith("Unnamed:") & df.isna().all())]
+    df = df.dropna(how="all")
+    df.columns = [str(c).strip() for c in df.columns]
+
+    return fix_decimal_commas(df)
 
 
 def is_bto_export(df):
@@ -1061,6 +1194,30 @@ def split_path_parts(path):
     return [part for part in re.split(r"[\\/]+", str(path)) if part]
 
 
+# Ordner, die Windows bzw. macOS selbst auf Speicherkarten anlegen
+SYSTEM_DIRECTORIES = {"system volume information", "$recycle.bin", "found.000"}
+
+
+def is_hidden_directory(parent, name):
+    """
+    Versteckter Ordner: Name mit Punkt (macOS, Linux), Windows-Attribut
+    „versteckt“/„System“ oder ein bekannter Systemordner wie
+    „System Volume Information“ auf der Speicherkarte.
+    """
+
+    if name.startswith(".") or name.lower() in SYSTEM_DIRECTORIES:
+        return True
+
+    if IS_WINDOWS:
+        try:
+            attributes = os.stat(os.path.join(parent, name)).st_file_attributes
+        except (OSError, AttributeError):
+            return False
+        return bool(attributes & (stat.FILE_ATTRIBUTE_HIDDEN | stat.FILE_ATTRIBUTE_SYSTEM))
+
+    return False
+
+
 def file_missing(path):
     return bool(path) and not os.path.exists(path)
 
@@ -1083,7 +1240,7 @@ def build_wav_index(root, max_depth=None):
     for directory, subdirs, files in os.walk(root):
 
         # Versteckte Ordner überspringen
-        subdirs[:] = [d for d in subdirs if not d.startswith(".")]
+        subdirs[:] = [d for d in subdirs if not is_hidden_directory(directory, d)]
 
         if max_depth is not None:
             if directory.rstrip(os.sep).count(os.sep) - root_depth >= max_depth:
@@ -3592,7 +3749,7 @@ def search_xeno_canto(api_key, genus, epithet, sound_type="", api_url=XENO_CANTO
         if message or status >= 400:
             hint = ""
             if status in (401, 403) or "key" in str(message).lower():
-                hint = "\nAPI-Schlüssel über „🔑“ prüfen."
+                hint = "\nAPI-Schlüssel über den Schlüssel-Knopf prüfen."
             raise ReferenceLoadError(
                 f"xeno-canto meldet: {message or f'HTTP {status}'}{hint}"
             )
@@ -5027,7 +5184,7 @@ class ChartSettingsDialog(QDialog):
         self.sun_checkbox = QCheckBox("Sonnenuntergang und -aufgang einzeichnen")
         self.sun_checkbox.setToolTip(
             "Nacht blau hinterlegt, Untergang (SU) und Aufgang (SA) gestrichelt.\n"
-            "Braucht den Standort der Recorder („📍 Standort …“)."
+            f"Braucht den Standort der Recorder („{with_emoji('📍', 'Standort …')}“)."
         )
         self.sun_checkbox.setChecked(settings.show_sun)
         display_layout.addRow("", self.sun_checkbox)
@@ -6346,7 +6503,7 @@ class LocationDialog(QDialog):
             count = self.counts.get(recorder, 0)
             location = self._locations.get(recorder)
             state = (
-                "📍 " + format_coordinates(location["lat"], location["lon"])
+                with_emoji("📍", format_coordinates(location["lat"], location["lon"]))
                 if location else "– kein Standort"
             )
             item.setText(f"{recorder or '(ohne Ordner)'}  ({count})\n{state}")
@@ -6773,7 +6930,7 @@ class BirdNETPlayer(QMainWindow):
         open_button.setToolTip("Eine oder mehrere CSV-Dateien öffnen (Mehrfachauswahl)")
         open_button.clicked.connect(self.open_csv)
 
-        add_button = QPushButton("＋ CSV …")
+        add_button = QPushButton("+ CSV …")
         add_button.setToolTip(
             "Weitere CSV-Dateien hinzufügen, z. B. eines anderen Recorders.\n"
             "Prüfungen werden weiter je CSV in einer eigenen Datei gespeichert."
@@ -6781,7 +6938,7 @@ class BirdNETPlayer(QMainWindow):
         add_button.setFocusPolicy(Qt.NoFocus)
         add_button.clicked.connect(self.add_csv)
 
-        location_button = QPushButton("📍 Standort …")
+        location_button = QPushButton(with_emoji("📍", "Standort …"))
         location_button.setToolTip(
             "Standort je Recorder per Koordinaten oder Karte festlegen –\n"
             "für Sonnenauf- und -untergang in Tabelle und Diagramm"
@@ -6827,7 +6984,7 @@ class BirdNETPlayer(QMainWindow):
         species_list_button.setFocusPolicy(Qt.NoFocus)
         species_list_button.clicked.connect(self.choose_species_list)
 
-        summary_button = QPushButton("📋 Artenübersicht")
+        summary_button = QPushButton(with_emoji("📋", "Artenübersicht"))
         summary_button.setToolTip(
             "Eine Zeile pro Art mit Nachweisstatus, Anzahl, Nächten, Zeitraum –\n"
             "zum Kopieren in die Ergebnistabelle oder als CSV"
@@ -6835,10 +6992,10 @@ class BirdNETPlayer(QMainWindow):
         summary_button.setFocusPolicy(Qt.NoFocus)
         summary_button.clicked.connect(self.show_summary)
 
-        chart_button = QPushButton("📊 Diagramm")
+        chart_button = QPushButton(with_emoji("📊", "Diagramm"))
         chart_button.clicked.connect(lambda: self.open_chart_settings())
 
-        export_button = QPushButton("📁 Exportieren …")
+        export_button = QPushButton(with_emoji("📁", "Exportieren …"))
         export_button.setToolTip(
             "WAV-Dateien ausgewählter Arten in einen neuen Ordner kopieren"
         )
@@ -7109,7 +7266,7 @@ class BirdNETPlayer(QMainWindow):
             for text in (REFERENCE_PLAY_TEXT_IDLE, REFERENCE_PLAY_TEXT_PLAYING)
         ) + 40)
 
-        key_button = QPushButton("🔑")
+        key_button = QPushButton("🔑" if emoji_font_available() else "Schlüssel …")
         key_button.setToolTip("xeno-canto-API-Schlüssel eingeben")
         key_button.clicked.connect(lambda: self.edit_api_key())
 
@@ -7387,7 +7544,7 @@ class BirdNETPlayer(QMainWindow):
         """
 
         try:
-            raw = pd.read_csv(filename)
+            raw = read_detection_csv(filename)
         except Exception as e:
             QMessageBox.critical(
                 self,
@@ -7579,7 +7736,7 @@ class BirdNETPlayer(QMainWindow):
             return ""
 
         if len(missing) == len(recorders):
-            return " Für Sonnenauf- und -untergang „📍 Standort …“ festlegen."
+            return f" Für Sonnenauf- und -untergang „{with_emoji('📍', 'Standort …')}“ festlegen."
 
         return " Ohne Standort: " + ", ".join(missing) + "."
 
@@ -7938,9 +8095,9 @@ class BirdNETPlayer(QMainWindow):
 
         for button, stack, action, empty, keys in (
             (self.undo_button, self.undo_stack, "Letzte Bearbeitung zurücknehmen",
-             "Nichts rückgängig zu machen", "⌘Z / Strg+Z"),
+             "Nichts rückgängig zu machen", UNDO_KEYS_TEXT),
             (self.redo_button, self.redo_stack, "Zurückgenommene Bearbeitung wiederherstellen",
-             "Nichts wiederherzustellen", "⌘⇧Z / Strg+Y / Strg+Umschalt+Z"),
+             "Nichts wiederherzustellen", REDO_KEYS_TEXT),
         ):
             button.setEnabled(bool(stack))
             if stack:
