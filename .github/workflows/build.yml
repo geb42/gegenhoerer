@@ -3,10 +3,12 @@ name: Build
 # Baut das Programm für Linux, Windows und macOS.
 # - Von Hand: Actions → Build → „Run workflow“ (Ergebnis unter „Artifacts“)
 # - Bei einem Versions-Tag (z. B. v1.0): zusätzlich als GitHub-Release
+# - Bei Änderungen an dieser Datei, damit ein Fehler im Bau gleich auffällt
 on:
   workflow_dispatch:
   push:
     tags: ["v*"]
+    paths: [".github/workflows/build.yml"]
 
 permissions:
   contents: write
