@@ -129,6 +129,74 @@ def test_review_mask_keeps_confirmed_below_min_confidence(bp, sample):
     assert mask.tolist() == [False, True, True, True, False]
 
 
+def chart_data(rows):
+    """Diagrammdaten wie aus chart_detections: (Art, Rufzeit)."""
+    return pd.DataFrame({
+        "species": [name for name, _ in rows],
+        "time": pd.to_datetime([time for _, time in rows]),
+    })
+
+
+def test_chart_species_sort_and_min_count(bp):
+    data = chart_data([
+        ("Amsel", "2026-03-01 06:30"), ("Amsel", "2026-03-02 06:10"),
+        ("Amsel", "2026-03-02 06:40"),
+        ("Waldkauz", "2026-03-01 22:00"), ("Waldkauz", "2026-03-02 02:00"),
+        ("Äskulapnatter", "2026-03-01 23:00"),
+    ])
+
+    species, counts = bp.chart_species(data)
+    assert species == ["Amsel", "Äskulapnatter", "Waldkauz"]   # Ä wie A
+    assert counts["Amsel"] == 3
+
+    assert bp.chart_species(data, "count")[0] == ["Amsel", "Waldkauz", "Äskulapnatter"]
+
+    # mittlere Rufzeit in der Nacht: 23:00, 00:00 (22 und 2 Uhr), 06:30
+    assert bp.chart_species(data, "time")[0] == ["Äskulapnatter", "Waldkauz", "Amsel"]
+
+    species, _counts = bp.chart_species(data, "alpha", min_count=2)
+    assert species == ["Amsel", "Waldkauz"]
+
+
+def test_hour_matrix_counts_per_night_hour(bp):
+    data = chart_data([
+        ("Waldkauz", "2026-03-01 22:10"), ("Waldkauz", "2026-03-02 22:50"),
+        ("Waldkauz", "2026-03-02 01:05"), ("Amsel", "2026-03-02 06:30"),
+    ])
+
+    table = bp.hour_matrix(data, ["Waldkauz", "Amsel"])
+
+    # Spalten lückenlos von 22 Uhr bis 6 Uhr (22 … 30 als Stunden der Nacht)
+    assert list(table.columns) == list(range(22, 31))
+    assert list(table.index) == ["Waldkauz", "Amsel"]
+    assert table.at["Waldkauz", 22] == 2
+    assert table.at["Waldkauz", 25] == 1
+    assert table.at["Amsel", 30] == 1
+    assert table.to_numpy().sum() == 4
+
+
+def test_chart_settings_roundtrip(bp, tmp_path):
+    from PyQt5.QtCore import QSettings
+
+    qsettings = QSettings(str(tmp_path / "chart.ini"), QSettings.IniFormat)
+
+    settings = bp.ChartSettings()
+    settings.chart_type = "hours"
+    settings.color_by = "confidence"
+    settings.sort = "time"
+    settings.min_count = 5
+    settings.save(qsettings)
+
+    loaded = bp.ChartSettings.load(qsettings)
+    assert (loaded.chart_type, loaded.color_by, loaded.sort, loaded.min_count) == (
+        "hours", "confidence", "time", 5
+    )
+
+    # Unbekannte Werte fallen auf den Standard zurück
+    qsettings.setValue("chart/chart_type", "torte")
+    assert bp.ChartSettings.load(qsettings).chart_type == "timeline"
+
+
 def test_export_plan_respects_review(bp, sample):
     rows, copies, targets = bp.build_export_plan(
         sample, ["Waldkauz"], 0.0, per_species_folders=True,

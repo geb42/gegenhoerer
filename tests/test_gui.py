@@ -657,6 +657,71 @@ def test_location_dialog_click_and_text(bp, player, examples, monkeypatch, qapp)
     assert not player.table.isColumnHidden(player.df.columns.get_loc(bp.SUN_COLUMN))
 
 
+def test_chart_settings_dialog_new_options(bp, qapp):
+    settings = bp.ChartSettings()
+    dialog = bp.ChartSettingsDialog(["Amsel", "Waldkauz"], settings)
+
+    assert dialog.time_axis_combo.isEnabled()
+
+    dialog.chart_type_combo.setCurrentIndex(dialog.chart_type_combo.findData("hours"))
+    assert not dialog.time_axis_combo.isEnabled()
+    assert not dialog.color_combo.isEnabled()
+
+    dialog.sort_combo.setCurrentIndex(dialog.sort_combo.findData("count"))
+    dialog.min_count_spin.setValue(3)
+
+    result = dialog.chart_settings()
+    assert (result.chart_type, result.sort, result.min_count) == ("hours", "count", 3)
+
+
+def test_chart_variants(bp, player, examples):
+    load_motte1(player, examples)
+
+    # Rufzeiten nach Prüfstatus mit Anzahlspalte, seltene Arten ausgeblendet
+    settings = bp.ChartSettings()
+    settings.min_count = 50
+    settings.show_counts = True
+    player.show_chart(settings)
+
+    figure = player.chart_window.figure
+    ax, ax_counts = figure.axes[:2]
+    labels = [label.get_text() for label in ax.get_yticklabels()]
+    assert labels[0] == "Amsel" and "Waldkauz" in labels
+    assert ax.get_legend() is not None
+    assert ax_counts.patches                     # Balken
+    assert "ausgeblendet" in ax.get_xlabel()
+
+    # Höhe wächst mit der Zahl der Arten
+    few = player.chart_window.canvas.minimumHeight()
+    settings.min_count = 5
+    player.show_chart(settings)
+    assert player.chart_window.canvas.minimumHeight() > few
+
+    # Farbe nach Confidence: Farbskala als weitere Achse
+    settings.color_by = "confidence"
+    settings.show_counts = False
+    player.show_chart(settings)
+    assert len(player.chart_window.figure.axes) == 2
+
+    # Heatmap Art × Stunde: Zahlen in den Zellen, Stunden an der Achse
+    settings.chart_type = "hours"
+    settings.sort = "time"
+    player.show_chart(settings)
+    ax = player.chart_window.figure.axes[0]
+    assert ax.collections                        # pcolormesh
+    total = sum(int(t.get_text()) for t in ax.texts if t.get_text().isdigit())
+    data = bp.chart_detections(player.df, settings)
+    species, counts = bp.chart_species(data, settings.sort, settings.min_count)
+    assert total == counts[species].sum()
+    assert all(len(t.get_text()) == 2 for t in ax.get_xticklabels())
+
+    # Keine Art erreicht die Mindestanzahl
+    settings.min_count = 100000
+    player.show_chart(settings)
+    assert "Keine Art" in player.chart_window.figure.axes[0].texts[0].get_text()
+    player.close_chart_window()
+
+
 def test_sun_column_after_reload_and_in_chart_and_export(bp, player, examples):
     first = str(examples / MOTTE1_CSV)
     bp.write_location_file(bp.location_file_path(first), {"MOTTE1": MUNICH})
@@ -687,6 +752,13 @@ def test_sun_column_after_reload_and_in_chart_and_export(bp, player, examples):
             assert any(t.startswith("SU ") for t in texts)
             assert any(t.startswith("SA ") for t in texts)
 
+    settings.chart_type = "hours"
+    player.show_chart(settings)
+    texts = [t.get_text() for t in player.chart_window.figure.axes[0].texts]
+    assert any(t.startswith("SU ") for t in texts)
+    assert any(t.startswith("SA ") for t in texts)
+
+    settings.chart_type = "timeline"
     settings.show_sun = False
     player.show_chart(settings)
     assert not player.chart_window.figure.axes[0].patches

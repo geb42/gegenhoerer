@@ -303,6 +303,8 @@ Die Einstellungen werden gespeichert.
 „📊 Diagramm“ öffnet die Diagramm-Einstellungen; im Diagrammfenster lassen
 sie sich über „Einstellungen …“ ändern, „Aktualisieren“ übernimmt neue
 Prüfungen. Die Einstellungen werden gespeichert.
+Die Höhe des Diagramms richtet sich nach der Zahl der Arten, bei vielen Arten
+scrollt das Fenster; „Als PNG speichern“ speichert das ganze Diagramm.
 
 - **Arten** – mit Suchfeld; abgewählte Arten (z. B. Motor, Siren) bleiben
   auch für andere CSV-Dateien abgewählt.
@@ -310,15 +312,36 @@ Prüfungen. Die Einstellungen werden gespeichert.
 - **Korrigierte Art übernehmen** – Erkennungen mit korrigierter Art zählen für
   die korrigierte Art; „falsch“ mit korrigierter Art gilt dabei als bestätigt.
 - **Mindest-Confidence** – gilt nicht für bestätigte Erkennungen.
-- **Zeitachse** – Datum und Uhrzeit oder nur Uhrzeit, alle Nächte übereinander
-  (12–12 Uhr), um die nächtliche Rufaktivität zu vergleichen.
-- **Artnamen** – deutsch oder deutsch und wissenschaftlich (kursiv),
-  optional mit Anzahl der Erkennungen. Für korrigierte Arten, die BirdNET nie
-  gemeldet hat, kommt der wissenschaftliche Name aus `artnamen_de.csv`.
+- **Diagramm**
+  - **Rufzeiten je Art** – jede Erkennung als senkrechter Strich in der Zeile
+    ihrer Art.
+  - **Heatmap Art × Stunde** – Erkennungen je Art und Stunde, über alle
+    Nächte zusammengezählt; die Zahl steht in der Zelle, die Farbskala ist
+    logarithmisch (sonst überstrahlt die Amsel alles), leere Zellen bleiben
+    grau. Eine Linie markiert Mitternacht.
+- **Zeitachse** (nur Rufzeiten) – Datum und Uhrzeit oder nur Uhrzeit, alle
+  Nächte übereinander (12–12 Uhr), um die nächtliche Rufaktivität zu
+  vergleichen. Bis zwei Wochen ist Mitternacht eine kräftige Linie mit
+  Wochentag und Datum („Sa 28.02.“), dazwischen Stundenstriche, bei bis zu
+  vier Tagen mit Stundenzahlen.
+- **Farbe** (nur Rufzeiten) – nach Prüfstatus (bestätigt grün, unsicher
+  orange, ungeprüft grau, falsch rot; Legende mit Anzahl über dem Diagramm),
+  nach Confidence (mit Farbskala) oder einheitlich.
+- **Arten sortieren** – alphabetisch, nach Anzahl der Erkennungen oder nach
+  mittlerer Rufzeit in der Nacht (Nachtrufer oben, Morgenchor unten).
+- **Artnamen** – deutsch oder deutsch und wissenschaftlich (kursiv). Für
+  korrigierte Arten, die BirdNET nie gemeldet hat, kommt der wissenschaftliche
+  Name aus `artnamen_de.csv`.
+- **Arten ab … Erkennungen** – seltenere Arten werden ausgeblendet, z. B. um
+  bei ungeprüften Daten Einzelmeldungen wegzulassen; unter der Zeitachse steht,
+  wie viele Arten das betrifft.
+- **Anzahl der Erkennungen als Spalte rechts** – schmale Balken mit der Zahl;
+  bei Farbe nach Prüfstatus nach Status gestapelt.
 - **Sonnenuntergang und -aufgang einzeichnen** (Standard: an, braucht einen
   Standort): Die Nacht ist blau hinterlegt, Untergang und Aufgang sind
-  gestrichelt. Bei „alle Nächte übereinander“ stehen die Uhrzeiten an den
-  Linien, z. B. `SU 17:54–17:59` für den Bereich über alle Nächte.
+  gestrichelt. Bei „alle Nächte übereinander“ und in der Heatmap stehen die
+  Uhrzeiten an den Linien, z. B. `SU 17:54–17:59` für den Bereich über alle
+  Nächte.
 - **Titel** – leer lassen für ein Diagramm ohne Titel.
 
 ## Datensatz exportieren
