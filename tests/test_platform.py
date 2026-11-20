@@ -167,6 +167,66 @@ def test_playback_clock_waits_and_stops_with_output(bp):
     assert value <= 5.2 + bp.PlaybackClock.MAX_EXTRAPOLATION + 1e-9
 
 
+def test_playback_clock_ignores_buffer_refill_jumps(bp):
+    """
+    Messwert springt beim Nachfüllen eines großen Puffers um 0,34 s zurück
+    -> die Linie läuft trotzdem gleichmäßig weiter, ohne anzuhalten.
+    """
+
+    clock = bp.PlaybackClock(0.0)
+    values = []
+
+    for tick in range(1, 200):
+        now = tick * 0.03
+        measured = now - 0.34 * ((now % 0.34) < 0.03)  # Rücksprung je Nachfüllen
+        values.append(clock.update(measured, now))
+
+    steps = np.diff(values[10:])
+
+    assert np.all(steps > 0.015)
+    assert steps.max() < 0.05
+    assert abs(values[-1] - 199 * 0.03) < 0.15
+
+
+def test_playback_clock_holds_while_output_not_running(bp):
+    clock = bp.PlaybackClock(0.0)
+
+    for tick in range(1, 20):
+        value = clock.update(tick * 0.03, tick * 0.03)
+
+    for tick in range(20, 40):
+        assert clock.update(19 * 0.03, tick * 0.03, running=False) == value
+
+
+class FakeOutput:
+    def __init__(self, processed, buffer_size, free):
+        self.values = (processed, buffer_size, free)
+
+    def processedUSecs(self):
+        return self.values[0]
+
+    def bufferSize(self):
+        return self.values[1]
+
+    def bytesFree(self):
+        return self.values[2]
+
+
+@pytest.mark.parametrize("includes_buffer, expected", [(True, 1.0), (False, 3.0)])
+def test_played_seconds_buffer_per_platform(bp, monkeypatch, includes_buffer, expected):
+    """macOS zählt processedUSecs erst beim Abspielen: Puffer nicht abziehen."""
+
+    from gegenhoerer import audio
+
+    monkeypatch.setattr(audio, "PROCESSED_INCLUDES_BUFFER", includes_buffer)
+
+    backend = audio.QtAudioBackend.__new__(audio.QtAudioBackend)
+    backend.bytes_per_second = 1000
+    backend.output = FakeOutput(3_000_000, 2500, 500)  # 2 s im Puffer
+
+    assert backend.played_seconds() == pytest.approx(expected)
+
+
 # Abhören: Verstärkung, Bandpass, Tempo im Datenstrom
 # ------------------------------------------------------------
 
