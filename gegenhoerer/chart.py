@@ -55,7 +55,8 @@ from .review import (
     statuses_to_text,
 )
 from .spectrogram import new_figure, save_figure_png
-from .summary import night_of, scientific_lookup
+from .csv_import import species_key
+from .summary import is_non_species, night_of, scientific_lookup
 from .system import with_emoji
 from .table import ConfidenceRangeWidget
 
@@ -141,6 +142,8 @@ class ChartSettings:
         self.title = "BirdNET – Rufaktivität"
         # Abgewählte Arten bleiben für alle CSV-Dateien abgewählt
         self.excluded_species = set()
+        # Nur Arten, die auf der Artenliste (Plausibilität) stehen
+        self.only_species_list = False
 
     @classmethod
     def load(cls, qsettings):
@@ -168,6 +171,7 @@ class ChartSettings:
             ("min_count", int),
             ("show_counts", bool),
             ("show_sun", bool),
+            ("only_species_list", bool),
             ("title", str),
         ):
             value = get(attribute, kind)
@@ -198,13 +202,37 @@ class ChartSettings:
         qsettings.setValue("chart/min_count", int(self.min_count))
         qsettings.setValue("chart/show_counts", self.show_counts)
         qsettings.setValue("chart/show_sun", self.show_sun)
+        qsettings.setValue("chart/only_species_list", self.only_species_list)
         qsettings.setValue("chart/title", self.title)
         qsettings.setValue(
             "chart/excluded_species", "\n".join(sorted(self.excluded_species))
         )
 
 
-def chart_detections(df, settings):
+def species_on_list(names, lookup, allowed):
+    """
+    Deutsche Artnamen aus names, deren Art auf der Artenliste steht.
+
+    lookup: deutscher -> wissenschaftlicher Name (scientific_lookup),
+    allowed: Menge der species_key-Schlüssel der Artenliste. Arten ohne
+    wissenschaftlichen Namen und Nicht-Vogel-Klassen stehen nicht darauf.
+    """
+
+    result = set()
+
+    for name in names:
+        scientific = lookup.get(name)
+        if (
+            scientific
+            and not is_non_species(scientific)
+            and species_key(scientific) in allowed
+        ):
+            result.add(name)
+
+    return result
+
+
+def chart_detections(df, settings, allowed=None):
     """
     Erkennungen für das Diagramm nach den Einstellungen auswählen.
 
@@ -212,6 +240,8 @@ def chart_detections(df, settings):
       eine als „falsch“ markierte Erkennung mit korrigierter Art gilt dabei
       als bestätigt (die tatsächliche Art wurde ja bestimmt).
     - Der Confidence-Bereich (von … bis) gilt nicht für bestätigte Erkennungen.
+    - Mit settings.only_species_list und einer Artenliste (allowed, Menge der
+      species_key-Schlüssel) nur Arten, die auf der Liste stehen.
 
     Rückgabe: DataFrame mit den Spalten "species", "time", "status",
     "confidence", "sunset" und "sunrise" (Sonnenuntergang und -aufgang der
@@ -230,6 +260,12 @@ def chart_detections(df, settings):
         & (species != "")
         & times.notna()
     )
+
+    if settings.only_species_list and allowed is not None:
+        on_list = species_on_list(
+            pd.unique(species[mask]), scientific_lookup(df), allowed
+        )
+        mask &= species.isin(on_list)
 
     def sun(column):
         if column in df.columns:
@@ -405,7 +441,14 @@ def italic(text):
 
 class ChartSettingsDialog(QDialog):
 
-    def __init__(self, species, settings, parent=None, accept_text="Diagramm erstellen"):
+    def __init__(
+        self, species, settings, parent=None, accept_text="Diagramm erstellen",
+        on_list=None, list_label="",
+    ):
+        """
+        on_list: Arten aus species, die auf der Artenliste stehen
+        (None = keine Artenliste gewählt), list_label: Name der Artenliste.
+        """
         super().__init__(parent)
 
         self.setWindowTitle("Diagramm-Einstellungen")
@@ -413,6 +456,7 @@ class ChartSettingsDialog(QDialog):
 
         self.species = list(species)
         self.settings = settings
+        self.on_list = None if on_list is None else set(on_list)
 
         layout = QVBoxLayout(self)
         columns = QHBoxLayout()
@@ -428,6 +472,24 @@ class ChartSettingsDialog(QDialog):
         self.species_search.textChanged.connect(self._filter_species)
         species_layout.addWidget(self.species_search)
 
+        self.species_list_checkbox = QCheckBox("Nur Arten der Artenliste")
+        if self.on_list is None:
+            self.species_list_checkbox.setEnabled(False)
+            self.species_list_checkbox.setToolTip(
+                "Keine Artenliste gewählt („Artenliste …“ im Hauptfenster)."
+            )
+        else:
+            self.species_list_checkbox.setText(
+                f"Nur Arten der Artenliste ({len(self.on_list)} von {len(self.species)})"
+            )
+            self.species_list_checkbox.setToolTip(
+                "Nur Arten ins Diagramm übernehmen, die auf der Artenliste stehen\n"
+                f"({list_label or 'Artenliste'}); die übrigen werden ausgeblendet."
+            )
+            self.species_list_checkbox.setChecked(settings.only_species_list)
+        self.species_list_checkbox.toggled.connect(self._update_species_visibility)
+        species_layout.addWidget(self.species_list_checkbox)
+
         self.list_widget = QListWidget()
         species_layout.addWidget(self.list_widget)
 
@@ -438,6 +500,8 @@ class ChartSettingsDialog(QDialog):
                 Qt.Unchecked if name in settings.excluded_species else Qt.Checked
             )
             self.list_widget.addItem(item)
+
+        self._update_species_visibility()
 
         select_all = QPushButton("Alle")
         select_none = QPushButton("Keine")
@@ -595,10 +659,20 @@ class ChartSettingsDialog(QDialog):
             if not item.isHidden():
                 item.setCheckState(state)
 
-    def _filter_species(self, text):
-        text = text.strip().casefold()
+    def _list_only(self):
+        return self.on_list is not None and self.species_list_checkbox.isChecked()
+
+    def _filter_species(self, _text=None):
+        self._update_species_visibility()
+
+    def _update_species_visibility(self, _checked=None):
+        text = self.species_search.text().strip().casefold()
+        list_only = self._list_only()
         for item in self._items():
-            item.setHidden(bool(text) and text not in item.text().casefold())
+            item.setHidden(
+                (bool(text) and text not in item.text().casefold())
+                or (list_only and item.text() not in self.on_list)
+            )
 
     def _update_display_options(self):
         # Zeitachse und Farbe gibt es nur bei den Rufzeiten
@@ -608,7 +682,13 @@ class ChartSettingsDialog(QDialog):
 
     def accept(self):
 
-        if all(item.checkState() != Qt.Checked for item in self._items()):
+        list_only = self._list_only()
+
+        if all(
+            item.checkState() != Qt.Checked
+            or (list_only and item.text() not in self.on_list)
+            for item in self._items()
+        ):
             QMessageBox.information(
                 self, "Diagramm", "Bitte mindestens eine Art auswählen."
             )
@@ -649,6 +729,11 @@ class ChartSettingsDialog(QDialog):
         settings.names = self.names_combo.currentData()
         settings.show_counts = self.counts_checkbox.isChecked()
         settings.show_sun = self.sun_checkbox.isChecked()
+        # ohne Artenliste bleibt die gespeicherte Wahl erhalten
+        settings.only_species_list = (
+            self.species_list_checkbox.isChecked() if self.on_list is not None
+            else self.settings.only_species_list
+        )
         settings.title = self.title_edit.text().strip()
 
         return settings
@@ -777,6 +862,8 @@ class BirdNETChartWindow(QMainWindow):
 
         self.dataframe = pd.DataFrame(columns=CHART_COLUMNS)
         self.settings = ChartSettings()
+        self.allowed = None
+        self.list_label = ""
         self.scientific_names = {}
 
         self.figure = new_figure()
@@ -815,10 +902,13 @@ class BirdNETChartWindow(QMainWindow):
         self.canvas.setContextMenuPolicy(Qt.CustomContextMenu)
         self.canvas.customContextMenuRequested.connect(self.show_context_menu)
 
-    def set_data(self, dataframe, settings):
+    def set_data(self, dataframe, settings, allowed=None, list_label=""):
+        """allowed: Artenliste (species_key-Schlüssel, None = keine)."""
 
         self.dataframe = dataframe[CHART_COLUMNS].copy()
         self.settings = settings
+        self.allowed = allowed
+        self.list_label = list_label
 
         # auch für korrigierte Arten, die BirdNET nie gemeldet hat
         self.scientific_names = scientific_lookup(self.dataframe)
@@ -854,7 +944,7 @@ class BirdNETChartWindow(QMainWindow):
         settings = self.settings
 
         # Tatsächliche Rufzeit: Dateistart (AudioMoth-Dateiname) + Start (s)
-        data = chart_detections(self.dataframe, settings)
+        data = chart_detections(self.dataframe, settings, self.allowed)
         species, counts = chart_species(data, settings.sort, settings.min_count)
 
         if not species:
@@ -912,6 +1002,12 @@ class BirdNETChartWindow(QMainWindow):
                 ax.get_xlabel() + "\n"
                 + (f"{hidden} Art" if hidden == 1 else f"{hidden} Arten")
                 + f" mit weniger als {settings.min_count} Erkennungen ausgeblendet"
+            )
+
+        if settings.only_species_list and self.allowed is not None:
+            ax.set_xlabel(
+                ax.get_xlabel() + "\n"
+                + f"nur Arten der Artenliste ({self.list_label or 'Artenliste'})"
             )
 
         if settings.title:

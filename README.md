@@ -482,6 +482,12 @@ Anzahlspalte, so lässt sich jede Zahl rechts ihrer Art zuordnen.
 
 - **Arten** – mit Suchfeld; abgewählte Arten (z. B. Motor, Siren) bleiben
   auch für andere CSV-Dateien abgewählt.
+- **Nur Arten der Artenliste** – nur Arten ins Diagramm übernehmen, die auf
+  der unter „Artenliste …“ gewählten Liste stehen (eingebaute Liste oder
+  eigene Datei); die übrigen werden in der Artenauswahl ausgeblendet, unter
+  dem Diagramm steht ein Hinweis. Ohne gewählte Artenliste ist die Option
+  gesperrt. Wird die Artenliste gewechselt, zeichnet ein offenes
+  Diagrammfenster mit der neuen Liste neu.
 - **Prüfung** – welche Erkennungen zählen; Standard: alles außer „falsch“.
 - **Korrigierte Art übernehmen** – Erkennungen mit korrigierter Art zählen für
   die korrigierte Art; „falsch“ mit korrigierter Art gilt dabei als bestätigt.

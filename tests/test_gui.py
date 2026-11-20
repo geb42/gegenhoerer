@@ -700,6 +700,52 @@ def test_chart_settings_dialog_new_options(bp, qapp):
     assert (result.chart_type, result.sort, result.min_count) == ("hours", "count", 3)
 
 
+def test_chart_only_species_list(bp, player, examples, monkeypatch):
+    load_motte1(player, examples)
+    allowed = {bp.species_key("Strix aluco"), bp.species_key("Turdus merula")}
+
+    settings = bp.ChartSettings()
+    # Ohne Artenliste wirkt die Einstellung nicht
+    settings.only_species_list = True
+    full = bp.chart_detections(player.df, settings)
+    assert full["species"].nunique() > 2
+
+    data = bp.chart_detections(player.df, settings, allowed)
+    assert set(data["species"]) == {"Waldkauz", "Amsel"}
+    assert len(data) == int(full["species"].isin(["Waldkauz", "Amsel"]).sum())
+
+    settings.only_species_list = False
+    assert len(bp.chart_detections(player.df, settings, allowed)) == len(full)
+
+    # Dialog: Arten außerhalb der Liste ausgeblendet, Wahl wird übernommen
+    species = ["Amsel", "Rotkehlchen", "Waldkauz"]
+    dialog = bp.ChartSettingsDialog(
+        species, settings, on_list={"Amsel", "Waldkauz"}, list_label="kw09.txt"
+    )
+    assert dialog.species_list_checkbox.isEnabled()
+    assert not dialog.species_list_checkbox.isChecked()
+    dialog.species_list_checkbox.setChecked(True)
+    hidden = {item.text() for item in dialog._items() if item.isHidden()}
+    assert hidden == {"Rotkehlchen"}
+    assert dialog.chart_settings().only_species_list
+
+    # Ohne Artenliste: Kästchen gesperrt, gespeicherte Wahl bleibt
+    settings.only_species_list = True
+    dialog = bp.ChartSettingsDialog(species, settings)
+    assert not dialog.species_list_checkbox.isEnabled()
+    assert not any(item.isHidden() for item in dialog._items())
+    assert dialog.chart_settings().only_species_list
+
+    # Diagrammfenster nutzt die Artenliste des Hauptfensters
+    player.allowed_species = allowed
+    player.species_list_label = "kw09.txt"
+    player.show_chart(settings)
+    ax = player.chart_window.figure.axes[0]
+    labels = {label.get_text() for label in ax.get_yticklabels()}
+    assert labels == {"Waldkauz", "Amsel"}
+    assert "Artenliste (kw09.txt)" in ax.get_xlabel()
+
+
 def test_chart_variants(bp, player, examples):
     load_motte1(player, examples)
 
