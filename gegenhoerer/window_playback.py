@@ -11,7 +11,6 @@ from PyQt5.QtWidgets import (
     QCheckBox,
     QComboBox,
     QDoubleSpinBox,
-    QHBoxLayout,
     QLabel,
     QMessageBox,
     QPushButton,
@@ -42,6 +41,7 @@ from .constants import (
     TRANSPORT_BUTTON_TEXTS,
 )
 from .csv_import import audiomoth_timezone, extract_audiomoth_datetime
+from .flow_layout import flow_row, widget_group
 from .location import SUN_COLUMN
 from .review import review_status_text
 from .spectrogram import (
@@ -66,8 +66,6 @@ class PlaybackMixin:
         """Zeile mit Abspielen/Stop, Vor-/Nachlauf und Spektrogramm-Einstellungen."""
 
         # Audio-Steuerung
-        audio_layout = QHBoxLayout()
-
         keys_hint = QLabel("A ← zurück   G → weiter   Leertaste ▶/■   R Referenz")
         keys_hint.setStyleSheet("color: gray;")
         keys_hint.setToolTip(
@@ -147,28 +145,22 @@ class PlaybackMixin:
         ):
             widget.setFocusPolicy(Qt.NoFocus)
 
-        audio_layout.addWidget(self.play_button)
-        audio_layout.addWidget(self.stop_button)
-        audio_layout.addWidget(self.loop_checkbox)
-        audio_layout.addSpacing(12)
-        audio_layout.addWidget(QLabel("Vorlauf"))
-        audio_layout.addWidget(self.pre_roll_spin)
-        audio_layout.addWidget(QLabel("Nachlauf"))
-        audio_layout.addWidget(self.post_roll_spin)
-        audio_layout.addSpacing(16)
-        audio_layout.addWidget(keys_hint)
-        audio_layout.addSpacing(20)
-        audio_layout.addWidget(self.spectrogram_checkbox)
-        audio_layout.addWidget(QLabel("bis"))
-        audio_layout.addWidget(self.max_frequency_combo)
-        audio_layout.addWidget(self.denoise_checkbox)
-        audio_layout.addStretch()
-        main_layout.addLayout(audio_layout)
+        flow_row(
+            main_layout,
+            widget_group(self.play_button, self.stop_button, self.loop_checkbox),
+            widget_group(
+                QLabel("Vorlauf"), self.pre_roll_spin,
+                QLabel("Nachlauf"), self.post_roll_spin,
+            ),
+            keys_hint,
+            widget_group(
+                self.spectrogram_checkbox, QLabel("bis"), self.max_frequency_combo,
+                12, self.denoise_checkbox,
+            ),
+        )
 
     def build_listening_row(self, main_layout):
         """Zeile „Abhören“: Verstärkung, Bandpass und Tempo."""
-
-        layout = QHBoxLayout()
 
         self.gain_spin = QSpinBox()
         self.gain_spin.setRange(0, GAIN_MAX_DB)
@@ -217,18 +209,12 @@ class PlaybackMixin:
         for widget in (self.gain_spin, self.filter_low_spin):
             widget.setFocusPolicy(Qt.ClickFocus)
 
-        layout.addWidget(QLabel("Abhören:"))
-        layout.addWidget(QLabel("Verstärkung"))
-        layout.addWidget(self.gain_spin)
-        layout.addSpacing(12)
-        layout.addWidget(self.filter_checkbox)
-        layout.addWidget(self.filter_low_spin)
-        layout.addWidget(self.filter_high_label)
-        layout.addSpacing(12)
-        layout.addWidget(QLabel("Tempo"))
-        layout.addWidget(self.speed_combo)
-        layout.addStretch()
-        main_layout.addLayout(layout)
+        flow_row(
+            main_layout,
+            widget_group(QLabel("Abhören:"), QLabel("Verstärkung"), self.gain_spin),
+            widget_group(self.filter_checkbox, self.filter_low_spin, self.filter_high_label),
+            widget_group(QLabel("Tempo"), self.speed_combo),
+        )
 
     def playback_effects(self):
         """Einstellungen der Zeile „Abhören“ für die Wiedergabe."""

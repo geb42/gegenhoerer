@@ -4,6 +4,7 @@ import math
 import os
 import shutil
 import wave
+import zipfile
 from datetime import timedelta
 
 import numpy as np
@@ -28,6 +29,7 @@ from .constants import (
     RECORDER_COLUMN,
     REVIEW_COLUMN,
     REVIEW_DISPLAY,
+    STATUS_CONFIRMED,
     STATUS_LABELS,
 )
 from .csv_import import extract_audiomoth_datetime
@@ -389,7 +391,7 @@ def write_export_csv(
     CSV der exportierten Erkennungen schreiben, Dateipfade relativ zum
     Zielordner. Die Prüfungen dieser Erkennungen kommen in eine eigene
     Prüfdatei daneben, zugeordnet über die neuen Pfade – so bleiben sie
-    erhalten, wenn der exportierte Datensatz im Player geöffnet wird.
+    erhalten, wenn der exportierte Datensatz im Gegenhörer geöffnet wird.
 
     Der Recorder steht als eigene Spalte in der CSV (die neuen Pfade haben
     keine Recorder-Ordner mehr); mit locations kommt eine Standortdatei
@@ -470,7 +472,7 @@ class ExportDialog(SpeciesSelectionDialog):
     def __init__(
         self, dataframe, species, checked, parent=None,
         statuses=DEFAULT_STATUSES, use_corrected=True,
-        top_n=0, excerpts=False, padding=1.0,
+        top_n=0, excerpts=False, padding=1.0, xc_batch=False, xc_padding=5.0,
     ):
         super().__init__(
             species,
@@ -579,13 +581,66 @@ class ExportDialog(SpeciesSelectionDialog):
         self.csv_checkbox.setChecked(True)
         self.extra_layout.addWidget(self.csv_checkbox)
 
+        # xeno-canto-Batch: nur bestätigte, Ausschnitte, CSV nach der Vorlage
+        self.xc_checkbox = QCheckBox(
+            "Als xeno-canto-Batch: nur bestätigte Erkennungen,\n"
+            "Ausschnitte mit CSV nach der xeno-canto-Vorlage und ZIP"
+        )
+        self.xc_checkbox.setToolTip(
+            "Überlappende Erkennungen derselben Art werden ein Ausschnitt.\n"
+            "Land, Ortsname und Höhe kommen aus „Standort …“, Aufnehmer,\n"
+            "Lizenz und Qualität werden im nächsten Schritt abgefragt."
+        )
+        self.extra_layout.addWidget(self.xc_checkbox)
+        # Vor- und Nachlauf getrennt merken: für xeno-canto eher länger
+        self._paddings = {False: float(padding), True: float(xc_padding)}
+        self._saved_statuses = None
+        self.xc_checkbox.setChecked(bool(xc_batch))
+        self.xc_checkbox.toggled.connect(self.xc_toggled)
+
         self.summary_label = QLabel()
         self.extra_layout.addWidget(self.summary_label)
 
         self.list_widget.itemChanged.connect(self.update_summary)
         self.confidence_range.rangeChanged.connect(self.update_summary)
 
+        self.xc_toggled(self.xc_batch(), swap_padding=False)
+
+    def xc_toggled(self, checked, swap_padding=True):
+        """Im xeno-canto-Modus gelten feste Einstellungen (nur bestätigte, Ausschnitte)."""
+
+        if swap_padding:
+            self._paddings[not checked] = self.padding_spin.value()
+        self.padding_spin.blockSignals(True)
+        self.padding_spin.setValue(self._paddings[checked])
+        self.padding_spin.blockSignals(False)
+
+        # Prüfstatus: im xeno-canto-Modus nur „bestätigt“ anzeigen, die
+        # eigene Auswahl danach wiederherstellen
+        if checked and self._saved_statuses is None:
+            self._saved_statuses = self.statuses()
+        for status, checkbox in self.status_checkboxes.items():
+            checkbox.blockSignals(True)
+            if checked:
+                checkbox.setChecked(status == STATUS_CONFIRMED)
+            elif self._saved_statuses is not None:
+                checkbox.setChecked(status in self._saved_statuses)
+            checkbox.blockSignals(False)
+            checkbox.setEnabled(not checked)
+        if not checked:
+            self._saved_statuses = None
+        for checkbox in (self.excerpt_checkbox, self.per_species_checkbox, self.csv_checkbox):
+            checkbox.setEnabled(not checked)
+        self.padding_spin.setEnabled(checked or self.excerpt_checkbox.isChecked())
+        self.ok_button.setText("Weiter …" if checked else "Zielordner wählen …")
+
         self.update_summary()
+
+    def xc_batch(self):
+        return self.xc_checkbox.isChecked()
+
+    def xc_padding(self):
+        return self.padding_spin.value() if self.xc_batch() else self._paddings[True]
 
     def min_confidence(self):
         return self.confidence_range.minimum()
@@ -600,9 +655,13 @@ class ExportDialog(SpeciesSelectionDialog):
         return self.excerpt_checkbox.isChecked()
 
     def padding(self):
-        return self.padding_spin.value()
+        """Vor- und Nachlauf des normalen Ausschnitt-Exports."""
+        return self._paddings[False] if self.xc_batch() else self.padding_spin.value()
 
     def statuses(self):
+        """Exportierte Prüfstatus (Auswahl im Dialog, ohne xeno-canto-Modus)."""
+        if self._saved_statuses is not None:
+            return set(self._saved_statuses)
         return {
             status for status, c in self.status_checkboxes.items() if c.isChecked()
         }
@@ -617,6 +676,13 @@ class ExportDialog(SpeciesSelectionDialog):
         return self.csv_checkbox.isChecked()
 
     def update_summary(self, *_args):
+
+        if not hasattr(self, "xc_checkbox"):
+            return   # Aufruf beim Aufbau des Dialogs
+
+        if self.xc_batch():
+            self.update_xc_summary()
+            return
 
         df = self.dataframe
         mask, _names = export_selection(
@@ -656,6 +722,52 @@ class ExportDialog(SpeciesSelectionDialog):
         self.summary_label.setText(text)
         self.ok_button.setEnabled(len(files) > 0)
 
+    def update_xc_summary(self):
+
+        from .xc_batch import build_xc_plan   # xc_batch importiert dieses Modul
+
+        items, unknown = build_xc_plan(
+            self.dataframe, self.selected_species(), self.use_corrected(),
+            self.padding_spin.value(), self.top_n(),
+            self.min_confidence(), self.max_confidence(),
+        )
+        detections = sum(len(item.rows) for item in items)
+        seconds = sum(item.end - item.start for item in items)
+        files = {item.source for item in items}
+        missing = sum(1 for f in files if not os.path.isfile(f))
+
+        text = (
+            f"{len(items)} Ausschnitte aus {detections} bestätigten Erkennungen "
+            f"(zusammen etwa {de_number(seconds / 60, 1)} min)"
+        )
+        if unknown:
+            text += "\n⚠ ohne wissenschaftlichen Namen: " + ", ".join(unknown)
+        if missing:
+            text += f"\n⚠ {missing} Dateien nicht gefunden"
+
+        self.summary_label.setText(text)
+        self.ok_button.setEnabled(bool(items))
+
+
+def write_flat_zip(directory, filenames, zip_path):
+    """
+    Dateien aus directory ohne Ordner in ein ZIP packen (unkomprimiert –
+    WAV-Rauschen lässt sich kaum verkleinern). Rückgabe: Anzahl gepackt.
+    """
+
+    temporary = zip_path + ".tmp"
+    packed = 0
+
+    with zipfile.ZipFile(temporary, "w", zipfile.ZIP_STORED, allowZip64=True) as archive:
+        for name in filenames:
+            path = os.path.join(directory, name)
+            if os.path.isfile(path):
+                archive.write(path, arcname=os.path.basename(name))
+                packed += 1
+
+    os.replace(temporary, zip_path)
+    return packed
+
 
 def format_size(num_bytes):
 
@@ -675,11 +787,14 @@ class CopyWorker(QThread):
     progress = pyqtSignal(int, str)
     done = pyqtSignal(int, int, list)  # kopiert, übersprungen, Fehler
 
-    def __init__(self, copies, target_directory, parent=None):
+    def __init__(self, copies, target_directory, parent=None, zip_path=None):
         super().__init__(parent)
 
         self.copies = copies
         self.target_directory = target_directory
+        # Mit zip_path kommen die geschriebenen Dateien danach in ein ZIP
+        self.zip_path = zip_path
+        self.zipped = 0
         self._cancelled = False
 
     def cancel(self):
@@ -728,6 +843,15 @@ class CopyWorker(QThread):
 
             except Exception as e:
                 errors.append(f"{source}: {e}")
+
+        if self.zip_path and not self._cancelled:
+            self.progress.emit(len(self.copies), "ZIP: " + os.path.basename(self.zip_path))
+            try:
+                self.zipped = write_flat_zip(
+                    self.target_directory, [item[1] for item in self.copies], self.zip_path
+                )
+            except Exception as e:
+                errors.append(f"{self.zip_path}: {e}")
 
         self.progress.emit(len(self.copies), "")
         self.done.emit(copied, skipped, errors)

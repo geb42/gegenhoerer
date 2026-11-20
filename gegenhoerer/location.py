@@ -5,6 +5,7 @@ import math
 import os
 import re
 from datetime import datetime, timedelta
+from urllib.parse import urlencode
 
 import numpy as np
 import pandas as pd
@@ -17,7 +18,22 @@ import pandas as pd
 # Standortdatei neben der CSV: "<CSV-Name>.standorte.json", je Recorder
 # (Ordnername, z. B. MOTTE1) Breite, Länge und Zeitzone der Dateinamen:
 # {"MOTTE1": {"lat": 48.137, "lon": 11.575, "timezone": "UTC+1"}}
+# Für den xeno-canto-Export kommen auf Wunsch Land (englisch), Ortsname und
+# Höhe in Metern dazu: "country": "Germany", "place": "Isarauen, Bayern",
+# "elevation": 520.
 LOCATION_FILE_SUFFIX = ".standorte.json"
+
+# Zusätzliche Angaben je Standort (optional)
+LOCATION_DETAIL_KEYS = ("country", "place", "elevation")
+
+# Vorschläge für das Land – englisch, wie xeno-canto es erwartet
+COUNTRY_SUGGESTIONS = [
+    "Austria", "Belgium", "Bulgaria", "Croatia", "Czech Republic", "Denmark",
+    "Estonia", "Finland", "France", "Germany", "Greece", "Hungary", "Iceland",
+    "Ireland", "Italy", "Latvia", "Liechtenstein", "Lithuania", "Luxembourg",
+    "Netherlands", "Norway", "Poland", "Portugal", "Romania", "Slovakia",
+    "Slovenia", "Spain", "Sweden", "Switzerland", "United Kingdom",
+]
 
 # AudioMoth schreibt ohne Einstellung UTC in die Dateinamen
 DEFAULT_FILE_TIMEZONE = "UTC"
@@ -62,9 +78,90 @@ def read_location_file(path):
         if not (-90 <= lat <= 90 and -180 <= lon <= 180):
             continue
         timezone = str(entry.get("timezone") or DEFAULT_FILE_TIMEZONE)
-        locations[str(recorder)] = {"lat": lat, "lon": lon, "timezone": timezone}
+        location = {"lat": lat, "lon": lon, "timezone": timezone}
+        location.update(location_details(entry))
+        locations[str(recorder)] = location
 
     return locations
+
+
+def location_details(entry):
+    """Land, Ortsname und Höhe aus einem Standort (nur gültige, gesetzte Werte)."""
+
+    details = {}
+
+    for key in ("country", "place"):
+        value = " ".join(str(entry.get(key) or "").split())
+        if value:
+            details[key] = value
+
+    elevation = parse_elevation(entry.get("elevation"))
+    if elevation is not None:
+        details["elevation"] = elevation
+
+    return details
+
+
+def parse_elevation(value):
+    """„520“, „520 m“, 519.6 -> 520; None, wenn leer oder unplausibel."""
+
+    if value is None or isinstance(value, bool):
+        return None
+
+    text = re.sub(r"\s*m$", "", str(value).strip().lower()).replace(",", ".")
+
+    try:
+        elevation = int(round(float(text)))
+    except ValueError:
+        return None
+
+    return elevation if -500 <= elevation <= 9000 else None
+
+
+# ------------------------------------------------------------
+# Land, Ort und Höhe aus dem Netz (nur auf Knopfdruck)
+# ------------------------------------------------------------
+
+# Ortsname und Land: Nominatim (OpenStreetMap), Höhe: Open-Meteo
+# (Copernicus-Höhenmodell, 90 m Raster). Beide ohne Anmeldung.
+NOMINATIM_REVERSE_URL = "https://nominatim.openstreetmap.org/reverse"
+ELEVATION_URL = "https://api.open-meteo.com/v1/elevation"
+
+# Felder einer Nominatim-Adresse, aus denen der Ortsname entsteht (der
+# kleinste vorhandene Ort, dazu das Bundesland)
+_PLACE_KEYS = ("village", "hamlet", "town", "city", "municipality", "suburb", "county")
+
+
+def reverse_geocode_url(lat, lon):
+    return NOMINATIM_REVERSE_URL + "?" + urlencode({
+        "lat": f"{lat:.6f}", "lon": f"{lon:.6f}", "format": "jsonv2",
+        "zoom": 14, "addressdetails": 1, "accept-language": "en",
+    })
+
+
+def elevation_url(lat, lon):
+    return f"{ELEVATION_URL}?latitude={lat:.6f}&longitude={lon:.6f}"
+
+
+def parse_reverse_geocode(data):
+    """Nominatim-Antwort -> (Land englisch, Ortsname wie „Plasmolen, Limburg“)."""
+
+    address = (data or {}).get("address") or {}
+    country = str(address.get("country") or "").strip()
+    place = next((str(address[k]).strip() for k in _PLACE_KEYS if address.get(k)), "")
+    state = str(address.get("state") or "").strip()
+
+    if place and state and state != place:
+        place = f"{place}, {state}"
+
+    return country, place or state
+
+
+def parse_elevation_response(data):
+    """Open-Meteo-Antwort {"elevation": [519.0]} -> 519 (None, wenn keine Höhe)."""
+
+    values = (data or {}).get("elevation") or []
+    return parse_elevation(values[0]) if values else None
 
 
 def write_location_file(path, locations):

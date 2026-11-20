@@ -7,7 +7,7 @@ Gemeinsame Vorbereitung der Tests.
   Platzhalter (statt QtMultimedia) – es spielt also
   nichts ab, ein Audiogerät ist nicht nötig.
 - Einstellungen und Zwischenspeicher landen in einem temporären Ordner,
-  nicht in den echten Einstellungen des Players.
+  nicht in den echten Einstellungen des Gegenhörers.
 - Die Beispiel-CSVs werden in einen temporären Ordner kopiert, ihre
   WAV-Pfade zeigen dabei auf einen nicht vorhandenen Ort. So findet der
   Player die WAV-Dateien immer in testdata/ – auch auf einem Rechner, auf

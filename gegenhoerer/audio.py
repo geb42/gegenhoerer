@@ -53,6 +53,13 @@ FILTER_MAX_TAPS = 8191
 # Ab diesem Pegel (1.0 = Vollaussteuerung) wird sanft begrenzt
 LIMIT_THRESHOLD = 0.8
 
+# Puffer der Audioausgabe in Sekunden. QAudioOutput liest die Daten im
+# Hauptthread nach; ist der Puffer klein (macOS: wenige 100 ms), reißt die
+# Wiedergabe ab, solange der Hauptthread beschäftigt ist – etwa wenn nach dem
+# Wechsel zur nächsten Datei das Spektrogramm berechnet und gezeichnet wird
+# (hörbar als Stocken am Übergang vom Vorlauf ins erkannte Segment).
+OUTPUT_BUFFER_SECONDS = 2.0
+
 
 @dataclass(frozen=True)
 class PlaybackEffects:
@@ -508,6 +515,7 @@ class QtAudioBackend:
         self.stream.open(QIODevice.ReadOnly)
 
         self.output = QAudioOutput(device, fmt)
+        self.output.setBufferSize(int(OUTPUT_BUFFER_SECONDS * self.bytes_per_second))
 
         self.offset = 0.0
         self.state = "stopped"

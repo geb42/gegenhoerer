@@ -10,7 +10,6 @@ from PyQt5.QtWidgets import (
     QCheckBox,
     QComboBox,
     QDialog,
-    QHBoxLayout,
     QLabel,
     QPushButton,
 )
@@ -20,6 +19,7 @@ from .constants import (
     REFERENCE_PLAY_TEXT_PLAYING,
     TRANSPORT_BUTTON_STYLE,
 )
+from .flow_layout import flow_row, widget_group
 from .reference import (
     REFERENCE_TYPES,
     ReferenceRequest,
@@ -49,8 +49,6 @@ class ReferenceMixin:
         bold_font = QFont(self.play_button.font())
         bold_font.setBold(True)
         metrics = QFontMetrics(bold_font)
-
-        reference_layout = QHBoxLayout()
 
         self.reference_checkbox = QCheckBox("Referenzruf von xeno-canto")
         self.reference_checkbox.setToolTip(
@@ -107,15 +105,15 @@ class ReferenceMixin:
         ):
             widget.setFocusPolicy(Qt.NoFocus)
 
-        reference_layout.addWidget(self.reference_checkbox)
-        reference_layout.addWidget(self.reference_type_combo)
-        reference_layout.addWidget(self.reference_candidate_combo)
-        reference_layout.addWidget(self.overlay_checkbox)
-        reference_layout.addWidget(self.reference_play_button)
-        reference_layout.addWidget(key_button)
-        reference_layout.addSpacing(8)
-        reference_layout.addWidget(self.reference_info_label, 1)
-        main_layout.addLayout(reference_layout)
+        flow_row(
+            main_layout,
+            widget_group(
+                self.reference_checkbox, self.reference_type_combo,
+                self.reference_candidate_combo,
+            ),
+            widget_group(self.overlay_checkbox, self.reference_play_button, key_button),
+            self.reference_info_label,
+        )
 
         self.audio.stateChanged.connect(self.update_transport_buttons)
         self.reference_audio.stateChanged.connect(self.update_transport_buttons)
