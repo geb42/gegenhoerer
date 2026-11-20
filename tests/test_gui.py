@@ -795,3 +795,29 @@ def test_export_keeps_recorder_and_locations(bp, player, examples, tmp_path):
     player.load_csv(out)
     assert set(player.df[bp.RECORDER_COLUMN]) == {"MOTTE1"}
     assert (player.df[bp.SUN_COLUMN] != "").all()
+
+
+def test_confidence_range_filter(bp, player, examples):
+    load_motte1(player, examples)
+    confidence = player.df["Confidence"]
+
+    def shown():
+        return player.proxy_model.rowCount()
+
+    assert shown() == len(player.df)
+
+    player.confidence_min_spin.setValue(0.3)
+    player.confidence_max_spin.setValue(0.5)
+    expected = ((confidence >= 0.3 - 1e-9) & (confidence <= 0.5 + 1e-9)).sum()
+    assert 0 < expected < len(player.df)
+    assert shown() == expected
+
+    # „von“ über „bis“ zieht „bis“ mit
+    player.confidence_min_spin.setValue(0.7)
+    assert player.confidence_max_spin.value() == pytest.approx(0.7)
+    assert shown() == (abs(confidence - 0.7) <= 1e-9).sum()
+
+    # Zurück auf den ganzen Bereich: wieder alle
+    player.confidence_min_spin.setValue(0.0)
+    player.confidence_max_spin.setValue(1.0)
+    assert shown() == len(player.df)

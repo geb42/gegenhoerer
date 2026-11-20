@@ -1516,7 +1516,8 @@ class PandasModel(QAbstractTableModel):
 class DetectionFilterProxyModel(QSortFilterProxyModel):
     """
     Filtert nach Artname (BirdNET-Art oder korrigierte Art, Teilstring,
-    ohne Groß-/Kleinschreibung) und nach Prüfstatus.
+    ohne Groß-/Kleinschreibung), nach Prüfstatus und nach einem
+    Confidence-Bereich (von … bis, jeweils einschließlich).
     """
 
     def __init__(self, parent=None):
@@ -1527,11 +1528,22 @@ class DetectionFilterProxyModel(QSortFilterProxyModel):
         self._review_status = None  # None = alle
         self._review_column = None
         self._flagged_only = False
+        self._confidence_column = None
+        self._confidence_range = (0.0, 1.0)
 
-    def set_columns(self, species_columns, review_column):
+    def set_columns(self, species_columns, review_column, confidence_column=None):
         self._species_columns = list(species_columns)
         self._review_column = review_column
+        self._confidence_column = confidence_column
         self.invalidateFilter()
+
+    def set_confidence_range(self, minimum, maximum):
+        """Nur Erkennungen mit minimum <= Confidence <= maximum."""
+        self._confidence_range = (float(minimum), float(maximum))
+        self.invalidateFilter()
+
+    def confidence_filter_active(self):
+        return self._confidence_range != (0.0, 1.0)
 
     def set_species_text(self, text):
         self._species_text = text.strip().casefold()
@@ -1558,6 +1570,15 @@ class DetectionFilterProxyModel(QSortFilterProxyModel):
 
         if self._review_status is not None and self._review_column is not None:
             if model.raw_value(source_row, self._review_column) != self._review_status:
+                return False
+
+        if self._confidence_column is not None and self.confidence_filter_active():
+            value = model.raw_value(source_row, self._confidence_column)
+            minimum, maximum = self._confidence_range
+            # Kleine Toleranz, damit z. B. 0,25 bei „ab 0,25“ sicher dabei ist
+            if is_missing(value) or not (
+                minimum - 1e-9 <= float(value) <= maximum + 1e-9
+            ):
                 return False
 
         if not self._species_text:
@@ -6393,6 +6414,24 @@ class BirdNETPlayer(QMainWindow):
             )
         )
 
+        # Confidence-Bereich: nur Erkennungen von … bis anzeigen
+        self.confidence_min_spin = QDoubleSpinBox()
+        self.confidence_max_spin = QDoubleSpinBox()
+        for spin, value in (
+            (self.confidence_min_spin, 0.0),
+            (self.confidence_max_spin, 1.0),
+        ):
+            spin.setRange(0.0, 1.0)
+            spin.setSingleStep(0.05)
+            spin.setDecimals(2)
+            spin.setValue(value)
+            spin.setKeyboardTracking(False)
+            spin.setToolTip(
+                "Nur Erkennungen mit einer Confidence in diesem Bereich anzeigen\n"
+                "(Grenzen eingeschlossen; 0,00 bis 1,00 = alle)"
+            )
+            spin.valueChanged.connect(self.confidence_range_changed)
+
         wav_folder_button = QPushButton("WAV-Ordner …")
         wav_folder_button.setToolTip(
             "Ordner mit den WAV-Dateien wählen, falls diese nicht am Originalort liegen"
@@ -6436,6 +6475,10 @@ class BirdNETPlayer(QMainWindow):
         top_layout.addWidget(self.filter_edit)
         top_layout.addWidget(QLabel("Prüfung:"))
         top_layout.addWidget(self.review_filter)
+        top_layout.addWidget(QLabel("Confidence von:"))
+        top_layout.addWidget(self.confidence_min_spin)
+        top_layout.addWidget(QLabel("bis:"))
+        top_layout.addWidget(self.confidence_max_spin)
         top_layout.addWidget(self.flagged_checkbox)
         top_layout.addWidget(species_list_button)
         top_layout.addWidget(summary_button)
@@ -7813,6 +7856,26 @@ class BirdNETPlayer(QMainWindow):
 
         return found
 
+    def confidence_range_changed(self, _value=None):
+        """Confidence-Filter anwenden; „von“ bleibt dabei nie über „bis“."""
+
+        minimum = self.confidence_min_spin.value()
+        maximum = self.confidence_max_spin.value()
+
+        if minimum > maximum:
+            # Die gerade nicht bearbeitete Grenze mitziehen
+            if self.sender() is self.confidence_max_spin:
+                minimum = maximum
+                spin, value = self.confidence_min_spin, minimum
+            else:
+                maximum = minimum
+                spin, value = self.confidence_max_spin, maximum
+            spin.blockSignals(True)
+            spin.setValue(value)
+            spin.blockSignals(False)
+
+        self.proxy_model.set_confidence_range(minimum, maximum)
+
     def choose_wav_folder(self):
 
         if self.df.empty:
@@ -7871,6 +7934,7 @@ class BirdNETPlayer(QMainWindow):
         self.proxy_model.set_columns(
             [columns.get_loc("Common name"), columns.get_loc(CORRECTED_COLUMN)],
             columns.get_loc(REVIEW_COLUMN),
+            columns.get_loc("Confidence"),
         )
         self.proxy_model.setSourceModel(model)
 

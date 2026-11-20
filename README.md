@@ -140,6 +140,11 @@ Erkennung“). Im Normalfall reicht also eine Taste pro Erkennung.
   andere Art eingetragen, gilt eine noch ungeprüfte Erkennung als „falsch“.
 - Der Filter **Prüfung** zeigt z. B. nur ungeprüfte Erkennungen. Der
   Artfilter durchsucht BirdNET-Art und korrigierte Art.
+- **„Confidence von … bis …“** zeigt nur Erkennungen, deren Confidence in
+  diesem Bereich liegt (Grenzen eingeschlossen), z. B. 0,10 bis 0,30, um
+  gezielt die schwachen Erkennungen durchzuhören. 0,00 bis 1,00 zeigt alle.
+  Der Filter wirkt nur auf die Tabelle, nicht auf Artenübersicht, Diagramm
+  oder Export.
 - Die Spalte „Prüfung“ lässt sich sortieren: ungeprüft – bestätigt – unsicher – falsch.
 - **„Alle angezeigten ungeprüften …“** bewertet alle ungeprüften
   Erkennungen, die gerade angezeigt werden, auf einmal: als falsch, unsicher
