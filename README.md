@@ -680,3 +680,22 @@ python -m pytest
 
 Der xeno-canto-Zugriff wird nicht getestet (dafür bräuchte es einen
 API-Schlüssel und Internet).
+
+Von Hand starten: auf GitHub unter *Actions → Tests → Run workflow*.
+
+## Fertige Programme bauen
+
+`.github/workflows/build.yml` baut mit PyInstaller ein Programm, das ohne
+Python-Installation läuft: für Linux eine einzelne Datei, für Windows
+`BirdNET-Player.exe`, für macOS `BirdNET-Player.app`. Jedes Programm wird
+nach dem Bau einmal ohne Bildschirm gestartet.
+
+- Von Hand: *Actions → Build → Run workflow*. Die drei Pakete liegen danach
+  unten im Lauf unter *Artifacts*.
+- Mit einem Versions-Tag (z. B. `v1.0`) entsteht zusätzlich ein GitHub-Release
+  mit den drei Paketen.
+
+Die Programme sind nicht signiert. Windows zeigt beim ersten Start einen
+SmartScreen-Hinweis (*Weitere Informationen → Trotzdem ausführen*), macOS
+öffnet die App erst nach Rechtsklick → *Öffnen*. Die macOS-App ist für Macs
+mit Apple-Chip gebaut.
