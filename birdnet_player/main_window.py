@@ -8,7 +8,6 @@ from PyQt5.QtWidgets import (
     QApplication,
     QCheckBox,
     QComboBox,
-    QHBoxLayout,
     QLabel,
     QLineEdit,
     QMainWindow,
@@ -19,6 +18,7 @@ from PyQt5.QtWidgets import (
 )
 
 from .audio import SegmentAudioPlayer
+from .flow_layout import flow_row, widget_group
 from .constants import (
     SORT_ROLE,
     STATUS_CONFIRMED,
@@ -165,11 +165,9 @@ class BirdNETPlayer(
         self.build_status_area(main_layout)
 
     def build_top_row(self, main_layout):
-        """Obere Zeile: Öffnen, Filter, Auswertung."""
+        """Obere Zeilen: Öffnen und Auswertung, darunter Art-/Prüffilter."""
 
         # Obere Zeile
-        top_layout = QHBoxLayout()
-
         open_button = QPushButton("CSV öffnen …")
         open_button.setToolTip("Eine oder mehrere CSV-Dateien öffnen (Mehrfachauswahl)")
         open_button.clicked.connect(self.open_csv)
@@ -275,24 +273,26 @@ class BirdNETPlayer(
         )
         export_button.clicked.connect(self.export_dataset)
 
-        top_layout.addWidget(open_button)
-        top_layout.addWidget(add_button)
-        top_layout.addWidget(wav_folder_button)
-        top_layout.addWidget(location_button)
-        top_layout.addWidget(QLabel("Common name:"))
-        top_layout.addWidget(self.filter_edit)
-        top_layout.addWidget(QLabel("Prüfung:"))
-        top_layout.addWidget(self.review_filter)
-        top_layout.addWidget(self.confidence_range)
-        top_layout.addWidget(QLabel(with_emoji("🏆", "je Art:")))
-        top_layout.addWidget(self.top_filter)
-        top_layout.addWidget(self.flagged_checkbox)
-        top_layout.addWidget(species_list_button)
-        top_layout.addWidget(summary_button)
-        top_layout.addWidget(chart_button)
-        top_layout.addWidget(export_button)
-        top_layout.addStretch()
-        main_layout.addLayout(top_layout)
+        # Zeile 1: Dateien und Einstellungen links, Auswertung rechts.
+        # Die Zeilen brechen bei schmalem Fenster gruppenweise um.
+        flow_row(
+            main_layout,
+            widget_group(open_button, add_button, wav_folder_button),
+            widget_group(location_button, species_list_button),
+            None,
+            widget_group(summary_button, chart_button, export_button),
+        )
+
+        # Zeile 2: Filter nach Art, Prüfung und Confidence
+        self.filter_edit.setMinimumWidth(160)
+        flow_row(
+            main_layout,
+            widget_group(QLabel("Common name:"), self.filter_edit),
+            widget_group(QLabel("Prüfung:"), self.review_filter),
+            self.confidence_range,
+            widget_group(QLabel(with_emoji("🏆", "je Art:")), self.top_filter),
+            self.flagged_checkbox,
+        )
 
     def build_table_area(self, main_layout):
         """Tabelle und darunter das Spektrogramm."""
