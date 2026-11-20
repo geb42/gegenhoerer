@@ -1,4 +1,4 @@
-"""Hauptfenster des Players und Programmstart."""
+"""Hauptfenster des Gegenhörers und Programmstart."""
 
 import sys
 
@@ -52,7 +52,24 @@ from .window_filters import FilterMixin
 # Hauptfenster
 # ============================================================
 
-class BirdNETPlayer(
+def migrate_old_settings(settings):
+    """
+    Einstellungen aus der Zeit als „BirdNET CSV Player“ übernehmen
+    (Ordner, Standorte, API-Schlüssel …), solange es noch keine neuen gibt.
+    """
+
+    if settings.allKeys():
+        return
+
+    old = QSettings("birdnet_qt_player", "BirdNETPlayer")
+
+    for key in old.allKeys():
+        settings.setValue(key, old.value(key))
+
+    settings.sync()
+
+
+class Gegenhoerer(
     SourcesMixin,
     FilterMixin,
     LocationMixin,
@@ -68,7 +85,7 @@ class BirdNETPlayer(
     def __init__(self):
         super().__init__()
 
-        self.setWindowTitle("BirdNET CSV Player")
+        self.setWindowTitle("Gegenhörer")
         self.resize(1500, 850)
 
         self.df = pd.DataFrame()
@@ -104,7 +121,8 @@ class BirdNETPlayer(
         self.reference_cache_directory = reference_cache_directory()
         self.reference_api_url = XENO_CANTO_API_URL
 
-        self.settings = QSettings("birdnet_qt_player", "BirdNETPlayer")
+        self.settings = QSettings("gegenhoerer", "Gegenhoerer")
+        migrate_old_settings(self.settings)
 
         self.proxy_model = DetectionFilterProxyModel(self)
         self.proxy_model.setSortRole(SORT_ROLE)
@@ -376,6 +394,6 @@ def main():
         QApplication.setAttribute(Qt.AA_UseHighDpiPixmaps, True)
 
     app = QApplication(sys.argv)
-    window = BirdNETPlayer()
+    window = Gegenhoerer()
     window.show()
     sys.exit(app.exec_())

@@ -37,7 +37,7 @@ class ExportMixin:
     """
     Datensatz-Export aus dem Hauptfenster.
 
-    Teil von BirdNETPlayer (main_window.py); nutzt dessen Widgets und
+    Teil von Gegenhoerer (main_window.py); nutzt dessen Widgets und
     Methoden über self.
     """
 
