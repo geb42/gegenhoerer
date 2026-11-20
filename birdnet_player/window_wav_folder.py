@@ -177,6 +177,10 @@ class WavFolderMixin:
         self.update_recorders()
         self.update_sun_columns()
 
+        # Gerät/Standort der Artenübersicht hängt an den Pfaden
+        if self.summary_window is not None:
+            self.refresh_summary(recompute=True)
+
         self.status_label.setText(
             f"{found} Erkennungen neu zugeordnet. "
             f"Noch ohne WAV-Datei: {self.count_missing_files(self.df)}."

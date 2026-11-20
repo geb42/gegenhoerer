@@ -399,6 +399,290 @@ def test_proxy_follows_changes_and_keeps_current_row(bp, qapp):
 
 
 # ------------------------------------------------------------
+# Artenübersicht: nach einer Prüfung nur die betroffenen Arten neu
+# ------------------------------------------------------------
+
+SUMMARY_SPECIES = [
+    ("Waldkauz", "Strix aluco"),
+    ("Waldkauz", "Strix aluco"),
+    ("Waldkauz", "Strix uralensis"),   # zwei wissenschaftliche Namen: der häufigere gilt
+    ("waldkauz", "Strix aluco"),       # andere Schreibweise = eigene Art
+    ("Amsel", "Turdus merula"),
+    ("Amsel", None),
+    ("Virginiauhu", "Bubo virginianus"),
+    ("Motor", "Engine"),               # Nicht-Vogel-Klasse
+    ("Hund", "Dog"),
+    (None, None),
+    ("", "Strix aluco"),
+]
+SUMMARY_CORRECTED = ["", "Waldohreule", "Amsel", "Phantasievogel", "Waldkauz", "  "]
+SUMMARY_OPTIONS = [
+    {},
+    {"use_corrected": False},
+    {"min_confidence": 0.3, "max_confidence": 0.8},
+    {"hide_non_species": False, "allowed": "list"},
+    {"hide_rejected": True, "min_confidence": 0.5},
+]
+
+
+def summary_detections(bp, count=2000, seed=11):
+    rng = np.random.default_rng(seed)
+    species = np.array(SUMMARY_SPECIES, dtype=object)[
+        rng.integers(0, len(SUMMARY_SPECIES), count)
+    ]
+    folders = [
+        "/daten/MOTTE1/20260301/", "/daten/MOTTE2/20260302/",
+        "C:\\daten\\MOTTE3\\20260303\\", "",
+    ]
+    files = [
+        f"{folders[i % len(folders)]}{i:03d}.WAV" for i in rng.integers(0, 40, count)
+    ]
+    starts = pd.Timestamp("2026-03-01 18:00") + pd.to_timedelta(
+        rng.integers(0, 6 * 24 * 60, count), unit="min"
+    )
+    file_times = np.where(
+        rng.random(count) < 0.05, "", starts.strftime("%Y-%m-%d %H:%M:%S")
+    )
+
+    df = pd.DataFrame({
+        "Start (s)": rng.integers(0, 19, count) * 3.0,
+        "Scientific name": list(species[:, 1]),
+        "Common name": list(species[:, 0]),
+        "Confidence": np.round(rng.uniform(0, 1, count), 2),
+        bp.REVIEW_COLUMN: rng.choice(["", "bestätigt", "falsch", "unsicher"], count),
+        bp.CORRECTED_COLUMN: np.where(
+            rng.random(count) < 0.9, "", rng.choice(SUMMARY_CORRECTED, count)
+        ),
+        "File": files,
+        "File datetime": list(file_times),
+    })
+    df.loc[rng.random(count) < 0.05, "Confidence"] = np.nan
+
+    return df
+
+
+def summary_options(bp, options):
+    options = dict(options)
+    if options.get("allowed") == "list":
+        options["allowed"] = {bp.species_key("Strix aluco"), bp.species_key("Turdus merula")}
+    return options
+
+
+def summary_changes(bp, df, rng):
+    """Zufällige Bearbeitungen wie im Player: (Zeilen, Spalte, Werte)."""
+
+    review = df.columns.get_loc(bp.REVIEW_COLUMN)
+    corrected = df.columns.get_loc(bp.CORRECTED_COLUMN)
+    statuses = ["", "bestätigt", "falsch", "unsicher"]
+    species = df[bp.CORRECTED_COLUMN].where(
+        df[bp.CORRECTED_COLUMN] != "", df["Common name"].fillna("")
+    )
+
+    # Taste S/D/F einzeln
+    for _ in range(4):
+        row = int(rng.integers(0, len(df)))
+        yield [row], review, [statuses[int(rng.integers(0, 4))]]
+
+    # Sammelbewertung aller Erkennungen einer Art
+    rows = np.flatnonzero(species.to_numpy(dtype=object) == "Waldkauz")
+    yield rows, review, [bp.STATUS_REJECTED] * len(rows)
+
+    # Korrigierte Art: neue Art entsteht, zurückgenommen, alle Amseln zu Waldkauz
+    row = int(rng.integers(0, len(df)))
+    yield [row], corrected, ["Zwergohreule"]
+    yield [row], corrected, [""]
+    rows = np.flatnonzero(species.to_numpy(dtype=object) == "Amsel")
+    yield rows, corrected, ["Waldkauz"] * len(rows)
+
+    # Rückgängig einer Sammelbewertung: viele Zeilen, verschiedene Werte
+    rows = np.sort(rng.choice(len(df), 300, replace=False))
+    yield rows, review, [statuses[i] for i in rng.integers(0, 4, len(rows))]
+
+
+def test_summary_cache_matches_species_summary(bp):
+    df = summary_detections(bp)
+    caches = [bp.SpeciesSummaryCache(df) for _ in SUMMARY_OPTIONS]
+    switching = bp.SpeciesSummaryCache(df)   # wechselt zusätzlich die Optionen
+    rng = np.random.default_rng(5)
+
+    def check(step):
+        for cache, options in zip(caches, SUMMARY_OPTIONS):
+            options = summary_options(bp, options)
+            pd.testing.assert_frame_equal(
+                cache.summary(**options), bp.species_summary(df, **options), obj=str(step)
+            )
+        options = summary_options(bp, SUMMARY_OPTIONS[step % len(SUMMARY_OPTIONS)])
+        pd.testing.assert_frame_equal(
+            switching.summary(**options), bp.species_summary(df, **options), obj=str(step)
+        )
+
+    check(0)
+    species_before = set(bp.species_summary(df)["Art"])
+    species_seen = set(species_before)
+
+    for step, (rows, column, values) in enumerate(summary_changes(bp, df, rng), start=1):
+        df.iloc[list(rows), column] = values
+        for cache in caches + [switching]:
+            cache.rows_changed(rows)
+        check(step)
+        species_seen |= set(bp.species_summary(df)["Art"])
+
+    # Die Bearbeitungen haben Arten entstehen und wegfallen lassen
+    species_after = set(bp.species_summary(df)["Art"])
+    assert "Zwergohreule" in species_seen - species_before
+    assert "Amsel" in species_before - species_after
+
+
+def test_summary_cache_without_changes_and_empty(bp):
+    df = summary_detections(bp, count=300)
+    cache = bp.SpeciesSummaryCache(df)
+    first = cache.summary()
+
+    # Gemeldet, aber nichts geändert; Zeilen außerhalb werden übergangen
+    cache.rows_changed([0, 5, len(df) + 3])
+    pd.testing.assert_frame_equal(cache.summary(), first)
+
+    # Nur Nicht-Vogel-Klassen bzw. gar keine Erkennungen
+    motor = df[df["Common name"] == "Motor"].reset_index(drop=True)
+    pd.testing.assert_frame_equal(
+        bp.SpeciesSummaryCache(motor).summary(), bp.species_summary(motor)
+    )
+    empty = df.iloc[:0].reset_index(drop=True)
+    pd.testing.assert_frame_equal(
+        bp.SpeciesSummaryCache(empty).summary(), bp.species_summary(empty)
+    )
+
+
+def test_summary_window_follows_reviews(bp, player, examples, monkeypatch):
+    from PyQt5.QtWidgets import QMessageBox
+
+    load_motte1(player, examples)
+
+    # Sammelbewertung bestätigen; die Frage nach dem WAV-Ordner weiter mit „Nein“
+    def question(_parent, title, *_args, **_kwargs):
+        return QMessageBox.Yes if title == "Sammelbewertung" else QMessageBox.No
+
+    monkeypatch.setattr(bp.QMessageBox, "question", staticmethod(question))
+    player.show_summary()
+    window = player.summary_window
+
+    def current():
+        return window.model.summary
+
+    def expected():
+        return bp.species_summary(player.df, allowed=player.allowed_species)
+
+    def shown():
+        """Texte, wie das Modell sie anzeigt (Zeilen in Modellreihenfolge)."""
+        model = window.model
+        return [
+            [model.data(model.index(row, column)) for column in range(model.columnCount())]
+            for row in range(model.rowCount())
+        ]
+
+    def expected_texts():
+        rows = bp.summary_as_text(expected()).values.tolist()
+        hint = bp.SUMMARY_COLUMNS.index("Hinweis")
+        for row in rows:
+            row[hint] = "⚠ " + row[hint] if row[hint] else ""
+        return rows
+
+    def in_view():
+        """Arten, wie die (sortierte) Tabelle sie über das Proxy-Modell zeigt."""
+        proxy = window.proxy
+        return sorted(str(proxy.data(proxy.index(row, 0))) for row in range(proxy.rowCount()))
+
+    def in_sync():
+        try:
+            pd.testing.assert_frame_equal(current(), expected())
+        except AssertionError:
+            return False
+        return shown() == expected_texts() and in_view() == sorted(expected()["Art"])
+
+    assert in_sync()
+
+    # Auswahl in der Übersicht bleibt bei einer Aktualisierung erhalten
+    row = list(current()["Art"]).index("Waldkauz")
+    window.table.selectRow(window.proxy.mapFromSource(window.model.index(row, 0)).row())
+    resets = []
+    window.model.modelReset.connect(lambda: resets.append(True))
+
+    # Taste S, Sammelbewertung, Rückgängig
+    player.filter_edit.setText("Waldkauz")
+    player.table.setFocus()
+    player.table.select_row(0)
+    QTest.keyClick(player.table, Qt.Key_S)
+    wait_until(in_sync)
+
+    # Nach „unsicher“ sortiert: die Ansicht sortiert geänderte Zeilen neu ein
+    unsure = bp.SUMMARY_COLUMNS.index("unsicher")
+    window.table.sortByColumn(unsure, Qt.DescendingOrder)
+
+    def top_species():
+        return current().at[window.proxy.mapToSource(window.proxy.index(0, 0)).row(), "Art"]
+
+    assert top_species() != "Waldkauz"
+
+    player.bulk_review(bp.STATUS_UNCERTAIN)
+    assert set(player.df.loc[player.df["Common name"] == "Waldkauz", bp.REVIEW_COLUMN]) == {
+        bp.STATUS_CONFIRMED, bp.STATUS_UNCERTAIN,
+    }
+    wait_until(in_sync)
+    assert top_species() == "Waldkauz"
+    player.undo_review()
+    wait_until(in_sync)
+    assert current().set_index("Art").at["Waldkauz", "unsicher"] == 0
+    assert not resets
+    window.table.sortByColumn(0, Qt.AscendingOrder)
+
+    selected = window.table.selectionModel().selectedRows()
+    assert [window.proxy.mapToSource(index).row() for index in selected] == [
+        list(current()["Art"]).index("Waldkauz")
+    ]
+
+    # Korrigierte Art: eine neue Art erscheint, die alte bleibt; die Spalte
+    # wird für den langen Namen breiter
+    LONG_NAME = "Phantasievogel mit einem recht langen Namen"
+    model = player.proxy_model.sourceModel()
+    source_row = player.proxy_model.mapToSource(player.proxy_model.index(0, 0)).row()
+    model.setData(
+        model.index(source_row, player.df.columns.get_loc(bp.CORRECTED_COLUMN)),
+        LONG_NAME,
+    )
+    wait_until(in_sync)
+    assert LONG_NAME in set(current()["Art"])
+    assert LONG_NAME not in set(player.df["Common name"])
+    assert window.table.columnWidth(0) >= window.table.sizeHintForColumn(0)
+
+    # … und verschwindet wieder; Einfügen und Entfernen ohne Neuaufbau
+    model.setData(
+        model.index(source_row, player.df.columns.get_loc(bp.CORRECTED_COLUMN)), ""
+    )
+    wait_until(in_sync)
+    assert LONG_NAME not in set(current()["Art"])
+    assert not resets
+
+    # Notiz: kommt in der Übersicht nicht vor, keine Neuberechnung
+    reported = []
+    monkeypatch.setattr(window, "rows_changed", reported.append)
+    model.setData(
+        model.index(source_row, player.df.columns.get_loc(bp.NOTE_COLUMN)), "Notiz"
+    )
+    assert reported == []
+    assert not player.summary_timer.isActive()
+
+    # „WAV-Ordner …“ ordnet die Dateien neu zu (anderer Recorder): alles neu
+    def relocate(df, _directory=None):
+        df["File"] = df["File"].str.replace("MOTTE1", "MOTTE9", regex=False)
+        return len(df)
+
+    monkeypatch.setattr(player, "search_wav_folder", relocate)
+    player.choose_wav_folder()
+    assert in_sync()
+    assert "MOTTE9" in set(current()["Gerät/Standort"])
+
+
+# ------------------------------------------------------------
 # Prüfdatei: verzögert und im Hintergrund speichern
 # ------------------------------------------------------------
 

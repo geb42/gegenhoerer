@@ -15,7 +15,8 @@ Prüfdatei. Gemessen wird im Hauptfenster ohne Bildschirm:
 - Sortieren nach Confidence und Art
 - Prüfen per Taste (S) einschließlich Speichern der Prüfdatei
 - Sammelbewertung und Rückgängig
-- Artenübersicht, Diagramme und Schließen des Fensters
+- Artenübersicht: Öffnen und Aktualisieren nach Prüfungen bei offenem Fenster
+- Diagramme und Schließen des Fensters
 
 Abgespielt wird nichts (stiller Platzhalter wie in den Tests), Spektrogramm
 und Referenzruf sind aus – gemessen wird nur, was mit der Größe der Tabelle
@@ -238,6 +239,7 @@ class SilentAudioPlayer:
         self.path = path
         self.position_seconds = 0.0
         self.playing = False
+        self.effects = None
         with wave.open(path, "rb") as wav:
             self.duration = wav.getnframes() / wav.getframerate()
 
@@ -262,6 +264,9 @@ class SilentAudioPlayer:
 
     def close(self):
         self.playing = False
+
+    def set_effects(self, effects):
+        self.effects = effects
 
 
 def prepare_player(work_directory):
@@ -329,6 +334,64 @@ def load_steps(timer, window):
 # ============================================================
 # Ablauf
 # ============================================================
+
+def summary_with_open_window(qapp, window, results, species):
+    """
+    Prüfen bei geöffneter Artenübersicht: Taste und die (sonst um 250 ms
+    verzögerte) Aktualisierung der Übersicht getrennt gemessen.
+    """
+
+    from PyQt5.QtCore import Qt
+    from PyQt5.QtTest import QTest
+
+    from birdnet_player.constants import CORRECTED_COLUMN, STATUS_UNCERTAIN
+
+    proxy = window.proxy_model
+
+    window.table.setFocus()
+    window.table.select_row(200)
+    qapp.processEvents()
+
+    keys, refreshes = [], []
+    for _ in range(10):
+        keys.append(measure(qapp, lambda: QTest.keyClick(window.table, Qt.Key_S)))
+        refreshes.append(measure(qapp, window.refresh_summary))
+    results.add("Taste S bei offener Artenübersicht (max.)", max(keys))
+    results.add("  danach Übersicht aktualisieren (Median)", float(np.median(refreshes)))
+    results.add("  danach Übersicht aktualisieren (max.)", max(refreshes))
+
+    # Häufigste Art: die meisten Zeilen neu zu rechnen
+    common = window.df["Common name"].value_counts().index[0]
+    window.filter_edit.setText(common)
+    qapp.processEvents()
+    window.table.select_row(0)
+    measure(qapp, lambda: QTest.keyClick(window.table, Qt.Key_S))
+    results.add(f"  … nach Taste S bei „{common}“", measure(qapp, window.refresh_summary))
+
+    # Korrigierte Art: zwei Arten betroffen, eine davon neu
+    model = proxy.sourceModel()
+    row = proxy.mapToSource(proxy.index(1, 0)).row()
+    model.setData(model.index(row, window.df.columns.get_loc(CORRECTED_COLUMN)), "Testvogel")
+    qapp.processEvents()
+    results.add("  … nach korrigierter Art (neue Art)", measure(qapp, window.refresh_summary))
+
+    # Sammelbewertung und Rückgängig
+    window.filter_edit.setText(species)
+    qapp.processEvents()
+    shown = proxy.rowCount()
+    measure(qapp, lambda: window.bulk_review(STATUS_UNCERTAIN))
+    results.add("  … nach Sammelbewertung „unsicher“", measure(qapp, window.refresh_summary),
+                f"{shown} angezeigt")
+    measure(qapp, window.undo_review)
+    results.add("  … nach Rückgängig", measure(qapp, window.refresh_summary))
+    window.filter_edit.setText("")
+    qapp.processEvents()
+
+    results.add("Artenübersicht: Confidence 0,50 bis 1,00", measure(
+        qapp, lambda: window.summary_window.confidence_range.set_range(0.5, 1.0)))
+    window.summary_window.confidence_range.set_range(0.0, 1.0)
+    qapp.processEvents()
+
 
 def run(rows, reviewed, keep, with_wavs):
     from PyQt5.QtCore import Qt
@@ -448,6 +511,7 @@ def run(rows, reviewed, keep, with_wavs):
 
         # --- Artenübersicht, Diagramm, Schließen ---------------------
         results.add("Artenübersicht öffnen", measure(qapp, window.show_summary))
+        summary_with_open_window(qapp, window, results, species)
         window.close_summary_window()
         qapp.processEvents()
 

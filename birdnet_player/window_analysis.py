@@ -257,7 +257,12 @@ class AnalysisMixin:
         window.raise_()
         window.activateWindow()
 
-    def refresh_summary(self):
+    def refresh_summary(self, recompute=False):
+        """
+        Geöffnete Artenübersicht aktualisieren. Nach Prüfungen rechnet sie
+        nur die gemeldeten Arten neu (summary_rows_changed); recompute=True
+        nach Änderungen an anderen Spalten (z. B. WAV-Pfade): alles neu.
+        """
 
         self.summary_timer.stop()
 
@@ -265,12 +270,32 @@ class AnalysisMixin:
             return
 
         try:
+            if recompute:
+                self.summary_window.invalidate()
             self.summary_window.set_data(
                 self.df, self.allowed_species, self.species_list_label, self.csv_path
             )
         except RuntimeError:
             # C++-Objekt wurde bereits gelöscht
             self.summary_window = None
+
+    def summary_rows_changed(self, rows):
+        """
+        Prüfung oder korrigierte Art dieser Zeilen hat sich geändert: die
+        geöffnete Artenübersicht rechnet deren Arten neu – kurz verzögert,
+        damit schnell aufeinander folgende Tasten nur einmal rechnen.
+        """
+
+        if self.summary_window is None or not len(rows):
+            return
+
+        try:
+            self.summary_window.rows_changed(rows)
+        except RuntimeError:
+            self.summary_window = None
+            return
+
+        self.summary_timer.start()
 
     def summary_window_destroyed(self, _obj=None):
         self.summary_window = None

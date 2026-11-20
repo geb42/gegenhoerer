@@ -382,7 +382,7 @@ Tüpfelsumpfhuhn im Februar), kann nur eine Liste für Ort und Woche beurteilen.
 
 „📋 Artenübersicht“ öffnet eine Tabelle mit einer Zeile pro Art, als
 Grundlage für die Ergebnistabelle im Gutachten. Sie aktualisiert sich bei
-jeder Prüfung.
+jeder Prüfung; Auswahl, Sortierung und Bildlauf bleiben dabei erhalten.
 
 | Spalte | Inhalt |
 |---|---|
@@ -727,7 +727,7 @@ Abhängigkeiten laufen von oben nach unten (keine Zyklen).
 | `wav_files.py`          | WAV-Dateien suchen und zuordnen                               |
 | `location.py`           | Standorte, Koordinaten, Sonnenauf- und -untergang             |
 | `review.py`             | Prüfdatei (Schreiben im Hintergrund), Auswahl nach Prüfstatus |
-| `summary.py`            | Artenübersicht und Artenliste (Berechnung)                    |
+| `summary.py`            | Artenübersicht (auch schrittweise nach Prüfungen) und Artenliste |
 | `table.py`              | Datenmodell, Filter und Sortierung (numpy), Editoren und Ansicht der Tabelle |
 | `audio.py`              | Wiedergabe über QtMultimedia, Abspielposition, Verstärkung, Filter, Tempo |
 | `spectrogram.py`        | Spektrogramm berechnen und zeichnen, PNG-Export               |
@@ -793,9 +793,12 @@ python -m pytest
   Tempo, Verstärkung mit Begrenzung.
 - `tests/test_large.py` – große Datensätze: die schnellen Berechnungen im
   Vergleich mit der einfachen Zeile-für-Zeile-Fassung (Filter, Sortierung,
-  Prüfschlüssel, Recorder, Sonne), Auswahl beim Filtern, verzögertes Speichern
-  der Prüfdatei samt Fehlermeldung und eine Saison mit 50 000 Erkennungen
-  (mit großzügigen Zeitgrenzen).
+  Prüfschlüssel, Recorder, Sonne), Auswahl beim Filtern, die schrittweise
+  aktualisierte Artenübersicht im Vergleich mit `species_summary`
+  (Zufallsdaten, Prüfungen, Sammelbewertung, korrigierte Arten, alle
+  Optionen) und im offenen Fenster, verzögertes Speichern der Prüfdatei samt
+  Fehlermeldung und eine Saison mit 50 000 Erkennungen (mit großzügigen
+  Zeitgrenzen).
 
 Der xeno-canto-Zugriff wird nicht getestet (dafür bräuchte es einen
 API-Schlüssel und Internet).

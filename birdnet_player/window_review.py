@@ -41,6 +41,10 @@ from .review import (
 )
 
 
+# Prüfspalten, von denen die Artenübersicht abhängt
+SUMMARY_INPUT_COLUMNS = (REVIEW_COLUMN, CORRECTED_COLUMN)
+
+
 class ReviewMixin:
     """
     Prüfung der Erkennungen: Prüfdatei, Tasten, Sammelbewertung, Rückgängig.
@@ -466,8 +470,9 @@ class ReviewMixin:
         self.save_reviews([row])
         self.update_review_summary()
 
-        if self.summary_window is not None:
-            self.summary_timer.start()
+        # Die Notiz kommt in der Artenübersicht nicht vor
+        if self.df.columns[column] in SUMMARY_INPUT_COLUMNS:
+            self.summary_rows_changed([row])
 
         # Korrigierte Art eingetragen -> eine noch ungeprüfte Erkennung ist falsch.
         # Verzögert, damit der Editor erst sauber geschlossen wird.
@@ -555,9 +560,11 @@ class ReviewMixin:
 
         self.save_reviews([row for row, _column, _old, _new in applied])
         self.update_review_summary()
-
         if self.summary_window is not None:
-            self.summary_timer.start()
+            inputs = {self.df.columns.get_loc(name) for name in SUMMARY_INPUT_COLUMNS}
+            self.summary_rows_changed(
+                [row for row, column, _old, _new in applied if column in inputs]
+            )
 
         return applied
 
