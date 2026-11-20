@@ -162,6 +162,8 @@ def test_review_key_saves_and_reloads(bp, player, examples):
     # Danach geht es mit der nächsten Erkennung weiter
     assert player.table.currentIndex().row() == proxy_row + 1
 
+    # Gespeichert wird verzögert im Hintergrund – hier sofort
+    player.flush_reviews()
     review = bp.read_review_file(bp.review_file_path(csv))
     assert review[bp.REVIEW_COLUMN].tolist() == [bp.STATUS_CONFIRMED]
 
@@ -419,6 +421,7 @@ def test_bulk_review_and_undo(bp, player, examples, monkeypatch):
     assert statuses.iloc[0] == bp.STATUS_UNCERTAIN
 
     # Gespeichert: alle Virginiauhus in der Prüfdatei
+    player.flush_reviews()
     review = bp.read_review_file(bp.review_file_path(csv))
     assert len(review) == len(virginiauhu)
 
@@ -427,6 +430,7 @@ def test_bulk_review_and_undo(bp, player, examples, monkeypatch):
     statuses = player.df.loc[virginiauhu, bp.REVIEW_COLUMN]
     assert (statuses.iloc[1:] == bp.STATUS_NONE).all()
     assert statuses.iloc[0] == bp.STATUS_UNCERTAIN
+    player.flush_reviews()
     assert len(bp.read_review_file(bp.review_file_path(csv))) == 1
 
     # … und danach die einzelne Bewertung per Taste
@@ -491,6 +495,7 @@ def test_redo_after_undo(bp, player, examples):
     assert player.df.at[row, bp.REVIEW_COLUMN] == bp.STATUS_CONFIRMED
 
     # Gespeichert
+    player.flush_reviews()
     review = bp.read_review_file(bp.review_file_path(csv))
     assert (review[bp.REVIEW_COLUMN] == bp.STATUS_CONFIRMED).any()
 
@@ -577,6 +582,7 @@ def test_multiple_csvs_in_one_table(bp, player, examples):
     model.setData(model.index(0, column), bp.STATUS_CONFIRMED)
     model.setData(model.index(count1, column), bp.STATUS_REJECTED)
 
+    player.flush_reviews()
     review1 = bp.read_review_file(bp.review_file_path(first))
     review2 = bp.read_review_file(bp.review_file_path(second))
     assert list(review1[bp.REVIEW_COLUMN]) == [bp.STATUS_CONFIRMED]
@@ -1417,6 +1423,7 @@ def test_open_raven_selection_table(bp, player, examples):
 
     # Prüfung in eigener Prüfdatei neben der Tabelle
     QTest.keyClick(player.table, Qt.Key_S)
+    player.flush_reviews()   # sonst erst nach einer Pause im Hintergrund
     review = bp.read_review_file(bp.review_file_path(table))
     assert list(review[bp.REVIEW_COLUMN]) == [bp.STATUS_CONFIRMED]
     assert review_path_name(bp, table) == "BirdNET_SelectionTable.pruefung.csv"

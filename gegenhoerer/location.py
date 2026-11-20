@@ -10,6 +10,8 @@ from urllib.parse import urlencode
 import numpy as np
 import pandas as pd
 
+from .helpers import map_unique
+
 
 # ============================================================
 # Standort des Recorders, Sonnenauf- und -untergang
@@ -415,61 +417,90 @@ def sun_columns(times, recorders, locations):
     """
 
     count = len(times)
-    text = [""] * count
-    after_sunset = np.full(count, np.nan)
-    before_sunrise = np.full(count, np.nan)
-    sunsets = [pd.NaT] * count
-    sunrises = [pd.NaT] * count
+    text = np.full(count, "", dtype=object)
+    sunsets = np.full(count, pd.NaT, dtype=object)
+    sunrises = np.full(count, pd.NaT, dtype=object)
 
     times = pd.Series(pd.to_datetime(times, errors="coerce")).reset_index(drop=True)
     recorders = pd.Series(recorders).reset_index(drop=True)
-    nights = (times - pd.Timedelta(hours=12)).dt.date
 
-    cache = {}
+    # Recorder mit Standort und lesbarer Zeitzone
+    usable = {}
 
-    for i in range(count):
-
-        time = times.iat[i]
-        location = locations.get(recorders.iat[i])
-
-        if pd.isna(time) or not location:
+    for recorder in pd.unique(recorders):
+        location = locations.get(recorder)
+        if not location:
             continue
-
         offset = parse_utc_offset(location.get("timezone"))
-        if offset is None:
-            continue
+        if offset is not None:
+            usable[recorder] = (location, offset)
 
-        night = nights.iat[i]
-        key = (location["lat"], location["lon"], offset, night)
+    rows = np.flatnonzero(
+        (recorders.isin(list(usable)) & times.notna()).to_numpy()
+    ) if usable else np.zeros(0, dtype=np.int64)
 
-        if key not in cache:
-            _rise, sunset = sun_times_utc(night, location["lat"], location["lon"])
-            sunrise, _set = sun_times_utc(night + timedelta(days=1), location["lat"], location["lon"])
-            cache[key] = (
-                None if sunset is None else pd.Timestamp(sunset + offset),
-                None if sunrise is None else pd.Timestamp(sunrise + offset),
+    if len(rows):
+        # Sonnenzeiten nur einmal je Recorder und Nacht berechnen
+        nights = (times - pd.Timedelta(hours=12)).dt.normalize()
+        pairs = pd.MultiIndex.from_arrays([
+            recorders.to_numpy(dtype=object)[rows],
+            nights.to_numpy()[rows],
+        ])
+        codes, uniques = pairs.factorize()
+
+        cache = {}
+        pair_sunsets = np.empty(len(uniques), dtype=object)
+        pair_sunrises = np.empty(len(uniques), dtype=object)
+
+        for position, (recorder, night) in enumerate(uniques):
+
+            location, offset = usable[recorder]
+            night = pd.Timestamp(night).date()
+            key = (location["lat"], location["lon"], offset, night)
+
+            if key not in cache:
+                _rise, sunset = sun_times_utc(night, location["lat"], location["lon"])
+                sunrise, _set = sun_times_utc(night + timedelta(days=1), location["lat"], location["lon"])
+                cache[key] = (
+                    pd.NaT if sunset is None else pd.Timestamp(sunset + offset),
+                    pd.NaT if sunrise is None else pd.Timestamp(sunrise + offset),
+                )
+
+            pair_sunsets[position], pair_sunrises[position] = cache[key]
+
+        sunsets[rows] = pair_sunsets[codes]
+        sunrises[rows] = pair_sunrises[codes]
+
+    sunsets = pd.to_datetime(pd.Series(sunsets, dtype="object"))
+    sunrises = pd.to_datetime(pd.Series(sunrises, dtype="object"))
+
+    after_sunset = ((times - sunsets).dt.total_seconds() / 60).to_numpy(dtype=float)
+    before_sunrise = ((sunrises - times).dt.total_seconds() / 60).to_numpy(dtype=float)
+
+    # Näherer Bezug: Sonnenuntergang, sonst Sonnenaufgang
+    has_sunset = ~np.isnan(after_sunset)
+    has_sunrise = ~np.isnan(before_sunrise)
+    with np.errstate(invalid="ignore"):
+        use_sunset = has_sunset & (
+            ~has_sunrise | (np.abs(after_sunset) <= np.abs(before_sunrise))
+        )
+    use_sunrise = ~use_sunset & has_sunrise
+
+    # Text je volle Minute nur einmal bilden
+    for mask, minutes, event in (
+        (use_sunset, after_sunset, "SU"),
+        (use_sunrise, -before_sunrise, "SA"),
+    ):
+        if mask.any():
+            text[mask] = map_unique(
+                np.rint(minutes[mask]).astype(np.int64),
+                lambda total, event=event: format_sun_offset(total, event),
             )
-
-        sunset, sunrise = cache[key]
-
-        if sunset is not None:
-            after_sunset[i] = (time - sunset).total_seconds() / 60
-            sunsets[i] = sunset
-        if sunrise is not None:
-            before_sunrise[i] = (sunrise - time).total_seconds() / 60
-            sunrises[i] = sunrise
-
-        if sunset is not None and (
-            sunrise is None or abs(after_sunset[i]) <= abs(before_sunrise[i])
-        ):
-            text[i] = format_sun_offset(after_sunset[i], "SU")
-        elif sunrise is not None:
-            text[i] = format_sun_offset(-before_sunrise[i], "SA")
 
     return pd.DataFrame({
         SUN_COLUMN: text,
         SUN_AFTER_SUNSET_COLUMN: np.round(after_sunset, 1),
         SUN_BEFORE_SUNRISE_COLUMN: np.round(before_sunrise, 1),
-        SUNSET_COLUMN: pd.to_datetime(pd.Series(sunsets, dtype="object")),
-        SUNRISE_COLUMN: pd.to_datetime(pd.Series(sunrises, dtype="object")),
+        SUNSET_COLUMN: sunsets,
+        SUNRISE_COLUMN: sunrises,
     })

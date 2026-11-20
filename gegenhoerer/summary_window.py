@@ -41,9 +41,10 @@ from .summary import (
     PLAUSIBILITY_COLOR,
     SUMMARY_COLUMNS,
     SUMMARY_TOOLTIPS,
+    SpeciesSummaryCache,
     builtin_species_list,
+    format_summary_value,
     read_species_list,
-    species_summary,
     summary_as_text,
     write_summary_csv,
 )
@@ -243,22 +244,115 @@ SUMMARY_NUMBER_COLUMNS = {
 }
 
 
+def same_value(a, b):
+    """Gleicher Wert in der Artenübersicht (fehlende Werte wie NaN/NaT sind gleich)."""
+
+    if a is b:
+        return True
+
+    try:
+        if a == b:
+            return True
+    except (TypeError, ValueError):
+        return False
+
+    return bool(pd.isna(a) and pd.isna(b))
+
+
 class SummaryModel(QAbstractTableModel):
     """Tabellenmodell der Artenübersicht (Werte aus species_summary)."""
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.summary = pd.DataFrame(columns=SUMMARY_COLUMNS)
-        self._text = self.summary
+        self._values = [[] for _ in SUMMARY_COLUMNS]
+        self._texts = [[] for _ in SUMMARY_COLUMNS]
 
     def set_summary(self, summary):
-        self.beginResetModel()
-        self.summary = summary.reset_index(drop=True)
-        self._text = summary_as_text(self.summary)
-        self.endResetModel()
+        """
+        Neue Artenübersicht übernehmen.
+
+        Bleiben die Arten dieselben – der Normalfall nach einer Prüfung –,
+        werden nur die geänderten Zeilen neu formatiert und gemeldet; neue
+        Arten werden eingefügt, weggefallene entfernt. Auswahl, Sortierung
+        und Bildlauf im Fenster bleiben so erhalten.
+
+        Rückgabe: Modellzeilen, die neu oder geändert sind; None, wenn das
+        Modell ganz neu aufgebaut wurde.
+        """
+
+        summary = summary.reset_index(drop=True)
+        # Spaltenweise als Listen: data() wird beim Zeichnen sehr oft gerufen
+        values = [summary[column].tolist() for column in SUMMARY_COLUMNS]
+        names, old = values[0], self._values[0]
+        new_names, old_names = set(names), set(old)
+
+        if (
+            not old
+            or len(new_names) != len(names)
+            or len(old_names) != len(old)
+            or [name for name in old if name in new_names]
+            != [name for name in names if name in old_names]
+        ):
+            text = summary_as_text(summary)
+            self.beginResetModel()
+            self.summary = summary
+            self._values = values
+            self._texts = [text[column].tolist() for column in SUMMARY_COLUMNS]
+            self.endResetModel()
+            return None
+
+        def texts(row):
+            return [
+                format_summary_value(column, values[number][row])
+                for number, column in enumerate(SUMMARY_COLUMNS)
+            ]
+
+        # Weggefallene Arten entfernen (von hinten, damit die Zeilen stimmen)
+        for row in reversed(range(len(old))):
+            if old[row] not in new_names:
+                self.beginRemoveRows(QModelIndex(), row, row)
+                for column in range(len(SUMMARY_COLUMNS)):
+                    del self._values[column][row]
+                    del self._texts[column][row]
+                self.endRemoveRows()
+
+        # Übrig ist dieselbe Reihenfolge wie in summary: neue Arten an ihrer
+        # Stelle einfügen, bei den übrigen geänderte Werte merken
+        current = self._values[0]
+        inserted, changed = [], []
+
+        for row, name in enumerate(names):
+            if row < len(current) and current[row] == name:
+                if not all(
+                    same_value(self._values[column][row], values[column][row])
+                    for column in range(1, len(SUMMARY_COLUMNS))
+                ):
+                    changed.append(row)
+                continue
+
+            self.beginInsertRows(QModelIndex(), row, row)
+            for column, text in enumerate(texts(row)):
+                self._values[column].insert(row, values[column][row])
+                self._texts[column].insert(row, text)
+            self.endInsertRows()
+            inserted.append(row)
+
+        for row in changed:
+            for column, text in enumerate(texts(row)):
+                self._texts[column][row] = text
+
+        self.summary = summary
+        self._values = values
+
+        last = len(SUMMARY_COLUMNS) - 1
+        for row in changed:
+            self.dataChanged.emit(self.index(row, 0), self.index(row, last))
+
+        return sorted(inserted + changed)
 
     def rowCount(self, parent=QModelIndex()):
-        return 0 if parent.isValid() else len(self.summary)
+        return 0 if parent.isValid() else len(self._values[0])
 
     def columnCount(self, parent=QModelIndex()):
         return 0 if parent.isValid() else len(SUMMARY_COLUMNS)
@@ -270,8 +364,8 @@ class SummaryModel(QAbstractTableModel):
 
         row, column = index.row(), index.column()
         name = SUMMARY_COLUMNS[column]
-        value = self.summary.iat[row, column]
-        text = self._text.iat[row, column]
+        value = self._values[column][row]
+        text = self._texts[column][row]
 
         if role == Qt.DisplayRole:
             if name == "Hinweis" and text:
@@ -341,6 +435,7 @@ class SpeciesSummaryWindow(QMainWindow):
 
         self.qsettings = qsettings
         self.dataframe = None
+        self.summary_cache = None   # SpeciesSummaryCache für dataframe
         self.allowed = None
         self.list_label = ""
         self.csv_path = None
@@ -430,11 +525,32 @@ class SpeciesSummaryWindow(QMainWindow):
     # --------------------------------------------------------
 
     def set_data(self, dataframe, allowed, list_label, csv_path):
+        """
+        Übersicht für dataframe zeigen. Ist es derselbe DataFrame wie zuletzt,
+        werden nur die mit rows_changed gemeldeten Zeilen neu berechnet.
+        """
+
+        if dataframe is not self.dataframe:
+            self.summary_cache = None
+
         self.dataframe = dataframe
         self.allowed = allowed
         self.list_label = list_label
         self.csv_path = csv_path
         self.refresh()
+
+    def rows_changed(self, rows):
+        """
+        Prüfung oder korrigierte Art dieser Zeilen (Positionen im DataFrame)
+        hat sich geändert; berechnet wird beim nächsten set_data/refresh.
+        """
+
+        if self.summary_cache is not None:
+            self.summary_cache.rows_changed(rows)
+
+    def invalidate(self):
+        """Andere Spalten des DataFrames geändert (z. B. WAV-Pfade): alles neu berechnen."""
+        self.summary_cache = None
 
     def options_changed(self, *_args):
 
@@ -454,8 +570,10 @@ class SpeciesSummaryWindow(QMainWindow):
         if self.dataframe is None or self.dataframe.empty:
             return pd.DataFrame(columns=SUMMARY_COLUMNS)
 
-        return species_summary(
-            self.dataframe,
+        if self.summary_cache is None:
+            self.summary_cache = SpeciesSummaryCache(self.dataframe)
+
+        return self.summary_cache.summary(
             use_corrected=self.corrected_checkbox.isChecked(),
             min_confidence=self.confidence_range.minimum(),
             max_confidence=self.confidence_range.maximum(),
@@ -467,10 +585,14 @@ class SpeciesSummaryWindow(QMainWindow):
     def refresh(self):
 
         summary = self.summary()
-        self.model.set_summary(summary)
+        changed = self.model.set_summary(summary)
 
-        self.table.resizeColumnsToContents()
-        self.table.setColumnWidth(0, max(self.table.columnWidth(0), 160))
+        if changed is None:
+            self.table.resizeColumnsToContents()
+            self.table.setColumnWidth(0, max(self.table.columnWidth(0), 160))
+        else:
+            # Alle Zeilen neu zu vermessen kostet bei vielen Arten spürbar Zeit
+            self.widen_columns(changed)
 
         counts = summary["Nachweis"].value_counts()
         parts = [f"{len(summary)} Arten"]
@@ -487,6 +609,27 @@ class SpeciesSummaryWindow(QMainWindow):
             parts.append("keine Artenliste")
 
         self.info_label.setText(" · ".join(parts))
+
+    def widen_columns(self, rows):
+        """Spalten verbreitern, in die ein Wert der Modellzeilen rows nicht passt."""
+
+        if not rows:
+            return
+
+        model, metrics = self.model, self.table.fontMetrics()
+        # Wie QTableView.sizeHintForColumn: Breite laut Delegate, plus Gitterlinie
+        grid = 1 if self.table.showGrid() else 0
+
+        for column in range(model.columnCount()):
+            # Nur die Zelle mit dem breitesten Text über den Delegate vermessen
+            widest = max(rows, key=lambda row: metrics.horizontalAdvance(
+                model.data(model.index(row, column)) or ""
+            ))
+            needed = self.table.sizeHintForIndex(
+                self.proxy.mapFromSource(model.index(widest, column))
+            ).width() + grid
+            if needed > self.table.columnWidth(column):
+                self.table.setColumnWidth(column, needed)
 
     def visible_summary(self):
         """Angezeigte Zeilen in der angezeigten Reihenfolge."""

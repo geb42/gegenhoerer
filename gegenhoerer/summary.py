@@ -1,12 +1,16 @@
 """Artenübersicht und Plausibilität (Artenliste): Berechnung."""
 
 import re
+from types import SimpleNamespace
 
+import numpy as np
 import pandas as pd
 
 from .constants import (
     CORRECTED_COLUMN,
     REVIEW_COLORS,
+    REVIEW_COLUMN,
+    STATUS_LABELS,
     STATUS_CONFIRMED,
     STATUS_NONE,
     STATUS_REJECTED,
@@ -16,10 +20,10 @@ from .csv_import import (
     GERMAN_NAMES_FILE,
     german_names,
     is_missing,
-    recorder_name,
+    recorder_names,
     species_key,
 )
-from .helpers import detection_times, german_sort_key
+from .helpers import detection_times, german_sort_key, map_unique
 from .reference import BIRDNET_NON_SPECIES
 from .review import DEFAULT_STATUSES, effective_detections, review_mask
 
@@ -68,6 +72,10 @@ SUMMARY_COLUMNS = [
     "Hinweis",
 ]
 
+# Prüfstatus in der Reihenfolge der Spalten der Artenübersicht
+SUMMARY_STATUSES = (STATUS_CONFIRMED, STATUS_UNCERTAIN, STATUS_NONE, STATUS_REJECTED)
+
+
 SUMMARY_TOOLTIPS = {
     "Nachweis": (
         "verifiziert: mindestens eine Erkennung bestätigt\n"
@@ -113,7 +121,11 @@ def scientific_lookup(df):
     for scientific, german in german_names_with_scientific():
         lookup.setdefault(german, scientific)
 
-    names = df.dropna(subset=["Common name", "Scientific name"])
+    # Je deutschem Namen gilt (wie bei dict.update) das letzte Vorkommen
+    names = (
+        df.dropna(subset=["Common name", "Scientific name"])
+        .drop_duplicates(subset=["Common name"], keep="last")
+    )
     lookup.update(
         zip(names["Common name"].astype(str), names["Scientific name"].astype(str))
     )
@@ -172,7 +184,11 @@ def species_summary(
         lookup = scientific_lookup(df)
         corrected = df[CORRECTED_COLUMN]
         scientific = scientific.where(
-            corrected == "", corrected.map(lambda name: lookup.get(name, ""))
+            corrected == "",
+            pd.Series(
+                map_unique(corrected, lambda name: lookup.get(name, "")),
+                index=corrected.index,
+            ),
         )
 
     times = detection_times(df)
@@ -187,70 +203,536 @@ def species_summary(
         "time": times,
         "night": night_of(times),
         "confidence": df["Confidence"],
-        "recorder": df["File"].map(recorder_name),
+        "recorder": recorder_names(df["File"]),
     })
 
     data = data[data["species"] != ""]
 
     if hide_non_species:
-        data = data[~data["scientific"].map(is_non_species)]
+        data = data[~map_unique(data["scientific"], is_non_species).astype(bool)]
+
+    # Alles je Art auf einmal berechnen (groupby) statt Art für Art
+    species_names = pd.unique(data["species"])   # Reihenfolge des ersten Auftretens
+
+    status_counts = (
+        data.groupby(["species", "status"]).size().unstack(fill_value=0)
+        .reindex(index=species_names, columns=list(STATUS_LABELS), fill_value=0)
+    )
+
+    # Häufigster wissenschaftlicher Name (bei Gleichstand der alphabetisch erste)
+    named = data[data["scientific"] != ""]
+    named = (
+        named.groupby(["species", "scientific"]).size().rename("count").reset_index()
+        .sort_values(["species", "count", "scientific"], ascending=[True, False, True])
+        .drop_duplicates("species")
+    )
+    scientific_names = dict(zip(named["species"], named["scientific"]))
+
+    counted = data[data["counted"]]
+    grouped = counted.groupby("species", sort=False)
+    stats = pd.DataFrame({
+        "count": grouped.size(),
+        "nights": grouped["night"].nunique(),
+        "first": grouped["time"].min(),
+        "last": grouped["time"].max(),
+        "confidence": grouped["confidence"].max(),
+    })
+    devices = (
+        counted.loc[counted["recorder"] != "", ["species", "recorder"]]
+        .drop_duplicates()
+        .groupby("species")["recorder"]
+        .agg(lambda names: ", ".join(sorted(set(names))))
+    )
 
     rows = []
 
-    for name, group in data.groupby("species", sort=False):
+    for name in species_names:
 
-        counts = group["status"].value_counts()
-        confirmed = int(counts.get(STATUS_CONFIRMED, 0))
-        uncertain = int(counts.get(STATUS_UNCERTAIN, 0))
-        unreviewed = int(counts.get(STATUS_NONE, 0))
-        rejected = int(counts.get(STATUS_REJECTED, 0))
+        counts = status_counts.loc[name]
 
-        if confirmed:
-            evidence = EVIDENCE_VERIFIED
-        elif uncertain:
-            evidence = EVIDENCE_UNCERTAIN
-        elif unreviewed:
-            evidence = EVIDENCE_UNVERIFIED
+        if name in stats.index:
+            row = stats.loc[name]
+            count, nights = int(row["count"]), int(row["nights"])
+            first, last, confidence = row["first"], row["last"], row["confidence"]
         else:
-            evidence = EVIDENCE_REJECTED
+            count, nights, first, last, confidence = 0, 0, pd.NaT, pd.NaT, np.nan
 
-        if hide_rejected and evidence == EVIDENCE_REJECTED:
-            continue
-
-        names = group["scientific"][group["scientific"] != ""]
-        scientific_name = names.mode().iloc[0] if not names.empty else ""
-
-        counted = group[group["counted"]]
-
-        implausible = (
-            allowed is not None
-            and scientific_name != ""
-            and not is_non_species(scientific_name)
-            and species_key(scientific_name) not in allowed
+        row = summary_row(
+            name, scientific_names.get(name, ""),
+            [int(counts[status]) for status in SUMMARY_STATUSES],
+            count, nights, first, last, confidence, devices.get(name, ""),
+            allowed,
         )
 
-        rows.append({
-            "Art": name,
-            "Wissenschaftlicher Name": scientific_name,
-            "Nachweis": evidence,
-            "Erkennungen": len(counted),
-            "bestätigt": confirmed,
-            "unsicher": uncertain,
-            "ungeprüft": unreviewed,
-            "falsch": rejected,
-            "Nächte": int(counted["night"].dropna().nunique()),
-            "Erster Nachweis": counted["time"].min(),
-            "Letzter Nachweis": counted["time"].max(),
-            "Max. Confidence": counted["confidence"].max(),
-            "Gerät/Standort": ", ".join(sorted(set(counted["recorder"]) - {""})),
-            "Hinweis": IMPLAUSIBLE_TEXT if implausible else "",
-        })
+        if not (hide_rejected and row["Nachweis"] == EVIDENCE_REJECTED):
+            rows.append(row)
+
+    return summary_frame(rows)
+
+
+def evidence_of(confirmed, uncertain, unreviewed):
+    """Nachweisstatus einer Art aus der Zahl ihrer Erkennungen je Prüfstatus."""
+
+    if confirmed:
+        return EVIDENCE_VERIFIED
+    if uncertain:
+        return EVIDENCE_UNCERTAIN
+    if unreviewed:
+        return EVIDENCE_UNVERIFIED
+    return EVIDENCE_REJECTED
+
+
+def summary_row(name, scientific_name, counts, count, nights, first, last,
+                confidence, devices, allowed):
+    """
+    Eine Zeile der Artenübersicht. counts: Erkennungen je Prüfstatus in der
+    Reihenfolge von SUMMARY_STATUSES (bestätigt, unsicher, ungeprüft, falsch).
+    """
+
+    confirmed, uncertain, unreviewed, rejected = counts
+
+    implausible = (
+        allowed is not None
+        and scientific_name != ""
+        and not is_non_species(scientific_name)
+        and species_key(scientific_name) not in allowed
+    )
+
+    return {
+        "Art": name,
+        "Wissenschaftlicher Name": scientific_name,
+        "Nachweis": evidence_of(confirmed, uncertain, unreviewed),
+        "Erkennungen": count,
+        "bestätigt": confirmed,
+        "unsicher": uncertain,
+        "ungeprüft": unreviewed,
+        "falsch": rejected,
+        "Nächte": nights,
+        "Erster Nachweis": first,
+        "Letzter Nachweis": last,
+        "Max. Confidence": confidence,
+        "Gerät/Standort": devices,
+        "Hinweis": IMPLAUSIBLE_TEXT if implausible else "",
+    }
+
+
+def summary_frame(rows):
+    """Zeilen (in Reihenfolge des ersten Auftretens) -> Artenübersicht, nach Art sortiert."""
 
     summary = pd.DataFrame(rows, columns=SUMMARY_COLUMNS)
 
     return summary.sort_values(
         "Art", key=lambda column: column.map(german_sort_key)
     ).reset_index(drop=True)
+
+
+# ============================================================
+# Artenübersicht bei geöffnetem Fenster: nur Geändertes neu rechnen
+# ============================================================
+
+_STATUS_CODES = {status: code for code, status in enumerate(SUMMARY_STATUSES)}
+_OTHER_STATUS = len(SUMMARY_STATUSES)   # unbekannter Prüfwert: weder gezählt noch Spalte
+_CONFIRMED = _STATUS_CODES[STATUS_CONFIRMED]
+_REJECTED = _STATUS_CODES[STATUS_REJECTED]
+# Prüfstatus (Nummer), die als Erkennung zählen
+_COUNTED = np.array([status in DEFAULT_STATUSES for status in SUMMARY_STATUSES] + [False])
+
+_NO_TIME = np.iinfo(np.int64).min        # NaT als int64
+_LATEST = np.iinfo(np.int64).max
+
+
+def _factorize(values):
+    """Nummer je Zeile und verschiedene Werte (fehlende Werte als eigener Wert)."""
+    codes, uniques = pd.factorize(values, use_na_sentinel=False)
+    return codes, list(uniques)
+
+
+def _table(uniques, function, dtype=np.int64):
+    """function für jeden verschiedenen Wert, als Array (Index = Nummer)."""
+    return np.fromiter(map(function, uniques), dtype=dtype, count=len(uniques))
+
+
+def _distinct_pairs(groups, values, group_count, value_count):
+    """
+    Verschiedene Paare (Gruppe, Wert) aus zwei Arrays nichtnegativer Nummern.
+    Rückgabe: (Gruppe, Wert, Anzahl) je Paar, nach Gruppe und Wert sortiert.
+    """
+
+    if not len(groups):
+        empty = np.zeros(0, dtype=np.int64)
+        return empty, empty, empty
+
+    keys = groups.astype(np.int64) * value_count + values
+
+    if group_count * value_count <= 1 << 20:
+        counts = np.bincount(keys, minlength=group_count * value_count)
+        keys = np.flatnonzero(counts)
+        counts = counts[keys]
+    else:
+        keys, counts = np.unique(keys, return_counts=True)
+
+    return keys // value_count, keys % value_count, counts
+
+
+class _Vocabulary:
+    """Verschiedene Texte und ihre Nummern; wächst, wenn neue dazukommen."""
+
+    def __init__(self):
+        self.names = []
+        self._codes = {}
+
+    def code(self, name):
+        code = self._codes.get(name)
+        if code is None:
+            code = self._codes[name] = len(self.names)
+            self.names.append(name)
+        return code
+
+    def codes(self, values):
+        codes, uniques = _factorize(values)
+        return _table(uniques, self.code)[codes]
+
+
+class SpeciesSummaryCache:
+    """
+    Artenübersicht eines DataFrames, die nach einer Prüfung nur die
+    betroffenen Arten neu berechnet – für das geöffnete Fenster, das nach
+    jeder Taste aktualisiert wird. summary() liefert dasselbe wie
+    species_summary.
+
+    Was sich beim Prüfen nicht ändert (BirdNET-Art, wissenschaftlicher
+    Name, Rufzeit, Nacht, Recorder, Confidence), wird einmal je DataFrame
+    berechnet und als Nummer je Zeile gemerkt; die Werte jeder Art (Anzahl
+    je Prüfstatus, Nächte, Zeitraum …) werden zwischengespeichert.
+
+    rows_changed(rows) meldet Zeilen, deren Prüfung oder korrigierte Art
+    sich geändert hat. Der nächste Aufruf von summary() rechnet nur die
+    Arten neu, zu denen diese Zeilen vorher gehörten oder jetzt gehören –
+    mit korrigierter Art also zwei; eine Art kann dabei neu entstehen oder
+    wegfallen. Andere Optionen (korrigierte Art, Confidence-Bereich,
+    Nicht-Vogel-Klassen) rechnen alle Arten neu, aber ohne die
+    unveränderlichen Teile; Artenliste und „verworfene ausblenden“ ändern
+    nur die Zusammenstellung.
+
+    Ändern sich andere Spalten des DataFrames (z. B. WAV-Pfade), braucht
+    es einen neuen Cache.
+    """
+
+    def __init__(self, df):
+        self.df = df
+        self._reset()
+
+    def _reset(self):
+        self._size = len(self.df)
+        self._fixed = None      # unveränderliche Teile (beim ersten summary())
+        self._lookup = None     # deutscher -> wissenschaftlicher Name
+        self._non_species = np.zeros(0, dtype=bool)  # je wissenschaftlichem Namen
+        self._options = None
+        self._pending = []
+        # Je Zeile für die aktuellen Optionen (Nummern, Masken), siehe _row_state
+        self._confident = None
+        self._species = self._status = self._scientific = None
+        self._included = self._counted = None
+        self._stats = {}        # Nummer der Art -> Werte der Art
+
+    def rows_changed(self, rows):
+        """Prüfung oder korrigierte Art dieser Zeilen (Positionen) hat sich geändert."""
+
+        rows = np.asarray(rows, dtype=np.int64).ravel()
+
+        if len(rows):
+            self._pending.append(rows)
+
+    def summary(
+        self,
+        use_corrected=True,
+        min_confidence=0.0,
+        hide_non_species=True,
+        hide_rejected=False,
+        allowed=None,
+        max_confidence=1.0,
+    ):
+        """Artenübersicht wie species_summary (dieselben Optionen)."""
+
+        if len(self.df) != self._size:
+            self._reset()   # Zeilen dazu oder weg: alles neu
+
+        if self._fixed is None:
+            self._fixed = self._fixed_parts()
+
+        options = (
+            bool(use_corrected), float(min_confidence), float(max_confidence),
+            bool(hide_non_species),
+        )
+
+        if options != self._options:
+            self._options = options
+            self._pending = []
+            self._rebuild()
+        elif self._pending:
+            self._update()
+
+        return self._frame(hide_rejected, allowed)
+
+    # --------------------------------------------------------
+
+    def _fixed_parts(self):
+        """Was sich beim Prüfen nicht ändert, als Nummern und Werte je Zeile."""
+
+        df = self.df
+        fixed = SimpleNamespace()
+
+        fixed.species = _Vocabulary()
+        fixed.scientific = _Vocabulary()
+        fixed.no_species = fixed.species.code("")
+        fixed.no_scientific = fixed.scientific.code("")
+
+        fixed.base_species = fixed.species.codes(df["Common name"].fillna("").astype(str))
+        fixed.base_scientific = fixed.scientific.codes(
+            df["Scientific name"].fillna("").astype(str)
+        )
+
+        times = detection_times(df)
+        fixed.time_unit = np.datetime_data(times.dtype)[0]
+        fixed.times = times.to_numpy().view(np.int64)
+        fixed.night, nights = pd.factorize(night_of(times))   # NaT -> -1
+        fixed.night_count = len(nights)
+
+        fixed.recorder, recorders = pd.factorize(recorder_names(df["File"]))
+        fixed.recorders = [str(name) for name in recorders]
+        fixed.named_recorder = np.array([name != "" for name in fixed.recorders] + [False])
+
+        confidence = df["Confidence"]
+        fixed.integer_confidence = pd.api.types.is_integer_dtype(confidence.dtype)
+        fixed.confidence = confidence.to_numpy(dtype=float, na_value=np.nan)
+
+        return fixed
+
+    def _rebuild(self):
+        """Alle Zeilen und Arten neu (neue Optionen)."""
+
+        _use_corrected, minimum, maximum, _hide = self._options
+        confidence = self._fixed.confidence
+        filled = np.where(np.isnan(confidence), 0.0, confidence)
+        self._confident = (filled >= minimum) & (filled <= maximum)
+
+        (
+            self._species, self._status, self._scientific,
+            self._included, self._counted,
+        ) = self._row_state(
+            np.arange(self._size), self.df[REVIEW_COLUMN], self.df[CORRECTED_COLUMN]
+        )
+
+        self._stats = self._species_stats(np.flatnonzero(self._included))
+
+    def _update(self):
+        """Nur die Arten der gemeldeten Zeilen neu (vorher und jetzt)."""
+
+        rows = np.unique(np.concatenate(self._pending))
+        rows = rows[(rows >= 0) & (rows < self._size)]
+        self._pending = []
+
+        if not len(rows):
+            return
+
+        before = self._species[rows]
+        state = self._row_state(
+            rows,
+            self.df[REVIEW_COLUMN].iloc[rows],
+            self.df[CORRECTED_COLUMN].iloc[rows],
+        )
+
+        for array, values in zip(
+            (self._species, self._status, self._scientific, self._included, self._counted),
+            state,
+        ):
+            array[rows] = values
+
+        affected = np.union1d(before, state[0])
+
+        for code in affected.tolist():
+            self._stats.pop(code, None)
+
+        self._stats.update(self._species_stats(
+            np.flatnonzero(self._included & np.isin(self._species, affected))
+        ))
+
+    def _row_state(self, rows, statuses, corrected):
+        """
+        Art, Prüfstatus, wissenschaftlicher Name (Nummern), angezeigt und
+        gezählt für die Zeilen rows – nach denselben Regeln wie
+        effective_detections, review_mask und species_summary.
+        """
+
+        fixed = self._fixed
+        use_corrected, _minimum, _maximum, hide_non_species = self._options
+
+        codes, uniques = _factorize(statuses)
+        status = _table(
+            uniques, lambda value: _STATUS_CODES.get(value, _OTHER_STATUS), np.int8
+        )[codes]
+
+        species = fixed.base_species[rows]
+        scientific = fixed.base_scientific[rows]
+
+        if use_corrected:
+            codes, uniques = _factorize(corrected)
+            has = _table(uniques, lambda name: name != "", bool)[codes]
+
+            if has.any():
+                lookup = self._scientific_lookup()
+                species = np.where(has, _table(uniques, fixed.species.code)[codes], species)
+                scientific = np.where(has, _table(
+                    uniques, lambda name: fixed.scientific.code(lookup.get(name, ""))
+                )[codes], scientific)
+                status = np.where(has & (status == _REJECTED), _CONFIRMED, status)
+                status = status.astype(np.int8)
+
+        included = species != fixed.no_species
+
+        if hide_non_species:
+            included &= ~self._non_species_table()[scientific]
+
+        counted = _COUNTED[status] & (self._confident[rows] | (status == _CONFIRMED))
+
+        return species, status, scientific, included, counted
+
+    def _scientific_lookup(self):
+        if self._lookup is None:
+            self._lookup = scientific_lookup(self.df)
+        return self._lookup
+
+    def _non_species_table(self):
+        """Nicht-Vogel-Klasse je wissenschaftlichem Namen (Nummer)."""
+
+        names = self._fixed.scientific.names
+        known = len(self._non_species)
+
+        if known < len(names):
+            self._non_species = np.concatenate([
+                self._non_species,
+                np.array([is_non_species(name) for name in names[known:]], dtype=bool),
+            ])
+
+        return self._non_species
+
+    def _species_stats(self, rows):
+        """
+        Werte je Art für die (angezeigten) Zeilen rows, aufsteigend sortiert.
+        Rückgabe: {Nummer der Art: (erste Zeile, Anzahl je Prüfstatus,
+        wissenschaftlicher Name, Erkennungen, Nächte, erster und letzter
+        Nachweis, höchste Confidence, Gerät/Standort)}.
+        """
+
+        if not len(rows):
+            return {}
+
+        fixed = self._fixed
+        species = self._species[rows]
+
+        # Arten der Zeilen -> Gruppen 0 … count-1
+        present = np.flatnonzero(np.bincount(species, minlength=len(fixed.species.names)))
+        count = len(present)
+        group_of = np.full(len(fixed.species.names), -1, dtype=np.int64)
+        group_of[present] = np.arange(count)
+        groups = group_of[species]
+
+        first_rows = np.full(count, _LATEST, dtype=np.int64)
+        np.minimum.at(first_rows, groups, rows)
+
+        status_counts = np.bincount(
+            groups * (_OTHER_STATUS + 1) + self._status[rows],
+            minlength=count * (_OTHER_STATUS + 1),
+        ).reshape(count, _OTHER_STATUS + 1)
+
+        # Häufigster wissenschaftlicher Name (bei Gleichstand der alphabetisch erste)
+        scientific = self._scientific[rows]
+        named = scientific != fixed.no_scientific
+        names = fixed.scientific.names
+        best = {}
+        for group, _count, name in sorted(
+            (group, -n, names[code])
+            for group, code, n in zip(*(
+                part.tolist() for part in _distinct_pairs(
+                    groups[named], scientific[named], count, len(names)
+                )
+            ))
+        ):
+            best.setdefault(group, name)
+
+        # Gezählte Erkennungen
+        counted = self._counted[rows]
+        counted_groups = groups[counted]
+        counted_rows = rows[counted]
+
+        detections = np.bincount(counted_groups, minlength=count)
+
+        night = fixed.night[counted_rows]
+        known = night >= 0
+        night_groups, _, _ = _distinct_pairs(
+            counted_groups[known], night[known], count, fixed.night_count
+        )
+        nights = np.bincount(night_groups, minlength=count)
+
+        times = fixed.times[counted_rows]
+        known = times != _NO_TIME
+        earliest = np.full(count, _LATEST, dtype=np.int64)
+        latest = np.full(count, _NO_TIME, dtype=np.int64)
+        np.minimum.at(earliest, counted_groups[known], times[known])
+        np.maximum.at(latest, counted_groups[known], times[known])
+        timed = np.bincount(counted_groups[known], minlength=count) > 0
+
+        confidence = np.full(count, np.nan)
+        np.fmax.at(confidence, counted_groups, fixed.confidence[counted_rows])
+
+        recorder = fixed.recorder[counted_rows]
+        known = fixed.named_recorder[recorder]
+        devices = {}
+        for group, code, _n in zip(*(
+            part.tolist() for part in _distinct_pairs(
+                counted_groups[known], recorder[known], count, len(fixed.recorders)
+            )
+        )):
+            devices.setdefault(group, set()).add(fixed.recorders[code])
+
+        def timestamp(value):
+            return pd.Timestamp(np.datetime64(int(value), fixed.time_unit))
+
+        def highest(value):
+            if np.isnan(value):
+                return np.nan
+            return int(value) if fixed.integer_confidence else float(value)
+
+        stats = {}
+
+        for group, code in enumerate(present.tolist()):
+            stats[code] = (
+                int(first_rows[group]),
+                [int(n) for n in status_counts[group, :_OTHER_STATUS]],
+                best.get(group, ""),
+                int(detections[group]),
+                int(nights[group]),
+                timestamp(earliest[group]) if timed[group] else pd.NaT,
+                timestamp(latest[group]) if timed[group] else pd.NaT,
+                highest(confidence[group]),
+                ", ".join(sorted(devices.get(group, ()))),
+            )
+
+        return stats
+
+    def _frame(self, hide_rejected, allowed):
+        """Artenübersicht aus den Werten je Art (Reihenfolge wie species_summary)."""
+
+        names = self._fixed.species.names
+        rows = []
+
+        for code, stats in sorted(self._stats.items(), key=lambda item: item[1][0]):
+            _first_row, counts, scientific, *values = stats
+            row = summary_row(names[code], scientific, counts, *values, allowed)
+            if not (hide_rejected and row["Nachweis"] == EVIDENCE_REJECTED):
+                rows.append(row)
+
+        return summary_frame(rows)
 
 
 def format_summary_value(column, value):
@@ -338,10 +820,12 @@ def implausible_mask(scientific_names, allowed):
     if allowed is None:
         return pd.Series(False, index=scientific_names.index)
 
-    names = scientific_names.fillna("").astype(str)
+    def implausible(value):
+        name = "" if pd.isna(value) else str(value)
+        return name != "" and not is_non_species(name) and species_key(name) not in allowed
 
-    return (
-        (names != "")
-        & ~names.map(is_non_species)
-        & ~names.map(species_key).isin(allowed)
+    # Je Art nur einmal prüfen
+    return pd.Series(
+        map_unique(scientific_names, implausible).astype(bool),
+        index=scientific_names.index,
     )

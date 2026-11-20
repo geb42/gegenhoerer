@@ -2,6 +2,7 @@
 
 import os
 
+import numpy as np
 import pandas as pd
 from PyQt5.QtCore import QTimer, Qt
 from PyQt5.QtWidgets import (
@@ -19,6 +20,7 @@ from .constants import (
     REDO_KEYS,
     REDO_KEYS_TEXT,
     REVIEW_COLUMN,
+    REVIEW_COLUMNS,
     REVIEW_FILE_COLUMNS,
     STATUS_CONFIRMED,
     STATUS_LABELS,
@@ -30,13 +32,18 @@ from .constants import (
     changes_text,
 )
 from .flow_layout import flow_row, widget_group
+from .helpers import map_unique
 from .review import (
+    REVIEW_TABLE_COLUMNS,
+    ReviewFileWriter,
     apply_reviews,
-    build_review_table,
     read_review_file,
     review_progress,
-    write_review_file,
 )
+
+
+# Prüfspalten, von denen die Artenübersicht abhängt
+SUMMARY_INPUT_COLUMNS = (REVIEW_COLUMN, CORRECTED_COLUMN)
 
 
 class ReviewMixin:
@@ -207,8 +214,33 @@ class ReviewMixin:
 
         return matched, unmatched, True
 
+    # Gespeichert wird nicht bei jeder Prüfung sofort, sondern erst, wenn
+    # REVIEW_SAVE_DELAY_MS lang nichts mehr geändert wurde – und dann in einem
+    # Hintergrund-Thread. Bei großen Datensätzen dauert das Schreiben der
+    # Prüfdatei sonst spürbar und würde Tasten und Wiedergabe ausbremsen.
+    # Beim Schließen und vor dem erneuten Öffnen wird sofort geschrieben.
+    REVIEW_SAVE_DELAY_MS = 1000
+
+    def init_review_saving(self):
+
+        self.review_writer = ReviewFileWriter()
+
+        self.review_save_timer = QTimer(self)
+        self.review_save_timer.setSingleShot(True)
+        self.review_save_timer.setInterval(self.REVIEW_SAVE_DELAY_MS)
+        self.review_save_timer.timeout.connect(self.write_reviews)
+
+        # Fertige Hintergrund-Aufträge abholen (Fehler melden)
+        self.review_write_timer = QTimer(self)
+        self.review_write_timer.setInterval(50)
+        self.review_write_timer.timeout.connect(self.check_review_writes)
+
     def save_reviews(self, rows=None):
-        """Prüfungen speichern – nur in die Prüfdateien der CSVs dieser Zeilen."""
+        """
+        Prüfungen zum Speichern vormerken – nur die Prüfdateien der CSVs
+        dieser Zeilen (None = alle). Geschrieben wird verzögert, siehe
+        REVIEW_SAVE_DELAY_MS und flush_reviews.
+        """
 
         if self.df.empty:
             return
@@ -216,43 +248,93 @@ class ReviewMixin:
         if rows is None:
             sources = self.sources
         else:
-            rows = set(rows)
+            rows = np.asarray(list(rows), dtype=np.int64)
             sources = [
                 source for source in self.sources
-                if any(source.start <= row < source.stop for row in rows)
+                if np.any((rows >= source.start) & (rows < source.stop))
             ]
 
         for source in sources:
+            if source.review_path:
+                source.review_dirty = True
 
-            if not source.review_path:
+        self.review_save_timer.start()
+
+    def review_snapshot(self, source):
+        """Momentaufnahme der Spalten für die Prüfdatei einer CSV."""
+
+        part = slice(source.start, source.stop)
+
+        # Die übrigen Spalten ändern sich nicht: einmal kopieren
+        if source.review_columns is None:
+            source.review_columns = {
+                column: self.df[column].iloc[part].to_numpy(copy=True)
+                for column in REVIEW_TABLE_COLUMNS
+            }
+
+        columns = dict(source.review_columns)
+
+        for column in REVIEW_COLUMNS:
+            columns[column] = self.df[column].iloc[part].to_numpy(dtype=object, copy=True)
+
+        return columns
+
+    def write_reviews(self, wait=False):
+        """
+        Vorgemerkte Prüfdateien im Hintergrund schreiben; mit wait warten,
+        bis alles geschrieben ist.
+        """
+
+        self.review_save_timer.stop()
+
+        for source in self.sources:
+
+            if not source.review_dirty or not source.review_path:
                 continue
 
-            table = build_review_table(
-                self.df.iloc[source.start:source.stop],
-                [key[0] for key in source.keys],
+            source.review_dirty = False
+            self.review_writer.submit(
+                source,
+                source.review_path,
+                self.review_snapshot(source),
+                source.key_files,
                 source.unmatched,
             )
 
-            # Noch nichts geprüft -> keine leere Datei anlegen
-            if table.empty and not os.path.exists(source.review_path):
-                continue
+        self.check_review_writes(wait=wait)
 
-            try:
-                write_review_file(source.review_path, table)
-            except Exception as e:
-                source.save_failed = True
+    def flush_reviews(self):
+        """Noch nicht geschriebene Prüfungen sofort speichern und warten."""
+        self.write_reviews(wait=True)
 
-                if not self.review_save_error_shown:
-                    self.review_save_error_shown = True
-                    QMessageBox.warning(
-                        self,
-                        "Prüfung nicht gespeichert",
-                        "Die Prüfungen konnten nicht gespeichert werden:\n\n"
-                        + source.review_path + "\n\n" + str(e),
-                    )
-                continue
+    def check_review_writes(self, wait=False):
+        """Ergebnisse der Hintergrund-Aufträge übernehmen, Fehler melden."""
 
-            source.save_failed = False
+        changed = False
+
+        for source, error in self.review_writer.finished(wait=wait):
+
+            failed = error is not None
+            changed = changed or failed != source.save_failed
+            source.save_failed = failed
+
+            if failed and not self.review_save_error_shown:
+                self.review_save_error_shown = True
+                QMessageBox.warning(
+                    self,
+                    "Prüfung nicht gespeichert",
+                    "Die Prüfungen konnten nicht gespeichert werden:\n\n"
+                    + source.review_path + "\n\n" + str(error),
+                )
+
+        if self.review_writer.pending():
+            if not self.review_write_timer.isActive():
+                self.review_write_timer.start()
+        else:
+            self.review_write_timer.stop()
+
+        if changed:
+            self.update_review_summary()
 
     @property
     def review_path(self):
@@ -282,21 +364,26 @@ class ReviewMixin:
         # Nach jeder Prüfung gebraucht: die Zuordnung der angezeigten Zeilen
         # nur neu bestimmen, wenn sich Filter oder Sortierung geändert haben
         if self._shown_rows is None or len(self._shown_rows) != self.proxy_model.rowCount():
-            self._shown_rows = [
-                self.proxy_model.mapToSource(self.proxy_model.index(row, 0)).row()
-                for row in range(self.proxy_model.rowCount())
-            ]
+            # Als numpy-Array vom Proxy-Modell statt Zeile für Zeile mapToSource
+            # (bei Hunderttausenden angezeigten Zeilen sonst über eine Sekunde)
+            self._shown_rows = self.proxy_model.source_rows()
 
         rows = self._shown_rows
         shown = self.df[REVIEW_COLUMN].iloc[rows]
 
-        species = (
-            self.df[CORRECTED_COLUMN].iloc[rows].fillna("").astype(str).str.strip()
+        # Je verschiedenem Namen statt je Zeile (oft Hunderttausende angezeigt)
+        def text(value):
+            return "" if pd.isna(value) else str(value)
+
+        corrected = map_unique(
+            self.df[CORRECTED_COLUMN].iloc[rows], lambda value: text(value).strip()
         )
-        species = species.where(
-            species != "", self.df["Common name"].iloc[rows].fillna("").astype(str)
-        )
-        names = set(species) - {""}
+        has_corrected = corrected != ""
+        common = self.df["Common name"].iloc[rows][~has_corrected]
+        names = (
+            set(pd.unique(corrected[has_corrected]))
+            | set(map_unique(pd.unique(common), text))
+        ) - {""}
 
         return shown, (names.pop() if len(names) == 1 else None)
 
@@ -388,8 +475,9 @@ class ReviewMixin:
         self.save_reviews([row])
         self.update_review_summary()
 
-        if self.summary_window is not None:
-            self.summary_timer.start()
+        # Die Notiz kommt in der Artenübersicht nicht vor
+        if self.df.columns[column] in SUMMARY_INPUT_COLUMNS:
+            self.summary_rows_changed([row])
 
         # Korrigierte Art eingetragen -> eine noch ungeprüfte Erkennung ist falsch.
         # Verzögert, damit der Editor erst sauber geschlossen wird.
@@ -449,13 +537,26 @@ class ReviewMixin:
         if model is None:
             return []
 
+        # Spaltenweise als Array bearbeiten statt Zelle für Zelle im
+        # DataFrame (Sammelbewertung über Zehntausende Erkennungen)
+        arrays = {}
         applied = []
 
         for row, column, value in changes:
-            old = self.df.iat[row, column]
+            values = arrays.get(column)
+            if values is None:
+                values = arrays[column] = self.df.iloc[:, column].to_numpy(
+                    dtype=object, copy=True
+                )
+            old = values[row]
             if old != value:
-                self.df.iat[row, column] = value
+                values[row] = value
                 applied.append((row, column, old, value))
+
+        for column, values in arrays.items():
+            rows = sorted({row for row, c, _old, _new in applied if c == column})
+            if rows:
+                self.df.iloc[rows, column] = values[rows]
 
         if not applied:
             return []
@@ -464,9 +565,11 @@ class ReviewMixin:
 
         self.save_reviews([row for row, _column, _old, _new in applied])
         self.update_review_summary()
-
         if self.summary_window is not None:
-            self.summary_timer.start()
+            inputs = {self.df.columns.get_loc(name) for name in SUMMARY_INPUT_COLUMNS}
+            self.summary_rows_changed(
+                [row for row, column, _old, _new in applied if column in inputs]
+            )
 
         return applied
 
@@ -479,20 +582,17 @@ class ReviewMixin:
             return
 
         column = self.df.columns.get_loc(REVIEW_COLUMN)
-        rows = [
-            self.proxy_model.mapToSource(self.proxy_model.index(i, 0)).row()
-            for i in range(self.proxy_model.rowCount())
-        ]
-        rows = [row for row in rows if self.df.iat[row, column] == STATUS_NONE]
+        rows = self.proxy_model.source_rows()
+        rows = rows[self.df[REVIEW_COLUMN].to_numpy(dtype=object)[rows] == STATUS_NONE]
 
-        if not rows:
+        if not len(rows):
             QMessageBox.information(
                 self, "Sammelbewertung",
                 "Unter den angezeigten Erkennungen ist keine ungeprüfte.",
             )
             return
 
-        species = self.df.loc[rows, "Common name"].value_counts()
+        species = self.df["Common name"].iloc[rows].value_counts()
         lines = [f"{count} × {name}" for name, count in species.head(8).items()]
         if len(species) > 8:
             lines.append(f"… und {len(species) - 8} weitere Arten")
@@ -511,7 +611,9 @@ class ReviewMixin:
         if answer != QMessageBox.Yes:
             return
 
-        applied = self.apply_review_changes([(row, column, status) for row in rows])
+        applied = self.apply_review_changes(
+            [(row, column, status) for row in rows.tolist()]
+        )
 
         if applied:
             self.push_undo(applied)

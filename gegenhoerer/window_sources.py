@@ -37,6 +37,7 @@ from .location import (
     location_file_path,
     read_location_file,
 )
+from .helpers import map_unique
 from .review import review_file_path, review_keys_from_dataframe
 from .spectrogram import de_number
 from .table import PandasModel
@@ -102,6 +103,10 @@ class SourcesMixin:
         hinzufügen. Die Erkennungen landen in einer gemeinsamen Tabelle,
         Prüfungen und Standorte werden je CSV in eigenen Dateien gespeichert.
         """
+
+        # Noch nicht geschriebene Prüfungen zuerst speichern – die geöffneten
+        # CSVs werden gleich samt Prüfdatei neu eingelesen
+        self.flush_reviews()
 
         known = [source.path for source in self.sources] if append else []
         known_keys = {os.path.normcase(os.path.abspath(path)) for path in known}
@@ -216,7 +221,7 @@ class SourcesMixin:
                 "(bleiben in der Prüfdatei erhalten)."
             )
 
-        missing = self.count_missing_files(self.df)
+        missing = sum(source.missing for source in sources)
 
         if missing:
             status += (
@@ -307,6 +312,7 @@ class SourcesMixin:
 
         # Schlüssel vor dem Auflösen/Umhängen der Pfade bilden
         source.keys = review_keys_from_dataframe(raw)
+        source.key_files = [key[0] for key in source.keys]
         source.raw = raw.reset_index(drop=True)
         source.df = self.prepare_dataframe(raw, filename)
         source.df[SOURCE_COLUMN] = source.name
@@ -333,7 +339,7 @@ class SourcesMixin:
             )
 
         # Fehlende WAV-Dateien suchen bzw. nach dem Speicherort fragen
-        self.relocate_missing_wavs(
+        source.missing = self.relocate_missing_wavs(
             source.df, os.path.dirname(os.path.abspath(filename)), ask=ask
         )
 
@@ -377,14 +383,18 @@ class SourcesMixin:
                 return value
             return os.path.normpath(os.path.join(csv_directory, value))
 
-        df["File"] = df["File"].map(resolve)
+        # Je WAV-Datei nur einmal (viele Erkennungen je Datei)
+        df["File"] = map_unique(df["File"], resolve)
 
         # AudioMoth-Dateizeit (ISO-Format -> auch als Text korrekt sortierbar)
-        df["File datetime"] = (
-            extract_audiomoth_datetimes(df["File"])
+        codes, files = pd.factorize(df["File"])
+        times = (
+            extract_audiomoth_datetimes(pd.Series(files, dtype=object))
             .dt.strftime("%Y-%m-%d %H:%M:%S")
             .fillna("")
+            .to_numpy(dtype=object)
         )
+        df["File datetime"] = times[codes]
 
         # Numerische Spalten absichern
         for column in NUMERIC_COLUMNS:
@@ -421,12 +431,18 @@ class SourcesMixin:
         )
         model.valueChanged.connect(self.review_value_changed)
 
+        # Erst die alte Tabelle lösen, Spalten und Sortierung (ursprüngliche
+        # CSV-Reihenfolge) setzen – dann wird die neue nur einmal gefiltert
+        self.proxy_model.setSourceModel(None)
+
         columns = self.df.columns
         self.proxy_model.set_columns(
             [columns.get_loc("Common name"), columns.get_loc(CORRECTED_COLUMN)],
             columns.get_loc(REVIEW_COLUMN),
             columns.get_loc("Confidence"),
         )
+        self.proxy_model.sort(-1)
+        self.table.horizontalHeader().setSortIndicator(-1, Qt.AscendingOrder)
         self.proxy_model.setSourceModel(model)
 
         if old_model is not None:
@@ -435,8 +451,8 @@ class SourcesMixin:
         # Auswahlliste für „Korrigierte Art“
         self.species_delegate.species = sorted(
             (
-                set(self.df["Common name"].dropna().astype(str))
-                | set(self.df[CORRECTED_COLUMN])
+                {str(name) for name in pd.unique(self.df["Common name"].dropna())}
+                | set(pd.unique(self.df[CORRECTED_COLUMN]))
             )
             - {""}
         )
@@ -449,10 +465,6 @@ class SourcesMixin:
 
         self.spectrogram_row = None
         self.spectrogram.clear()
-
-        # Sortierung zurücksetzen (ursprüngliche CSV-Reihenfolge)
-        self.proxy_model.sort(-1)
-        self.table.horizontalHeader().setSortIndicator(-1, Qt.AscendingOrder)
 
         # Bei „beste N je Art“ nach Art sortieren, beste zuerst
         if self.proxy_model.top_n():

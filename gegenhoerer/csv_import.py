@@ -9,6 +9,7 @@ from datetime import datetime
 
 import pandas as pd
 
+from .helpers import map_unique
 from .wav_files import split_path_parts
 
 
@@ -23,10 +24,14 @@ class CsvSource:
         self.raw = pd.DataFrame()
         self.df = pd.DataFrame()
         self.keys = []
+        self.key_files = []            # Dateipfad je Zeile, wie er in der CSV steht
         self.review_path = None        # None: Prüfdatei unlesbar, nicht speichern
         self.unmatched = pd.DataFrame()
         self.matched = 0
+        self.missing = 0               # Erkennungen ohne auffindbare WAV-Datei
         self.save_failed = False
+        self.review_dirty = False      # geänderte Prüfungen noch nicht geschrieben
+        self.review_columns = None     # feste Spalten für die Prüfdatei (Zwischenspeicher)
         self.locations = {}
         self.location_ok = True        # False: Standortdatei unlesbar
         self.start = 0                 # Zeilen start … stop-1 in der Tabelle
@@ -186,7 +191,8 @@ def fix_decimal_commas(df):
                 or pd.api.types.is_datetime64_any_dtype(df[column])):
             continue
 
-        values = df[column].dropna().astype(str)
+        # Nur die verschiedenen Werte prüfen (z. B. WAV-Pfade, Artnamen)
+        values = pd.Series(pd.unique(df[column].dropna()), dtype=object).astype(str)
         values = values[values.str.strip() != ""]
 
         if values.empty or not values.str.contains(",").any():
@@ -196,8 +202,12 @@ def fix_decimal_commas(df):
             continue
 
         df[column] = pd.to_numeric(
-            df[column].map(
-                lambda v: str(v).strip().replace(",", ".") if isinstance(v, str) else v
+            pd.Series(
+                map_unique(
+                    df[column],
+                    lambda v: str(v).strip().replace(",", ".") if isinstance(v, str) else v,
+                ),
+                index=df.index,
             ),
             errors="coerce",
         )
@@ -286,7 +296,10 @@ def convert_bto_export(raw):
     # Deutscher Name, sonst englischer Name
     names = german_names()
     scientific = text("SCIENTIFIC NAME")
-    german = scientific.map(lambda name: names.get(species_key(name), ""))
+    german = pd.Series(
+        map_unique(scientific, lambda name: names.get(species_key(name), "")),
+        index=scientific.index,
+    )
     english = text("ENGLISH NAME")
     common = german.where(german != "", english)
 
@@ -582,3 +595,23 @@ def recorder_name(path):
         parts.pop()
 
     return parts[-1] if parts else ""
+
+
+def _folder_of(path):
+    """Ordner eines Pfads samt Trennzeichen ("…/MOTTE1/20260227/"), sonst ""."""
+
+    text = str(path).rstrip("/\\")
+    cut = max(text.rfind("/"), text.rfind("\\"))
+
+    return text[:cut + 1]
+
+
+def recorder_names(paths):
+    """
+    recorder_name für eine ganze Spalte – je Ordner nur einmal berechnet
+    (in einem Ordner liegen meist Hunderte WAV-Dateien). Rückgabe: object-Array.
+    """
+
+    folders = map_unique(paths, _folder_of)
+
+    return map_unique(folders, lambda folder: recorder_name(folder + "x"))

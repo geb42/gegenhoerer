@@ -2,10 +2,17 @@
 
 import os
 
+import pandas as pd
 from PyQt5.QtCore import Qt
 from PyQt5.QtWidgets import QApplication, QFileDialog, QMessageBox
 
+from .helpers import map_unique
 from .wav_files import build_wav_index, file_missing, find_in_wav_index
+
+
+def missing_file_mask(files):
+    """bool-Array: WAV-Datei fehlt – jede Datei wird nur einmal geprüft."""
+    return map_unique(files, file_missing).astype(bool)
 
 
 class WavFolderMixin:
@@ -26,7 +33,7 @@ class WavFolderMixin:
         if df.empty:
             return 0
 
-        return int(df["File"].map(file_missing).sum())
+        return int(missing_file_mask(df["File"]).sum())
 
     @staticmethod
     def apply_wav_index(df, index):
@@ -38,17 +45,14 @@ class WavFolderMixin:
         if not index:
             return 0
 
-        cache = {}
-
         def relocate(path):
             if not file_missing(path):
                 return path
-            if path not in cache:
-                cache[path] = find_in_wav_index(path, index)
-            return cache[path] or path
+            return find_in_wav_index(path, index) or path
 
+        # Jeder Pfad nur einmal (viele Erkennungen je WAV-Datei)
         old = df["File"]
-        df["File"] = old.map(relocate)
+        df["File"] = pd.Series(map_unique(old, relocate), index=df.index)
 
         return int((df["File"] != old).sum())
 
@@ -59,10 +63,13 @@ class WavFolderMixin:
         """
         Fehlende WAV-Dateien zuerst automatisch suchen (Ordner der CSV-Datei,
         zuletzt gewählter WAV-Ordner), danach optional nach dem Ordner fragen.
+        Rückgabe: Anzahl der Erkennungen, deren WAV-Datei weiter fehlt.
         """
 
-        if not self.count_missing_files(df):
-            return
+        missing = self.count_missing_files(df)
+
+        if not missing:
+            return 0
 
         QApplication.setOverrideCursor(Qt.WaitCursor)
 
@@ -77,18 +84,19 @@ class WavFolderMixin:
         finally:
             QApplication.restoreOverrideCursor()
 
-        while ask:
+        while True:
 
-            missing_mask = df["File"].map(file_missing)
+            missing_mask = pd.Series(missing_file_mask(df["File"]), index=df.index)
+            missing = int(missing_mask.sum())
 
-            if not missing_mask.any():
-                return
+            if not ask or not missing:
+                return missing
 
             answer = QMessageBox.question(
                 self,
                 "WAV-Dateien nicht gefunden",
                 f"{df.loc[missing_mask, 'File'].nunique()} WAV-Datei(en) "
-                f"({int(missing_mask.sum())} Erkennungen) wurden am angegebenen "
+                f"({missing} Erkennungen) wurden am angegebenen "
                 "Speicherort nicht gefunden.\n\n"
                 "Möchtest du den Ordner wählen, in dem die WAV-Dateien liegen?\n\n"
                 "Unterordner werden mit durchsucht.",
@@ -97,10 +105,10 @@ class WavFolderMixin:
             )
 
             if answer != QMessageBox.Yes:
-                return
+                return missing
 
             if self.search_wav_folder(df, csv_directory) is None:
-                return
+                return missing
 
     def search_wav_folder(self, df, start_directory=None):
         """
@@ -168,6 +176,10 @@ class WavFolderMixin:
         # Ohne Ordner in der CSV (BTO) ergibt sich der Recorder erst jetzt
         self.update_recorders()
         self.update_sun_columns()
+
+        # Gerät/Standort der Artenübersicht hängt an den Pfaden
+        if self.summary_window is not None:
+            self.refresh_summary(recompute=True)
 
         self.status_label.setText(
             f"{found} Erkennungen neu zugeordnet. "

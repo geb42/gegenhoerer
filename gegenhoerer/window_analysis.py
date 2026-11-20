@@ -7,7 +7,7 @@ from PyQt5.QtWidgets import QDialog, QMessageBox
 
 from .chart import BirdNETChartWindow, ChartSettings, ChartSettingsDialog
 from .constants import CORRECTED_COLUMN
-from .helpers import german_sort_key
+from .helpers import german_sort_key, map_unique
 from .summary import implausible_mask, is_non_species
 from .summary_window import (
     PLAUSIBILITY_DEFAULT,
@@ -40,8 +40,8 @@ class AnalysisMixin:
 
         species = sorted(
             (
-                set(self.df["Common name"].dropna().astype(str))
-                | set(self.df[CORRECTED_COLUMN])
+                {str(name) for name in pd.unique(self.df["Common name"].dropna())}
+                | set(pd.unique(self.df[CORRECTED_COLUMN]))
             )
             - {""},
             key=german_sort_key,
@@ -198,7 +198,8 @@ class AnalysisMixin:
             return "Es wird nichts markiert."
 
         mask = self.implausible_rows(allowed)
-        total = self.df.loc[~self.df["Scientific name"].map(is_non_species), "Scientific name"]
+        names = self.df["Scientific name"]
+        total = names[~map_unique(names, is_non_species).astype(bool)]
 
         return (
             f"In der geöffneten CSV stehen {self.df.loc[mask, 'Scientific name'].nunique()} "
@@ -256,7 +257,12 @@ class AnalysisMixin:
         window.raise_()
         window.activateWindow()
 
-    def refresh_summary(self):
+    def refresh_summary(self, recompute=False):
+        """
+        Geöffnete Artenübersicht aktualisieren. Nach Prüfungen rechnet sie
+        nur die gemeldeten Arten neu (summary_rows_changed); recompute=True
+        nach Änderungen an anderen Spalten (z. B. WAV-Pfade): alles neu.
+        """
 
         self.summary_timer.stop()
 
@@ -264,12 +270,32 @@ class AnalysisMixin:
             return
 
         try:
+            if recompute:
+                self.summary_window.invalidate()
             self.summary_window.set_data(
                 self.df, self.allowed_species, self.species_list_label, self.csv_path
             )
         except RuntimeError:
             # C++-Objekt wurde bereits gelöscht
             self.summary_window = None
+
+    def summary_rows_changed(self, rows):
+        """
+        Prüfung oder korrigierte Art dieser Zeilen hat sich geändert: die
+        geöffnete Artenübersicht rechnet deren Arten neu – kurz verzögert,
+        damit schnell aufeinander folgende Tasten nur einmal rechnen.
+        """
+
+        if self.summary_window is None or not len(rows):
+            return
+
+        try:
+            self.summary_window.rows_changed(rows)
+        except RuntimeError:
+            self.summary_window = None
+            return
+
+        self.summary_timer.start()
 
     def summary_window_destroyed(self, _obj=None):
         self.summary_window = None
