@@ -7,8 +7,7 @@ unsicher oder falsch zu prüfen. Dazu kommen Plausibilität über eine
 Artenliste, Referenzrufe von xeno-canto, Artenübersicht, Diagramme und
 Exporte für Berichte.
 
-Früher hieß das Programm „BirdNET CSV Player“. Einstellungen (Ordner,
-Standorte, API-Schlüssel) und Zwischenspeicher übernimmt es beim ersten
+Einstellungen (Ordner, Standorte, API-Schlüssel) und Zwischenspeicher übernimmt es beim ersten
 Start automatisch.
 
 ## Installation
