@@ -2,12 +2,13 @@
 
 import os
 
+import numpy as np
 import pandas as pd
 from PyQt5.QtWidgets import QDialog, QMessageBox
 
 from .constants import RECORDER_COLUMN
-from .csv_import import audiomoth_timezone, recorder_name
-from .helpers import detection_times
+from .csv_import import audiomoth_timezone, recorder_names
+from .helpers import detection_times, map_unique
 from .location import (
     DEFAULT_FILE_TIMEZONE,
     SUN_COLUMN,
@@ -44,30 +45,39 @@ class LocationMixin:
         if self.df.empty:
             return
 
-        recorders = []
+        recorders = np.full(len(self.df), "", dtype=object)
 
-        for row, (key, path) in enumerate(zip(self.review_keys, self.df["File"])):
+        def text(value):
+            return "" if pd.isna(value) else str(value).strip()
 
-            source = self.source_of_row(row)
-            name = ""
+        for source in self.sources:
+
+            part = slice(source.start, source.stop)
+            names = np.full(source.stop - source.start, "", dtype=object)
 
             # Exportierter Datensatz: Recorder steht als Spalte in der CSV
-            if source is not None and RECORDER_COLUMN in source.raw.columns:
-                value = source.raw[RECORDER_COLUMN].iat[row - source.start]
-                name = "" if pd.isna(value) else str(value).strip()
+            if RECORDER_COLUMN in source.raw.columns:
+                names = map_unique(source.raw[RECORDER_COLUMN], text)
 
-            name = name or recorder_name(key[0]) or recorder_name(path)
+            # Sonst Ordner im Pfad wie in der CSV, im gefundenen Pfad, Name der CSV
+            # (nur für die Zeilen berechnet, die noch keinen Namen haben)
+            for fallback in (
+                lambda rows: recorder_names(np.asarray(source.key_files, dtype=object)[rows]),
+                lambda rows: recorder_names(self.df["File"].iloc[part].to_numpy(dtype=object)[rows]),
+                lambda rows: source.name,
+            ):
+                empty = np.flatnonzero(names == "")
+                if not len(empty):
+                    break
+                names[empty] = fallback(empty)
 
-            if not name:
-                name = source.name if source else ""
-
-            recorders.append(name)
+            recorders[part] = names
 
         self.df[RECORDER_COLUMN] = recorders
 
         model = self.proxy_model.sourceModel()
         if model is not None and model.rowCount() == len(self.df):
-            model.set_column(self.df.columns.get_loc(RECORDER_COLUMN), recorders)
+            model.set_column(self.df.columns.get_loc(RECORDER_COLUMN), self.df[RECORDER_COLUMN])
 
     def recorder_names(self):
         """Recorder der geöffneten CSVs in Tabellenreihenfolge."""
@@ -75,7 +85,8 @@ class LocationMixin:
         if self.df.empty:
             return []
 
-        return list(dict.fromkeys(self.df[RECORDER_COLUMN]))
+        # pd.unique behält die Reihenfolge des ersten Auftretens
+        return list(pd.unique(self.df[RECORDER_COLUMN]))
 
     def guess_file_timezone(self, recorder):
         """Zeitzone der Dateinamen aus dem WAV-Kommentar (AudioMoth), sonst UTC."""

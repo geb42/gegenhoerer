@@ -198,6 +198,7 @@ Erkennung“). Im Normalfall reicht also eine Taste pro Erkennung.
   Der Filter wirkt nur auf die Tabelle; Artenübersicht, Diagramm und Export
   haben einen eigenen Confidence-Bereich.
 - Die Spalte „Prüfung“ lässt sich sortieren: ungeprüft – bestätigt – unsicher – falsch.
+  Leere Werte (z. B. Sonne ohne Standort) stehen beim Sortieren immer am Ende.
 - **„🏆 je Art“** zeigt je Art nur die besten 1, 3, 5 oder 10 Erkennungen
   (höchste Confidence), nach Art sortiert, die beste zuerst. So lassen sich
   schnell die deutlichsten Rufe jeder Art anhören – etwa um gute Aufnahmen als
@@ -220,8 +221,12 @@ Erkennung“). Im Normalfall reicht also eine Taste pro Erkennung.
   holt zurückgenommene Bearbeitungen schrittweise wieder. Eine neue
   Bearbeitung nach dem Rückgängigmachen leert die Liste.
 
-Die Prüfungen werden sofort in einer eigenen Datei neben der CSV gespeichert
-(`<CSV-Name>.pruefung.csv`); die BirdNET-CSV selbst bleibt unverändert. Die
+Die Prüfungen werden automatisch in einer eigenen Datei neben der CSV
+gespeichert (`<CSV-Name>.pruefung.csv`); die BirdNET-CSV selbst bleibt
+unverändert. Geschrieben wird eine Sekunde nach der letzten Bewertung im
+Hintergrund (bei vielen schnell hintereinander gedrückten Tasten also nur
+einmal), beim Schließen des Fensters und vor dem erneuten Öffnen einer CSV
+sofort. Die
 Zuordnung erfolgt über den Dateipfad, wie er in der CSV steht, Start, Ende und
 wissenschaftlichen Artnamen. Sie bleibt also erhalten, wenn die WAV-Dateien
 verschoben werden. Gespeicherte Prüfungen, die zu keiner Erkennung mehr passen
@@ -602,6 +607,67 @@ Abbildungen in bezahlten Gutachten oder anderen kommerziellen Veröffentlichunge
 gilt das NC-Verbot dagegen. Laut xeno-canto-FAQ fragt man in diesem Fall
 die aufnehmende Person. Der PNG-Export enthält deshalb keine Referenz.
 
+## Große Datensätze
+
+Auch eine ganze Saison mit Hunderttausenden Erkennungen lässt sich flüssig
+filtern, sortieren und per Taste prüfen:
+
+- **Filter und Sortierung** werden für alle Zeilen auf einmal berechnet
+  (numpy) statt Zeile für Zeile. Die gewählte Zeile bleibt dabei gewählt,
+  solange sie sichtbar ist. Ändert sich eine Prüfung, wird nur neu
+  gefiltert bzw. sortiert, wenn Filter oder Sortierung von der Prüfung
+  abhängen.
+- **Die Prüfdatei** wird nicht nach jeder Taste neu geschrieben, sondern eine
+  Sekunde nach der letzten Änderung im Hintergrund – Tasten und Wiedergabe
+  warten also nicht darauf (siehe [Erkennungen prüfen](#erkennungen-prüfen)).
+- **Beim Öffnen** werden Pfade, Dateizeiten, Recorder, fehlende WAV-Dateien,
+  Sonnenzeiten und die Artenliste je verschiedenem Wert berechnet (je WAV-Datei,
+  je Ordner, je Art, je Recorder und Nacht) statt für jede Erkennung einzeln.
+- **Die Artenübersicht** rechnet alle Arten in einem Schritt.
+
+Gemessen mit `benchmarks/large_dataset.py` (synthetische Saison: drei
+Recorder, AudioMoth-Dateinamen in Tagesordnern, etwa 330 Arten mit wenigen
+häufigen und vielen seltenen, 20 % schon geprüft; Linux, 4 Kerne, ohne
+Bildschirm). Die Werte schwanken je nach Rechner.
+
+| Schritt                               | 100 000 vorher | 100 000 nachher | 500 000 vorher | 500 000 nachher |
+|---------------------------------------|---------------:|----------------:|---------------:|----------------:|
+| CSV öffnen                            |          3,7 s |           1,3 s |         18,8 s |           5,2 s |
+| Artfilter, je getippter Buchstabe     |          5,5 s |          0,06 s |    über 15 min |          0,08 s |
+| Prüffilter „Ungeprüft“                |          4,5 s |          0,02 s |              – |          0,04 s |
+| Confidence 0,50 bis 1,00              |          5,9 s |          0,03 s |              – |          0,08 s |
+| „🏆 je Art“ wieder auf „alle“         |         11,3 s |          0,01 s |              – |          0,02 s |
+| Sortieren nach Confidence             |          7,1 s |          0,06 s |              – |          0,19 s |
+| Sortieren nach Art                    |          9,3 s |          0,07 s |              – |          0,21 s |
+| Taste S (Median, samt Speichern)      |         0,14 s |          0,03 s |              – |          0,07 s |
+| Sammelbewertung (9 000 / 46 000)      |         0,53 s |          0,06 s |              – |          0,51 s |
+| Artenübersicht öffnen                 |          2,0 s |          0,4 s  |              – |           1,2 s |
+
+Bei 500 000 Erkennungen wurde die alte Fassung nach über 15 Minuten im ersten
+Filterschritt abgebrochen. Das Speichern der Prüfdatei kostete dort vorher je
+Taste etwa 0,4 s (100 000 geprüfte Zeilen), bei einer vollständig geprüften
+Saison etwa 2 s.
+
+Noch spürbar:
+
+- **Diagramme** brauchen bei rund 330 Arten einige Sekunden (2–7 s). Die
+  Zeit geht fast ganz in die Beschriftung durch matplotlib und hängt an der
+  Zahl der Arten, kaum an der Zahl der Erkennungen. „Arten ab …
+  Erkennungen“ blendet seltene Arten aus und macht das Diagramm schneller.
+- **Die Artenübersicht** wird bei geöffnetem Fenster nach jeder Prüfung neu
+  berechnet; bei 500 000 Erkennungen dauert das gut eine Sekunde.
+
+Selbst messen (die Testdaten landen in einem temporären Ordner und werden
+danach gelöscht):
+
+```bash
+python benchmarks/large_dataset.py
+```
+
+```bash
+python benchmarks/large_dataset.py 20000 --reviewed 0.5 --keep
+```
+
 ## Aufbau des Codes
 
 Gestartet wird weiterhin mit `python birdnet_qt_player.py`; die Datei ruft
@@ -613,13 +679,13 @@ Abhängigkeiten laufen von oben nach unten (keine Zyklen).
 |-------------------------|---------------------------------------------------------------|
 | `system.py`             | Plattform, QtMultimedia, Emoji-Schrift, Dateimanager          |
 | `constants.py`          | Spalten, Prüfstatus, Tasten, Wiedergabe-Knöpfe                |
-| `helpers.py`            | Ordnernamen, deutsche Sortierung, Rufzeiten                   |
+| `helpers.py`            | Ordnernamen, deutsche Sortierung, Rufzeiten, `map_unique`     |
 | `csv_import.py`         | BirdNET-, BTO- und Excel-CSVs lesen, AudioMoth-Zeiten, Artnamen |
 | `wav_files.py`          | WAV-Dateien suchen und zuordnen                               |
 | `location.py`           | Standorte, Koordinaten, Sonnenauf- und -untergang             |
-| `review.py`             | Prüfdatei, Auswahl nach Prüfstatus                            |
+| `review.py`             | Prüfdatei (Schreiben im Hintergrund), Auswahl nach Prüfstatus |
 | `summary.py`            | Artenübersicht und Artenliste (Berechnung)                    |
-| `table.py`              | Datenmodell, Filter, Editoren und Ansicht der Tabelle         |
+| `table.py`              | Datenmodell, Filter und Sortierung (numpy), Editoren und Ansicht der Tabelle |
 | `audio.py`              | Wiedergabe über QtMultimedia, Abspielposition                 |
 | `spectrogram.py`        | Spektrogramm berechnen und zeichnen, PNG-Export               |
 | `reference.py`          | Referenzrufe von xeno-canto, Dialog für den API-Schlüssel     |
@@ -677,6 +743,11 @@ python -m pytest
 - `tests/test_platform.py` – Wiedergabe-Datenstrom (Umtasten, Kanäle,
   24 Bit), gleichmäßige Abspielposition, Fehlermeldung ohne Audiogerät,
   Pfade von Windows, macOS und Linux.
+- `tests/test_large.py` – große Datensätze: die schnellen Berechnungen im
+  Vergleich mit der einfachen Zeile-für-Zeile-Fassung (Filter, Sortierung,
+  Prüfschlüssel, Recorder, Sonne), Auswahl beim Filtern, verzögertes Speichern
+  der Prüfdatei samt Fehlermeldung und eine Saison mit 50 000 Erkennungen
+  (mit großzügigen Zeitgrenzen).
 
 Der xeno-canto-Zugriff wird nicht getestet (dafür bräuchte es einen
 API-Schlüssel und Internet).

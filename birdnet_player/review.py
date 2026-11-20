@@ -2,6 +2,7 @@
 
 import math
 import os
+from concurrent.futures import ThreadPoolExecutor
 
 import pandas as pd
 
@@ -20,6 +21,7 @@ from .constants import (
     STATUS_UNCERTAIN,
 )
 from .csv_import import is_missing
+from .helpers import map_unique
 
 
 # Spalten der Prüfung der Erkennungen: "Prüfung" ist leer (= ungeprüft) oder
@@ -69,13 +71,24 @@ def review_key(file, start, end, scientific_name):
     )
 
 
-def review_keys_from_dataframe(df):
-    """Schlüssel aller Zeilen einer BirdNET-CSV (vor dem Auflösen der Pfade)."""
+def _key_text(value):
+    return "" if is_missing(value) else str(value)
 
-    return [
-        review_key(*values)
-        for values in zip(*(df[column] for column in REVIEW_KEY_COLUMNS))
+
+def review_keys_from_dataframe(df):
+    """
+    Schlüssel aller Zeilen einer BirdNET-CSV (vor dem Auflösen der Pfade),
+    wie review_key – je Spalte aber nur einmal je verschiedenem Wert berechnet.
+    """
+
+    parts = [
+        map_unique(df[column], function)
+        for column, function in zip(
+            REVIEW_KEY_COLUMNS, (_key_text, _round_time, _round_time, _key_text)
+        )
     ]
+
+    return list(zip(*parts))
 
 
 def read_review_file(path):
@@ -112,22 +125,24 @@ def apply_reviews(df, keys, review):
     """
 
     review_keys = review_keys_from_dataframe(review)
-    lookup = dict(zip(review_keys, zip(*(review[c] for c in REVIEW_COLUMNS))))
 
-    matched = 0
+    # Zeile der Prüfdatei je Schlüssel (bei doppelten gilt die letzte)
+    lookup = {key: position for position, key in enumerate(review_keys)}
+
+    rows = []
+    positions = []
 
     for row, key in enumerate(keys):
+        position = lookup.get(key)
+        if position is not None:
+            rows.append(row)
+            positions.append(position)
 
-        values = lookup.get(key)
+    if rows:
+        for column in REVIEW_COLUMNS:
+            df.loc[rows, column] = review[column].to_numpy(dtype=object)[positions]
 
-        if values is None:
-            continue
-
-        for column, value in zip(REVIEW_COLUMNS, values):
-            df.at[row, column] = value
-
-        matched += 1
-
+    matched = len(rows)
     known = set(keys)
     unmatched = review[[key not in known for key in review_keys]]
 
@@ -169,6 +184,77 @@ def write_review_file(path, table):
     temporary = path + ".tmp"
     table.to_csv(temporary, index=False, encoding="utf-8-sig")
     os.replace(temporary, path)
+
+
+# Spalten, die build_review_table außer den Prüfspalten braucht
+REVIEW_TABLE_COLUMNS = ["Start (s)", "End (s)", "Scientific name", "Common name", "Confidence"]
+
+
+def write_review_snapshot(path, columns, files, unmatched=None):
+    """
+    Prüfdatei aus einer Momentaufnahme schreiben (läuft im Hintergrund).
+
+    columns: {Spalte: Array} mit REVIEW_TABLE_COLUMNS und REVIEW_COLUMNS,
+    files: Dateipfad je Zeile wie in der CSV. Ist noch nichts geprüft und
+    gibt es keine Prüfdatei, wird auch keine leere angelegt.
+    Rückgabe: True, wenn geschrieben wurde.
+    """
+
+    table = build_review_table(pd.DataFrame(columns), files, unmatched)
+
+    if table.empty and not os.path.exists(path):
+        return False
+
+    write_review_file(path, table)
+
+    return True
+
+
+class ReviewFileWriter:
+    """
+    Schreibt Prüfdateien in einem Hintergrund-Thread, einen Auftrag nach dem
+    anderen (in der Reihenfolge, in der sie kommen). So wartet die
+    Oberfläche nicht, wenn bei großen Datensätzen eine Prüfdatei mit
+    Zehntausenden Zeilen geschrieben wird.
+
+    Ein Auftrag bekommt eine Momentaufnahme der Daten; was danach geändert
+    wird, landet im nächsten Auftrag.
+    """
+
+    def __init__(self):
+        self._executor = None
+        self._jobs = []   # [(Kennung, Future)]
+
+    def submit(self, owner, path, columns, files, unmatched=None):
+        """Prüfdatei schreiben lassen; owner kennzeichnet den Auftrag (z. B. CsvSource)."""
+
+        if self._executor is None:
+            self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="Pruefdatei")
+
+        future = self._executor.submit(write_review_snapshot, path, columns, files, unmatched)
+        self._jobs.append((owner, future))
+
+    def pending(self):
+        return bool(self._jobs)
+
+    def finished(self, wait=False):
+        """
+        Erledigte Aufträge als [(Kennung, Fehler oder None)] in Auftrags-
+        reihenfolge; mit wait vorher auf alle warten.
+        """
+
+        done = []
+
+        while self._jobs and (wait or self._jobs[0][1].done()):
+            owner, future = self._jobs.pop(0)
+            try:
+                future.result()
+                error = None
+            except Exception as e:  # noqa: BLE001 – wird gemeldet
+                error = e
+            done.append((owner, error))
+
+        return done
 
 
 # ============================================================

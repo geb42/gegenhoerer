@@ -3,11 +3,11 @@
 import numpy as np
 import pandas as pd
 from PyQt5.QtCore import (
+    QAbstractProxyModel,
     QAbstractTableModel,
     QEvent,
     QItemSelectionModel,
     QModelIndex,
-    QSortFilterProxyModel,
     Qt,
     pyqtSignal,
 )
@@ -35,6 +35,49 @@ from .location import SUNRISE_COLUMN, SUNSET_COLUMN, SUN_AFTER_SUNSET_COLUMN, SU
 from .summary import PLAUSIBILITY_COLOR
 
 
+def object_array(values):
+    """Spaltenwerte als object-Array mit Python-Werten (wie Series.tolist())."""
+
+    if isinstance(values, (pd.Series, pd.Index)):
+        values = values.tolist()
+    elif isinstance(values, np.ndarray):
+        values = pd.Series(values).tolist()
+    else:
+        values = list(values)
+
+    array = np.empty(len(values), dtype=object)
+    array[:] = values
+
+    return array
+
+
+def dense_ranks(keys):
+    """
+    Rang je Schlüssel (0, 1, 2 …), gleiche Schlüssel mit gleichem Rang.
+    Verglichen wird wie in Python; bei nicht vergleichbaren Typen als Text.
+    """
+
+    positions = list(range(len(keys)))
+
+    try:
+        positions.sort(key=keys.__getitem__)
+    except TypeError:
+        positions.sort(key=lambda position: str(keys[position]))
+
+    ranks = np.empty(len(keys), dtype=np.int64)
+    rank = -1
+    previous = None
+
+    for position in positions:
+        key = keys[position]
+        if rank < 0 or key != previous:
+            rank += 1
+            previous = key
+        ranks[position] = rank
+
+    return ranks
+
+
 # ============================================================
 # Pandas Table Model
 # ============================================================
@@ -43,9 +86,12 @@ class PandasModel(QAbstractTableModel):
     """
     Schlankes Tabellenmodell.
 
-    Die Werte werden einmalig spaltenweise als Python-Listen abgelegt,
-    statt bei jedem Zeichnen einer Zelle DataFrame.iloc aufzurufen.
-    Sortiert wird über den QSortFilterProxyModel mit SORT_ROLE.
+    Die Werte werden einmalig spaltenweise als numpy-Arrays (object)
+    abgelegt, statt bei jedem Zeichnen einer Zelle DataFrame.iloc
+    aufzurufen. Gefiltert und sortiert wird im DetectionFilterProxyModel,
+    das dafür ganze Spalten auf einmal abfragt (values, numbers,
+    factorized, sort_ranks). Abgeleitete Werte werden je Spalte bis zur
+    nächsten Änderung zwischengespeichert.
 
     Nur die Prüfspalten sind änderbar; jede Änderung wird über
     valueChanged(row, column, value) gemeldet.
@@ -57,8 +103,14 @@ class PandasModel(QAbstractTableModel):
         super().__init__(parent)
 
         self._headers = [str(c) for c in dataframe.columns]
-        self._columns = [dataframe[c].tolist() for c in dataframe.columns]
+        self._columns = [
+            object_array(dataframe.iloc[:, i]) for i in range(len(dataframe.columns))
+        ]
         self._row_count = len(dataframe)
+
+        # Änderungszähler je Spalte und Zwischenspeicher abgeleiteter Werte
+        self._versions = [0] * len(self._columns)
+        self._cache = {}
 
         # Per Doppelklick bearbeitbar
         self._editable = {
@@ -92,13 +144,105 @@ class PandasModel(QAbstractTableModel):
         # Markierung „⚠ nicht auf der Artenliste“ (Plausibilität)
         self._flag_column = None
         self._flagged = frozenset()
+        self._flag_mask = np.zeros(self._row_count, dtype=bool)
         self._flag_tooltip = ""
+
+    # --------------------------------------------------------
+    # Ganze Spalten (für Filter und Sortierung)
+    # --------------------------------------------------------
+
+    def _changed(self, column):
+        self._versions[column] += 1
+
+    def cached(self, name, columns, compute):
+        """compute() einmal je Stand der Spalten columns berechnen."""
+
+        columns = tuple(columns)
+        version = tuple(self._versions[c] for c in columns)
+        key = (name, columns)
+        hit = self._cache.get(key)
+
+        if hit is not None and hit[0] == version:
+            return hit[1]
+
+        value = compute()
+        self._cache[key] = (version, value)
+
+        return value
+
+    def values(self, column):
+        """Alle Werte einer Spalte (object-Array, nicht verändern)."""
+        return self._columns[column]
+
+    def factorized(self, column):
+        """(Code je Zeile, verschiedene Werte); fehlende Werte haben Code -1."""
+
+        def compute():
+            codes, uniques = pd.factorize(self._columns[column])
+            return codes, uniques.tolist()
+
+        return self.cached("factorized", (column,), compute)
+
+    def numbers(self, column):
+        """Spalte als Zahlen (float-Array), NaN für fehlende oder unlesbare Werte."""
+
+        def compute():
+            return pd.to_numeric(
+                pd.Series(self._columns[column]), errors="coerce"
+            ).to_numpy(dtype=float)
+
+        return self.cached("numbers", (column,), compute)
+
+    def sort_columns(self, column):
+        """Spalten, von denen die Sortierung nach column abhängt."""
+
+        if column == self._sun and self._sun_sort is not None:
+            return (column, self._sun_sort)
+
+        return (column,)
+
+    def sort_ranks(self, column):
+        """
+        Rang je Zeile beim Sortieren nach column, in derselben Reihenfolge
+        wie SORT_ROLE; -1 für fehlende Werte. Gleiche Werte, gleicher Rang.
+        """
+
+        source = column
+        if column == self._sun and self._sun_sort is not None:
+            source = self._sun_sort
+
+        def compute():
+            codes, uniques = self.factorized(source)
+
+            if column == self._status:
+                # Fehlende Werte zählen hier wie ein unbekannter Prüfstatus
+                unknown = len(REVIEW_SORT_ORDER)
+                keys = [REVIEW_SORT_ORDER.get(v, unknown) for v in uniques] + [unknown]
+                return dense_ranks(keys)[codes]
+
+            ranks = np.full(len(codes), -1, dtype=np.int64)
+            present = codes >= 0
+
+            if uniques:
+                ranks[present] = dense_ranks(uniques)[codes[present]]
+
+            return ranks
+
+        return self.cached(("sort", column), self.sort_columns(column), compute)
+
+    # --------------------------------------------------------
+    # Plausibilität
+    # --------------------------------------------------------
 
     def set_flags(self, column, rows, tooltip=""):
         """Zeilen markieren, deren Art nicht auf der Artenliste steht."""
 
+        rows = np.asarray(list(rows), dtype=np.int64)
+
         self._flag_column = column
-        self._flagged = frozenset(rows)
+        self._flagged = frozenset(rows.tolist())
+        self._flag_mask = np.zeros(self._row_count, dtype=bool)
+        self._flag_mask[rows] = True
         self._flag_tooltip = tooltip
 
         if self._row_count and column is not None:
@@ -111,6 +255,17 @@ class PandasModel(QAbstractTableModel):
 
     def flagged_count(self):
         return len(self._flagged)
+
+    def flagged_mask(self):
+        """Markierte Zeilen als bool-Array (nicht verändern)."""
+        return self._flag_mask
+
+    def flag_column(self):
+        return self._flag_column
+
+    # --------------------------------------------------------
+    # Qt-Modell
+    # --------------------------------------------------------
 
     def rowCount(self, parent=QModelIndex()):
         return 0 if parent.isValid() else self._row_count
@@ -126,10 +281,14 @@ class PandasModel(QAbstractTableModel):
         if not index.isValid():
             return None
 
-        column = index.column()
-        value = self._columns[column][index.row()]
+        return self.cell_data(index.row(), index.column(), role)
 
-        if column == self._flag_column and index.row() in self._flagged:
+    def cell_data(self, row, column, role=Qt.DisplayRole):
+        """Wie data(), aber ohne QModelIndex (schneller für den Proxy)."""
+
+        value = self._columns[column][row]
+
+        if column == self._flag_column and row in self._flagged:
             if role == Qt.DisplayRole:
                 return "⚠ " + ("" if is_missing(value) else str(value))
             if role == Qt.ForegroundRole:
@@ -149,7 +308,7 @@ class PandasModel(QAbstractTableModel):
             if column == self._status:
                 return REVIEW_SORT_ORDER.get(value, len(REVIEW_SORT_ORDER))
             if column == self._sun and self._sun_sort is not None:
-                value = self._columns[self._sun_sort][index.row()]
+                value = self._columns[self._sun_sort][row]
             # None landet beim Sortieren immer am Ende
             return None if is_missing(value) else value
 
@@ -161,7 +320,7 @@ class PandasModel(QAbstractTableModel):
             return str(value)
 
         if role == Qt.ToolTipRole and column == self._sun and value and len(self._sun_times) == 2:
-            sunset, sunrise = (self._columns[c][index.row()] for c in self._sun_times)
+            sunset, sunrise = (self._columns[c][row] for c in self._sun_times)
             parts = []
             if not pd.isna(sunset):
                 parts.append(f"Sonnenuntergang {sunset:%d.%m. %H:%M}")
@@ -199,6 +358,7 @@ class PandasModel(QAbstractTableModel):
             return True
 
         self._columns[column][row] = value
+        self._changed(column)
         self.dataChanged.emit(index, index, [Qt.DisplayRole, Qt.EditRole])
         self.valueChanged.emit(row, column, value)
 
@@ -216,7 +376,8 @@ class PandasModel(QAbstractTableModel):
             self._columns[column][row] = value
             columns.add(column)
 
-        for column in columns:
+        for column in sorted(columns):
+            self._changed(column)
             self.dataChanged.emit(
                 self.index(0, column), self.index(self._row_count - 1, column)
             )
@@ -224,7 +385,8 @@ class PandasModel(QAbstractTableModel):
     def set_column(self, column, values):
         """Werte einer Spalte ersetzen (z. B. neu zugeordnete WAV-Pfade)."""
 
-        self._columns[column] = list(values)
+        self._columns[column] = object_array(values)
+        self._changed(column)
 
         if self._row_count:
             self.dataChanged.emit(
@@ -259,8 +421,10 @@ class PandasModel(QAbstractTableModel):
 # Filter nach Art und Prüfstatus
 # ============================================================
 
-class DetectionFilterProxyModel(QSortFilterProxyModel):
+class DetectionFilterProxyModel(QAbstractProxyModel):
     """
+    Zeigt die Zeilen eines PandasModel gefiltert und sortiert.
+
     Filtert nach Artname (BirdNET-Art oder korrigierte Art, Teilstring,
     ohne Groß-/Kleinschreibung), nach Prüfstatus und nach einem
     Confidence-Bereich (von … bis, jeweils einschließlich).
@@ -268,10 +432,25 @@ class DetectionFilterProxyModel(QSortFilterProxyModel):
     Optional nur die besten N Erkennungen je Art (höchste Confidence) –
     unter den Zeilen, die die übrigen Filter durchlassen. Als Art zählt
     die korrigierte Art, falls eingetragen, sonst die BirdNET-Art.
+
+    Anders als QSortFilterProxyModel wird nicht Zeile für Zeile in Python
+    geprüft und verglichen: Filtermaske und Sortierreihenfolge werden mit
+    numpy für alle Zeilen auf einmal berechnet. So bleiben auch
+    Hunderttausende Erkennungen beim Filtern und Sortieren flüssig.
+    Ändert sich ein Wert (Prüfung, korrigierte Art), werden Filter und
+    Sortierung nur neu berechnet, wenn sie von dieser Spalte abhängen.
+    Auswahl und aktuelle Zeile bleiben dabei erhalten, solange die Zeile
+    sichtbar bleibt.
+
+    Fehlende Werte stehen beim Sortieren immer am Ende, gleiche Werte in
+    der Reihenfolge der CSV.
     """
 
     def __init__(self, parent=None):
         super().__init__(parent)
+
+        self._model = None
+        self._column_count = 0
 
         self._species_text = ""
         self._species_columns = []
@@ -281,187 +460,454 @@ class DetectionFilterProxyModel(QSortFilterProxyModel):
         self._confidence_column = None
         self._confidence_range = (0.0, 1.0)
         self._top_n = 0             # 0 = alle
-        self._top_rows = None       # Zwischenspeicher: Zeilen unter den besten N
+
+        self._sort_column = -1
+        self._sort_order = Qt.AscendingOrder
+
+        # Quellzeilen in Sortierreihenfolge (None = Reihenfolge der CSV) und
+        # angezeigte Quellzeilen (None = alle)
+        self._order = None
+        self._mask = None
+        # Proxy-Zeile -> Quellzeile und Quellzeile -> Proxy-Zeile (-1 = ausgeblendet)
+        self._rows = np.zeros(0, dtype=np.int64)
+        self._positions = np.zeros(0, dtype=np.int64)
+
+    # --------------------------------------------------------
+    # Einstellungen
+    # --------------------------------------------------------
 
     def set_columns(self, species_columns, review_column, confidence_column=None):
         self._species_columns = list(species_columns)
         self._review_column = review_column
         self._confidence_column = confidence_column
-        self._refilter()
+        self._update(mask=True, order=True)
 
     def set_confidence_range(self, minimum, maximum):
         """Nur Erkennungen mit minimum <= Confidence <= maximum."""
         self._confidence_range = (float(minimum), float(maximum))
-        self._refilter()
+        self._update(mask=True)
 
     def confidence_filter_active(self):
         return self._confidence_range != (0.0, 1.0)
 
     def set_species_text(self, text):
         self._species_text = text.strip().casefold()
-        self._refilter()
+        self._update(mask=True)
 
     def set_review_status(self, status):
         self._review_status = status
-        self._refilter()
+        self._update(mask=True)
 
     def set_flagged_only(self, flagged_only):
         """Nur Erkennungen von Arten, die nicht auf der Artenliste stehen."""
         self._flagged_only = bool(flagged_only)
-        self._refilter()
+        self._update(mask=True)
 
     def set_top_n(self, count):
         """Nur die count besten Erkennungen je Art zeigen (0 = alle)."""
         self._top_n = max(0, int(count or 0))
-        self._refilter()
+        self._update(mask=True)
 
     def top_n(self):
         return self._top_n
 
-    def setSourceModel(self, model):
-        old = self.sourceModel()
+    def sort(self, column, order=Qt.AscendingOrder):
+        """Nach column sortieren; -1 = Reihenfolge der CSV."""
+        self._sort_column = column
+        self._sort_order = order
+        self._update(order=True)
 
-        if old is not None:
+    def sortColumn(self):
+        return self._sort_column
+
+    def sortOrder(self):
+        return self._sort_order
+
+    def source_rows(self):
+        """Quellzeilen in der angezeigten Reihenfolge (numpy-Array)."""
+        return self._rows.copy()
+
+    def setSourceModel(self, model):
+
+        self.beginResetModel()
+
+        if self._model is not None:
             try:
-                old.dataChanged.disconnect(self._source_changed)
-            except TypeError:
+                self._model.dataChanged.disconnect(self._source_data_changed)
+            except (TypeError, RuntimeError):
                 pass
 
-        self._top_rows = None
         super().setSourceModel(model)
+        self._model = model
+        self._column_count = model.columnCount() if model is not None else 0
 
         if model is not None:
-            model.dataChanged.connect(self._source_changed)
+            model.dataChanged.connect(self._source_data_changed)
 
-    def _refilter(self):
-        self._top_rows = None
-        self.invalidateFilter()
+        self._order = self._compute_order()
+        self._mask = self._compute_mask()
+        self._rows, self._positions = self._mapping(self._order, self._mask)
 
-    def _source_changed(self, *_args):
+        self.endResetModel()
+
+    # --------------------------------------------------------
+    # Filtermaske und Sortierreihenfolge
+    # --------------------------------------------------------
+
+    def _valid(self, column):
+        return column is not None and 0 <= column < self._column_count
+
+    def _row_count(self):
+        return self._model.rowCount() if self._model is not None else 0
+
+    def _species(self):
         """
-        Prüfung oder korrigierte Art geändert: Die besten N können sich
-        verschieben (andere Art, Prüffilter) – nur dann neu filtern.
+        Art je Quellzeile (korrigierte Art, sonst BirdNET-Art, sonst "")
+        als (Namen, Code je Zeile, verschiedene Namen).
         """
 
-        if not self._top_n or self._top_rows is None:
-            return
+        model = self._model
+        columns = [c for c in self._species_columns if self._valid(c)]
 
-        top_rows = self._compute_top_rows()
+        def compute():
+            names = np.full(model.rowCount(), "", dtype=object)
 
-        if top_rows != self._top_rows:
-            self._top_rows = top_rows
-            self.invalidateFilter()
+            # Spätere Spalten (korrigierte Art) haben Vorrang
+            for column in columns:
+                codes, uniques = model.factorized(column)
+                texts = ["" if is_missing(u) else str(u) for u in uniques]
+                usable = np.array([bool(t.strip()) for t in texts] + [False])
+                lookup = np.empty(len(texts) + 1, dtype=object)
+                lookup[:-1] = texts
+                lookup[-1] = ""
+                take = usable[codes]
+                names[take] = lookup[codes[take]]
 
-    def species_of(self, source_row):
-        """Art einer Zeile: korrigierte Art, sonst BirdNET-Art."""
+            codes, uniques = pd.factorize(names)
+            return names, codes, uniques.tolist()
 
-        model = self.sourceModel()
+        return model.cached(("species", tuple(columns)), columns, compute)
 
-        for column in reversed(self._species_columns):
-            value = model.raw_value(source_row, column)
-            if not is_missing(value) and str(value).strip():
-                return str(value)
+    def _confidences(self):
+        """Confidence je Quellzeile, -inf für fehlende Werte."""
 
-        return ""
+        if not self._valid(self._confidence_column):
+            return np.zeros(self._row_count())
 
-    def confidence_of(self, source_row):
-        if self._confidence_column is None:
-            return 0.0
+        values = self._model.numbers(self._confidence_column)
+        return np.where(np.isnan(values), -np.inf, values)
 
-        value = self.sourceModel().raw_value(source_row, self._confidence_column)
+    def _compute_mask(self):
+        """Angezeigte Quellzeilen als bool-Array, None = alle."""
 
-        try:
-            value = float(value)
-        except (TypeError, ValueError):
-            return float("-inf")
-
-        return float("-inf") if np.isnan(value) else value
-
-    def _compute_top_rows(self):
-        model = self.sourceModel()
-        best = {}
-
-        for row in range(model.rowCount()):
-            if self._base_accepts(row):
-                best.setdefault(self.species_of(row), []).append(row)
-
-        top_rows = set()
-
-        for rows in best.values():
-            # Bei gleicher Confidence gewinnt die frühere Zeile
-            rows.sort(key=lambda row: (-self.confidence_of(row), row))
-            top_rows.update(rows[: self._top_n])
-
-        return frozenset(top_rows)
-
-    def _base_accepts(self, source_row):
-        model = self.sourceModel()
-
-        if self._flagged_only and not model.is_flagged(source_row):
-            return False
-
-        if self._review_status is not None and self._review_column is not None:
-            if model.raw_value(source_row, self._review_column) != self._review_status:
-                return False
-
-        if self._confidence_column is not None and self.confidence_filter_active():
-            value = model.raw_value(source_row, self._confidence_column)
-            minimum, maximum = self._confidence_range
-            # Kleine Toleranz, damit z. B. 0,25 bei „ab 0,25“ sicher dabei ist
-            if is_missing(value) or not (
-                minimum - 1e-9 <= float(value) <= maximum + 1e-9
-            ):
-                return False
-
-        if not self._species_text:
-            return True
-
-        for column in self._species_columns:
-            value = model.raw_value(source_row, column)
-            if not is_missing(value) and self._species_text in str(value).casefold():
-                return True
-
-        return False
-
-    def filterAcceptsRow(self, source_row, source_parent):
-
-        model = self.sourceModel()
+        model = self._model
 
         if model is None:
-            return True
+            return None
 
-        if not self._top_n:
-            return self._base_accepts(source_row)
+        count = model.rowCount()
+        mask = None
 
-        if self._top_rows is None:
-            self._top_rows = self._compute_top_rows()
+        def combine(part):
+            nonlocal mask
+            mask = part if mask is None else mask & part
 
-        return source_row in self._top_rows
+        if self._flagged_only:
+            combine(model.flagged_mask())
 
-    def lessThan(self, left, right):
-        """
-        Nach Art sortiert: innerhalb einer Art die beste Erkennung zuerst
-        (auch bei absteigender Sortierung).
-        """
+        if self._review_status is not None and self._valid(self._review_column):
+            combine(model.values(self._review_column) == self._review_status)
 
-        column = left.column()
+        if self._valid(self._confidence_column) and self.confidence_filter_active():
+            values = model.numbers(self._confidence_column)
+            minimum, maximum = self._confidence_range
+            # Kleine Toleranz, damit z. B. 0,25 bei „ab 0,25“ sicher dabei ist
+            combine((values >= minimum - 1e-9) & (values <= maximum + 1e-9))
+
+        if self._species_text:
+            match = np.zeros(count, dtype=bool)
+            for column in self._species_columns:
+                if not self._valid(column):
+                    continue
+                codes, uniques = model.factorized(column)
+                # Letzter Eintrag für fehlende Werte (Code -1)
+                hits = np.array(
+                    [self._species_text in str(u).casefold() for u in uniques] + [False]
+                )
+                match |= hits[codes]
+            combine(match)
+
+        if self._top_n:
+            mask = self._top_mask(np.ones(count, dtype=bool) if mask is None else mask)
+
+        return mask
+
+    def _top_mask(self, base):
+        """Unter den Zeilen von base je Art die _top_n mit der höchsten Confidence."""
+
+        rows = np.flatnonzero(base)
+        top = np.zeros(len(base), dtype=bool)
+
+        if not len(rows):
+            return top
+
+        species = self._species()[1][rows]
+        confidence = self._confidences()[rows]
+
+        # Je Art die beste zuerst; bei gleicher Confidence die frühere Zeile
+        order = np.lexsort((rows, -confidence, species))
+        grouped = species[order]
+        position = np.arange(len(order))
+        starts = np.r_[True, grouped[1:] != grouped[:-1]]
+        rank = position - np.maximum.accumulate(np.where(starts, position, 0))
+
+        top[rows[order[rank < self._top_n]]] = True
+
+        return top
+
+    def _compute_order(self):
+        """Quellzeilen in Sortierreihenfolge, None = Reihenfolge der CSV."""
+
+        model = self._model
+        column = self._sort_column
+
+        if model is None or not self._valid(column):
+            return None
+
+        descending = self._sort_order == Qt.DescendingOrder
+        rows = np.arange(model.rowCount())
 
         if self._species_columns and column == self._species_columns[0]:
-            a = self.species_of(left.row()).casefold()
-            b = self.species_of(right.row()).casefold()
+            # Nach Art (korrigierte Art, sonst BirdNET-Art), innerhalb einer
+            # Art die beste Erkennung zuerst – auch bei absteigender Sortierung
+            _names, codes, uniques = self._species()
+            key = dense_ranks([name.casefold() for name in uniques])[codes]
+            if descending:
+                key = -key
+            return np.lexsort((rows, -self._confidences(), key))
 
-            if a != b:
-                return a < b
+        ranks = model.sort_ranks(column)
+        key = -ranks if descending else ranks
 
-            ca, cb = self.confidence_of(left.row()), self.confidence_of(right.row())
+        return np.lexsort((rows, key, ranks < 0))
 
-            if ca != cb:
-                higher_first = ca > cb
-                return higher_first if self.sortOrder() == Qt.AscendingOrder else not higher_first
+    def _mapping(self, order, mask):
+        count = self._row_count()
 
+        if order is None:
+            rows = np.arange(count) if mask is None else np.flatnonzero(mask)
+        else:
+            rows = order if mask is None else order[mask[order]]
+
+        rows = rows.astype(np.int64, copy=False)
+        positions = np.full(count, -1, dtype=np.int64)
+        positions[rows] = np.arange(len(rows))
+
+        return rows, positions
+
+    def _update(self, mask=False, order=False):
+        """
+        Filter und/oder Sortierung neu berechnen. Hat sich die Anzeige
+        geändert, wird sie neu aufgebaut (layoutChanged); Auswahl und
+        aktuelle Zeile wandern mit. Rückgabe: True, wenn sich etwas geändert hat.
+        """
+
+        if self._model is None:
             return False
 
-        return super().lessThan(left, right)
+        if order:
+            self._order = self._compute_order()
+        if mask:
+            self._mask = self._compute_mask()
+
+        rows, positions = self._mapping(self._order, self._mask)
+
+        if np.array_equal(rows, self._rows):
+            return False
+
+        self.layoutAboutToBeChanged.emit()
+
+        old = self.persistentIndexList()
+        new = []
+
+        for index in old:
+            row = index.row()
+            position = (
+                positions[self._rows[row]] if 0 <= row < len(self._rows) else -1
+            )
+            new.append(
+                self.createIndex(int(position), index.column())
+                if position >= 0 else QModelIndex()
+            )
+
+        self._rows, self._positions = rows, positions
+        self.changePersistentIndexList(old, new)
+        self.layoutChanged.emit()
+
+        return True
+
+    def _filter_columns(self):
+        """Spalten, von denen die Filtermaske gerade abhängt."""
+
+        columns = set()
+
+        if self._species_text or self._top_n:
+            columns.update(self._species_columns)
+        if self._review_status is not None and self._review_column is not None:
+            columns.add(self._review_column)
+        if self._confidence_column is not None and (
+            self.confidence_filter_active() or self._top_n
+        ):
+            columns.add(self._confidence_column)
+        if self._flagged_only and self._model is not None:
+            columns.add(self._model.flag_column())
+
+        return columns
+
+    def _sort_dependencies(self):
+        """Spalten, von denen die Sortierung gerade abhängt."""
+
+        column = self._sort_column
+
+        if self._model is None or not self._valid(column):
+            return set()
+
+        if self._species_columns and column == self._species_columns[0]:
+            return set(self._species_columns) | {self._confidence_column}
+
+        return set(self._model.sort_columns(column))
+
+    def _source_data_changed(self, top_left, bottom_right, roles=()):
+        """Werte im Modell geändert: ggf. neu filtern/sortieren, sonst neu zeichnen."""
+
+        if self._model is None:
+            return
+
+        columns = set(range(top_left.column(), bottom_right.column() + 1))
+        mask = bool(columns & self._filter_columns())
+        order = bool(columns & self._sort_dependencies())
+
+        if (mask or order) and self._update(mask=mask, order=order):
+            return   # Anzeige wurde ohnehin neu aufgebaut
+
+        first, last = top_left.row(), bottom_right.row()
+        roles = list(roles or [])
+
+        if first == last:
+            if not 0 <= first < len(self._positions):
+                return
+            position = int(self._positions[first])
+            if position >= 0:
+                self.dataChanged.emit(
+                    self.index(position, top_left.column()),
+                    self.index(position, bottom_right.column()),
+                    roles,
+                )
+        elif len(self._rows):
+            self.dataChanged.emit(
+                self.index(0, top_left.column()),
+                self.index(len(self._rows) - 1, bottom_right.column()),
+                roles,
+            )
+
+    # --------------------------------------------------------
+    # Qt-Proxy-Modell
+    # --------------------------------------------------------
+
+    def index(self, row, column, parent=QModelIndex()):
+
+        if (
+            parent.isValid()
+            or not 0 <= row < len(self._rows)
+            or not 0 <= column < self._column_count
+        ):
+            return QModelIndex()
+
+        return self.createIndex(row, column)
+
+    def parent(self, index=None):
+        # Ohne Argument: QObject.parent()
+        if index is None:
+            return super().parent()
+        return QModelIndex()
+
+    def hasChildren(self, parent=QModelIndex()):
+        return not parent.isValid() and len(self._rows) > 0 and self._column_count > 0
+
+    def rowCount(self, parent=QModelIndex()):
+        return 0 if parent.isValid() else len(self._rows)
+
+    def columnCount(self, parent=QModelIndex()):
+        return 0 if parent.isValid() else self._column_count
+
+    def mapToSource(self, proxy_index):
+
+        if not proxy_index.isValid() or self._model is None:
+            return QModelIndex()
+
+        row = proxy_index.row()
+
+        if not 0 <= row < len(self._rows):
+            return QModelIndex()
+
+        return self._model.index(int(self._rows[row]), proxy_index.column())
+
+    def mapFromSource(self, source_index):
+
+        if not source_index.isValid() or self._model is None:
+            return QModelIndex()
+
+        row = source_index.row()
+
+        if not 0 <= row < len(self._positions):
+            return QModelIndex()
+
+        position = int(self._positions[row])
+
+        if position < 0:
+            return QModelIndex()
+
+        return self.createIndex(position, source_index.column())
+
+    def data(self, index, role=Qt.DisplayRole):
+
+        if not index.isValid() or self._model is None:
+            return None
+
+        row = index.row()
+
+        if not 0 <= row < len(self._rows):
+            return None
+
+        return self._model.cell_data(int(self._rows[row]), index.column(), role)
+
+    def flags(self, index):
+
+        if not index.isValid() or self._model is None:
+            return Qt.NoItemFlags
+
+        return self._model.flags(self.mapToSource(index))
+
+    def setData(self, index, value, role=Qt.EditRole):
+
+        if not index.isValid() or self._model is None:
+            return False
+
+        return self._model.setData(self.mapToSource(index), value, role)
+
+    def headerData(self, section, orientation, role=Qt.DisplayRole):
+
+        if self._model is None:
+            return None
+
+        if orientation == Qt.Horizontal:
+            return self._model.headerData(section, orientation, role)
+
+        # Zeilennummer wie in der CSV
+        if role == Qt.DisplayRole and 0 <= section < len(self._rows):
+            return str(int(self._rows[section]) + 1)
+
+        return None
 
 
 # ============================================================

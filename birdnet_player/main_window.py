@@ -20,7 +20,6 @@ from PyQt5.QtWidgets import (
 
 from .audio import SegmentAudioPlayer
 from .constants import (
-    SORT_ROLE,
     STATUS_CONFIRMED,
     STATUS_NONE,
     STATUS_REJECTED,
@@ -105,7 +104,6 @@ class BirdNETPlayer(
         self.settings = QSettings("birdnet_qt_player", "BirdNETPlayer")
 
         self.proxy_model = DetectionFilterProxyModel(self)
-        self.proxy_model.setSortRole(SORT_ROLE)
 
         self.species_delegate = SpeciesDelegate(self)
         self.note_delegate = EditorDelegate(self)
@@ -117,6 +115,9 @@ class BirdNETPlayer(
         self.summary_timer.setSingleShot(True)
         self.summary_timer.setInterval(250)
         self.summary_timer.timeout.connect(self.refresh_summary)
+
+        # Prüfdateien: verzögert und im Hintergrund speichern (ReviewMixin)
+        self.init_review_saving()
 
         # Quelle der geöffneten CSV ("BirdNET" oder "BTO") für Beschriftungen
         self.source_label = "BirdNET"
@@ -337,10 +338,13 @@ class BirdNETPlayer(
         main_layout.addWidget(self.status_label)
 
     # --------------------------------------------------------
-    # Beim Schließen Audio stoppen
+    # Beim Schließen Prüfungen speichern, Audio stoppen
     # --------------------------------------------------------
 
     def closeEvent(self, event):
+
+        # Noch nicht geschriebene Prüfungen speichern
+        self.flush_reviews()
 
         if self.copy_worker is not None:
             self.copy_worker.cancel()
