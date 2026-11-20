@@ -311,6 +311,205 @@ def convert_bto_export(raw):
     return result, segment, without_start, untranslated
 
 
+# ============================================================
+# Raven-Selection-Table (BirdNET-Analyzer, Ausgabe „table“)
+# ============================================================
+
+RAVEN_REQUIRED_COLUMNS = ["Begin Time (s)", "End Time (s)", "Confidence"]
+
+# Diese Endungen hängt BirdNET-Analyzer an den Namen der Aufnahme
+RAVEN_TABLE_SUFFIXES = (".birdnet.selection.table.txt", ".selection.table.txt")
+
+# BirdNET-Klassen ohne Tierart: Kürzel („Species Code“) -> Klasse, wie sie
+# in BirdNET-CSVs als „Scientific name“ steht
+RAVEN_NON_SPECIES_CODES = {
+    "engine": "Engine",
+    "siren1": "Siren",
+    "dogdog": "Dog",
+    "humvoc": "Human vocal",
+    "powtoo": "Power tools",
+    "frwrks": "Fireworks",
+}
+
+# So viele BirdNET-CSVs im Ordner der Tabelle werden höchstens nach
+# wissenschaftlichen Namen durchsucht (BirdNET-Analyzer schreibt oft beide)
+RAVEN_NAME_SOURCES_MAX = 20
+
+
+def is_raven_table(df):
+    columns = {str(c).strip() for c in df.columns}
+    return all(c in columns for c in RAVEN_REQUIRED_COLUMNS) and (
+        "Common Name" in columns or "Species Code" in columns
+    )
+
+
+def raven_audio_name(table_path):
+    """
+    Aufnahme zu einer Tabelle je Datei, z. B.
+    „…_190100.BirdNET.selection.table.txt“ -> „…_190100.wav“. Die Endung
+    der Aufnahme fehlt im Namen; gesucht wird ohne Groß-/Kleinschreibung.
+    """
+
+    name = os.path.basename(table_path)
+
+    for suffix in RAVEN_TABLE_SUFFIXES:
+        if name.lower().endswith(suffix):
+            return name[: -len(suffix)] + ".wav"
+
+    return os.path.splitext(name)[0] + ".wav"
+
+
+def scientific_names_by_common():
+    """Deutscher Name -> wissenschaftlicher Name aus artnamen_de.csv (ohne Groß/klein)."""
+
+    try:
+        table = pd.read_csv(
+            GERMAN_NAMES_FILE, dtype=str, comment="#", encoding="utf-8-sig"
+        ).dropna()
+    except (OSError, ValueError, pd.errors.ParserError):
+        return {}
+
+    return {
+        german.strip().casefold(): " ".join(scientific.split())
+        for scientific, german in table.iloc[:, :2].itertuples(index=False)
+    }
+
+
+def scientific_names_nearby(folder, exclude=()):
+    """
+    Common name -> Scientific name aus den BirdNET-CSVs im Ordner, z. B. der
+    CombinedTable derselben Analyse. Unlesbare Dateien werden übersprungen.
+    """
+
+    names = {}
+    excluded = {os.path.normcase(os.path.abspath(path)) for path in exclude}
+
+    try:
+        candidates = sorted(
+            entry for entry in os.listdir(folder) if entry.lower().endswith(".csv")
+        )
+    except OSError:
+        return names
+
+    for entry in candidates[:RAVEN_NAME_SOURCES_MAX]:
+
+        path = os.path.join(folder, entry)
+
+        if os.path.normcase(os.path.abspath(path)) in excluded:
+            continue
+
+        try:
+            df = read_detection_csv(path)
+        except Exception:
+            continue
+
+        if "Common name" not in df.columns or "Scientific name" not in df.columns:
+            continue
+
+        pairs = df[["Common name", "Scientific name"]].dropna().drop_duplicates()
+
+        for common, scientific in pairs.itertuples(index=False):
+            names.setdefault(str(common).strip().casefold(), " ".join(str(scientific).split()))
+
+    return names
+
+
+def convert_raven_table(raw, table_path, known_names=None):
+    """
+    Raven-Selection-Table von BirdNET-Analyzer in die Spalten einer
+    BirdNET-CSV umrechnen.
+
+    - Kombinierte Tabelle: „Begin Time (s)“ läuft über alle Dateien,
+      die Stelle in der Aufnahme steht in „File Offset (s)“, die Aufnahme
+      in „Begin Path“. Tabelle je Datei: Begin Time ist die Stelle in der
+      Aufnahme, deren Name kommt aus dem Namen der Tabelle.
+    - Raven führt eine Auswahl ggf. je Ansicht (Spectrogram, Waveform)
+      auf; jede Auswahl zählt einmal.
+    - Der wissenschaftliche Name fehlt in der Tabelle. Er kommt aus
+      known_names (Common name -> Scientific name, z. B. aus einer
+      BirdNET-CSV im selben Ordner), aus artnamen_de.csv oder für Klassen
+      ohne Tierart aus dem Kürzel. Sonst steht der Common Name dort.
+
+    Die Raven-Spalten (Frequenzen, Kürzel, Selection …) bleiben erhalten.
+    Rückgabe: (DataFrame, Common Names ohne wissenschaftlichen Namen).
+    """
+
+    df = raw.copy()
+    df.columns = [str(c).strip() for c in df.columns]
+
+    # Je Auswahl eine Zeile (bevorzugt die Spektrogramm-Ansicht)
+    if "View" in df.columns:
+        views = df["View"].fillna("").astype(str)
+        spectrogram = views.str.lower().str.startswith("spectrogram")
+        if spectrogram.any():
+            df = df[spectrogram]
+    if "Selection" in df.columns:
+        df = df.drop_duplicates(subset=["Selection"])
+
+    df = df.reset_index(drop=True)
+
+    begin = pd.to_numeric(df["Begin Time (s)"], errors="coerce")
+    end = pd.to_numeric(df["End Time (s)"], errors="coerce")
+
+    if "File Offset (s)" in df.columns:
+        start = pd.to_numeric(df["File Offset (s)"], errors="coerce")
+    else:
+        start = begin
+
+    if "Begin Path" in df.columns:
+        files = df["Begin Path"].fillna("").astype(str)
+    elif "Begin File" in df.columns:
+        files = df["Begin File"].fillna("").astype(str)
+    else:
+        files = pd.Series(raven_audio_name(table_path), index=df.index)
+
+    def text(column):
+        if column not in df.columns:
+            return pd.Series("", index=df.index)
+        return df[column].fillna("").astype(str).str.strip()
+
+    common = text("Common Name")
+    codes = text("Species Code")
+    common = common.where(common != "", codes)
+
+    lookup = dict(scientific_names_by_common())
+    lookup.update({k.casefold(): v for k, v in (known_names or {}).items()})
+
+    def scientific_of(name, code):
+        key = name.casefold()
+        if key in lookup:
+            return lookup[key]
+        if code.lower() in RAVEN_NON_SPECIES_CODES:
+            return RAVEN_NON_SPECIES_CODES[code.lower()]
+        return ""
+
+    scientific = pd.Series(
+        [scientific_of(name, code) for name, code in zip(common, codes)], index=df.index
+    )
+    unknown = scientific == ""
+    unmapped = sorted(set(common[unknown]) - {""})
+
+    result = pd.DataFrame(
+        {
+            "Start (s)": start,
+            "End (s)": start + (end - begin),
+            "Scientific name": scientific.where(~unknown, common),
+            "Common name": common,
+            "Confidence": pd.to_numeric(df["Confidence"], errors="coerce"),
+            "File": files,
+        }
+    )
+
+    # Raven-Spalten mitführen (Frequenzgrenzen, Kürzel, Selection …);
+    # „Common Name“ steht schon als „Common name“ da
+    taken = {column.casefold() for column in result.columns}
+    for column in df.columns:
+        if column.casefold() not in taken:
+            result[column] = df[column].values
+
+    return result, unmapped
+
+
 def is_missing(value):
     return value is None or (isinstance(value, float) and math.isnan(value))
 
