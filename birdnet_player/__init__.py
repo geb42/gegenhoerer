@@ -22,6 +22,7 @@ Die Module nach Thema (jedes importiert nur, was es braucht):
     chart               Diagramm-Einstellungen und Diagrammfenster
     summary_window      Dialog Artenliste, Fenster Artenübersicht
     location_dialog     Karte (OpenStreetMap) und Standortdialog
+    flow_layout         Umbrechende Bedienzeilen des Hauptfensters
     main_window         Hauptfenster und main()
     window_*            Teile des Hauptfensters als Mixin-Klassen
                         (sources, locations, review, wav_folder,

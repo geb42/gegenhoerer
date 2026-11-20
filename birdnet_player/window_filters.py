@@ -1,7 +1,7 @@
 """Filterzeile des Hauptfensters: Recorder, Nacht und Zeitfenster."""
 
 from PyQt5.QtCore import QTime, Qt
-from PyQt5.QtWidgets import QComboBox, QHBoxLayout, QLabel, QSpinBox, QTimeEdit
+from PyQt5.QtWidgets import QComboBox, QLabel, QSpinBox, QTimeEdit
 
 from .filters import (
     SUN_TIME_FILTERS,
@@ -15,6 +15,7 @@ from .filters import (
     recorder_choices,
     row_filter_mask,
 )
+from .flow_layout import flow_row, widget_group
 from .system import with_emoji
 
 
@@ -29,8 +30,6 @@ class FilterMixin:
 
     def build_filter_row(self, main_layout):
         """Zeile unter der oberen Zeile: Recorder, Nacht, Zeitfenster."""
-
-        layout = QHBoxLayout()
 
         self.recorder_label = QLabel("Recorder:")
         self.recorder_filter = QComboBox()
@@ -67,23 +66,18 @@ class FilterMixin:
             # Gefüllt wird erst nach dem Öffnen einer CSV: Breite mitwachsen lassen
             widget.setSizeAdjustPolicy(QComboBox.AdjustToContents)
 
-        layout.addWidget(self.recorder_label)
-        layout.addWidget(self.recorder_filter)
-        layout.addSpacing(12)
-        layout.addWidget(QLabel("Nacht:"))
-        layout.addWidget(self.night_filter)
-        layout.addSpacing(12)
-        layout.addWidget(QLabel("Zeit:"))
-        layout.addWidget(self.time_filter)
-        layout.addWidget(self.time_from_spin)
-        layout.addWidget(self.time_from_edit)
         self.time_to_label = QLabel("bis")
-        layout.addWidget(self.time_to_label)
-        layout.addWidget(self.time_to_spin)
-        layout.addWidget(self.time_to_edit)
-        layout.addWidget(self.time_hint)
-        layout.addStretch()
-        main_layout.addLayout(layout)
+        flow_row(
+            main_layout,
+            widget_group(self.recorder_label, self.recorder_filter),
+            widget_group(QLabel("Nacht:"), self.night_filter),
+            widget_group(
+                QLabel("Zeit:"), self.time_filter,
+                self.time_from_spin, self.time_from_edit, self.time_to_label,
+                self.time_to_spin, self.time_to_edit,
+            ),
+            self.time_hint,
+        )
 
         self._time_values = dict(TIME_FILTER_DEFAULTS)
         self._time_mode = TIME_FILTER_ALL
