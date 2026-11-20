@@ -1261,3 +1261,138 @@ def test_listening_settings_reach_playback(bp, player, examples):
     # Gespeichert
     assert player.settings.value("playback_gain_db", type=int) == 12
     assert player.settings.value("playback_speed", type=float) == 0.5
+
+
+# ------------------------------------------------------------
+# xeno-canto-Batch
+# ------------------------------------------------------------
+
+def test_location_dialog_details(bp, player, examples, monkeypatch, tmp_path):
+    load_motte1(player, examples)
+    player.tile_fetcher = fake_tiles([])
+
+    dialog = bp.LocationDialog(
+        player.recorder_names(), {}, {}, player.guess_file_timezone,
+        str(tmp_path / "tiles"), tile_fetcher=player.tile_fetcher,
+    )
+
+    # Ohne Standort sind Land, Ort und Höhe gesperrt
+    assert not dialog.country_edit.isEnabled()
+    assert not dialog.lookup_button.isEnabled()
+
+    dialog.coordinates_edit.setText("48.137, 11.575")
+    dialog.coordinates_edited("48.137, 11.575")
+    assert dialog.country_edit.isEnabled()
+
+    QTest.keyClicks(dialog.country_edit, "Germany")
+    QTest.keyClicks(dialog.elevation_edit, "520")
+
+    # Abfrage aus dem Netz (hier ohne Netz) füllt den Ortsnamen
+    monkeypatch.setattr(
+        bp.location_dialog, "fetch_place_details",
+        lambda lat, lon: {"country": "Germany", "place": "München, Bavaria", "elevation": 519},
+    )
+    dialog.lookup_details()
+    assert dialog.place_edit.text() == "München, Bavaria"
+
+    # Neue Koordinaten behalten Land, Ort und Höhe
+    dialog.map_clicked(48.2, 11.6)
+    location = dialog.locations()["MOTTE1"]
+    assert (location["lat"], location["country"], location["place"], location["elevation"]) == (
+        48.2, "Germany", "München, Bavaria", 519,
+    )
+
+    # Ungültige Höhe wird nicht übernommen
+    dialog.elevation_edit.clear()
+    QTest.keyClicks(dialog.elevation_edit, "hoch")
+    assert dialog.locations()["MOTTE1"]["elevation"] == 519
+    assert "Höhe nicht erkannt" in dialog.coordinates_hint.text()
+
+
+def test_export_xc_batch(bp, player, examples, tmp_path, monkeypatch):
+    import zipfile
+
+    load_motte1(player, examples)
+    rows = rows_with_wav(bp, player, "Waldkauz")
+    for row in rows[:2]:
+        player.df.at[row, bp.REVIEW_COLUMN] = bp.STATUS_CONFIRMED
+
+    player.locations = {"MOTTE1": {
+        "lat": 48.137, "lon": 11.575, "timezone": "UTC+1",
+        "country": "Germany", "place": "München, Bayern", "elevation": 520,
+    }}
+
+    target = tmp_path / "xc"
+    target.mkdir()
+
+    player.filter_edit.setText("Waldkauz")
+    player.settings.setValue("export/xc_batch", True)
+    player.settings.setValue("xeno_canto_batch/recordist", "Erika Muster")
+
+    seen = {}
+
+    def accept_xc(self):
+        seen["report"] = self.report.toPlainText()
+        seen["recordist"] = self.recordist_edit.text()
+        return QDialog.Accepted
+
+    def accept_export(self):
+        seen["export_summary"] = self.summary_label.text()
+        seen["status_enabled"] = self.status_checkboxes[bp.STATUS_CONFIRMED].isEnabled()
+        return QDialog.Accepted
+
+    monkeypatch.setattr(bp.ExportDialog, "exec_", accept_export)
+    monkeypatch.setattr(bp.XcBatchDialog, "exec_", accept_xc)
+    monkeypatch.setattr(
+        bp.QFileDialog, "getExistingDirectory", staticmethod(lambda *args: str(target))
+    )
+    monkeypatch.setattr(bp.QMessageBox, "exec_", lambda self: 0)
+
+    player.export_dataset()
+    wait_until(lambda: player.copy_worker is None, timeout=30)
+
+    assert not seen["status_enabled"]
+    assert "bestätigten Erkennungen" in seen["export_summary"]
+    assert seen["recordist"] == "Erika Muster"
+    assert "Alle Pflichtangaben sind vorhanden." in seen["report"]
+
+    csv_files = glob.glob(str(target / "xeno-canto_batch_*.csv"))
+    zip_files = glob.glob(str(target / "xeno-canto_batch_*.zip"))
+    assert len(csv_files) == 1 and len(zip_files) == 1
+
+    table = pd.read_csv(csv_files[0], dtype=str, keep_default_na=False)
+    assert list(table.columns) == bp.XC_COLUMNS
+    assert 1 <= len(table) <= 2
+    assert set(table["genus"]) == {"Strix"} and set(table["species"]) == {"aluco"}
+    assert set(table["recordist name"]) == {"Erika Muster"}
+    assert table["recording date"].str.fullmatch(r"2026-0[23]-\d\d").all()
+    assert table["time of day"].str.fullmatch(r"\d\d:\d\d").all()
+    assert (table["elevation"] == "520").all()
+
+    names = zipfile.ZipFile(zip_files[0]).namelist()
+    assert sorted(names) == sorted(table["filename"])
+    for name in names:
+        assert os.path.isfile(target / bp.XC_AUDIO_FOLDER / name)
+
+
+def test_export_dialog_xc_mode_keeps_own_settings(bp, player, examples):
+    load_motte1(player, examples)
+    statuses = {bp.STATUS_CONFIRMED, bp.STATUS_UNCERTAIN}
+    dialog = bp.ExportDialog(
+        player.df, ["Waldkauz"], None, player, statuses=statuses,
+        excerpts=True, padding=1.0, xc_padding=6.0,
+    )
+    assert dialog.padding_spin.value() == 1.0
+
+    dialog.xc_checkbox.setChecked(True)
+    shown = {s for s, c in dialog.status_checkboxes.items() if c.isChecked()}
+    assert shown == {bp.STATUS_CONFIRMED}
+    assert dialog.padding_spin.value() == 6.0
+    assert dialog.ok_button.text() == "Weiter …"
+    # Gemerkt wird weiter die eigene Auswahl
+    assert dialog.statuses() == statuses and dialog.padding() == 1.0
+
+    dialog.padding_spin.setValue(8.0)
+    dialog.xc_checkbox.setChecked(False)
+    assert dialog.statuses() == statuses
+    assert dialog.padding_spin.value() == 1.0 and dialog.xc_padding() == 8.0

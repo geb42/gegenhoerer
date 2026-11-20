@@ -307,6 +307,14 @@ gemeinsamen Tabelle:
   WAV-Datei, von dort wird sie übernommen, z. B. `UTC+1`. Ohne Angabe am
   Gerät gilt UTC. Ist die Zeitzone falsch, verschieben sich alle Werte um
   die Differenz.
+- **Land, Ortsname, Höhe** braucht nur der
+  [Export als xeno-canto-Batch](#xeno-canto-batch). Das Land steht auf
+  Englisch da, z. B. `Germany`. **„Ort und Höhe abfragen“** holt alle drei
+  Angaben: Land und Ort von OpenStreetMap (Nominatim), die Höhe von
+  Open-Meteo. Dafür gehen die Koordinaten an diese beiden Dienste, und zwar
+  nur, wenn man auf den Knopf drückt. Danach die Werte prüfen. Wer einen
+  Standort verschiebt, behält diese Angaben und sollte sie danach neu
+  abfragen.
 
 Die Standorte werden je CSV in `<CSV-Name>.standorte.json` neben der CSV
 gespeichert, mit einem Eintrag je Recorder. Beim nächsten Öffnen sind sie
@@ -325,9 +333,12 @@ Das Format ist dasselbe wie bei der Datei neben der CSV:
 
 ```json
 {
-  "MOTTE1": {"lat": 48.137, "lon": 11.575, "timezone": "UTC+1"}
+  "MOTTE1": {"lat": 48.137, "lon": 11.575, "timezone": "UTC+1",
+             "country": "Germany", "place": "Isarauen, Bayern", "elevation": 520}
 }
 ```
+
+`country`, `place` und `elevation` sind optional.
 
 Mit Standort zeigt die Tabelle die Spalte **Sonne**: die Zeit zum näheren
 Sonnenereignis der Nacht, z. B. `SU +1:07` (1 h 7 min nach
@@ -505,6 +516,89 @@ wie das Diagramm, die Einstellungen werden gespeichert:
   exportierten Recorder kommen in eine Standortdatei daneben. Der
   exportierte Datensatz zeigt beim Öffnen also gleich die Sonnenwerte.
 
+### xeno-canto-Batch
+
+Wer viele bestätigte Aufnahmen mit [xeno-canto](https://xeno-canto.org)
+teilen will, kann sie als Batch vorbereiten
+([Artikel bei xeno-canto](https://xeno-canto.org/article/297)). Selbst
+hochladen kann man einen Batch nicht: Die CSV geht per Mail an
+`contact@xeno-canto.org`, die Aufnahmen gehen als ZIP über einen Dienst wie
+WeTransfer oder Dropbox. Die Admins prüfen die Metadaten und melden sich,
+wenn etwas nicht passt. Den ersten Batch sollte man klein halten (bis etwa
+100 Aufnahmen).
+
+Im Export-Dialog **„Als xeno-canto-Batch“** anhaken:
+
+- Exportiert werden **nur bestätigte Erkennungen**, mit „Korrigierte Art
+  übernehmen“ auch „falsch“ mit korrigierter Art. Die Auswahl der
+  Prüfstatus ist dabei gesperrt.
+- Je Erkennung entsteht ein **Ausschnitt** mit Vor- und Nachlauf
+  (Standard ± 5 s, getrennt von den normalen Ausschnitten gespeichert).
+  Erkennungen derselben Art in derselben Datei, deren Ausschnitte sich
+  überschneiden, werden **zu einem Ausschnitt zusammengefasst**. So
+  entstehen nicht viele fast gleiche Aufnahmen eines Vogels, der
+  durchgehend ruft.
+- „🏆 Je Art“ und der Confidence-Bereich gelten wie beim normalen Export.
+
+„Weiter …“ öffnet einen zweiten Dialog für die Angaben, die für alle
+Aufnahmen gleich sind (sie werden gespeichert): **Aufnehmer**, **Lizenz**
+(die Creative-Commons-Lizenzen der Vorlage), **Gerät** (Standard
+`AudioMoth`), **Mikrofon**, **Qualität** A–E (Standard C, weil automatische
+Aufnahmen leicht zu gut bewertet werden) und **Uhrzeit in** (Standard
+MEZ/MESZ). Die Uhrzeit der Dateinamen wird mit der Zeitzone aus
+„Standort …“ in Ortszeit umgerechnet, wahlweise mit EU-Sommerzeit.
+
+Darunter stehen die Arten mit der Zahl der Aufnahmen und alles, was noch
+fehlt: Aufnehmer, Standort, Land, Ortsname, Höhe, Uhrzeit. Fehlende
+Angaben bleiben in der CSV leer und lassen sich dort nachtragen.
+**„Artnamen bei xeno-canto prüfen“** fragt je Art ab, wie viele Aufnahmen
+xeno-canto dazu hat (dafür braucht es den [API-Schlüssel](#api-schlüssel)).
+Keine einzige Aufnahme heißt meist, dass BirdNET die Art anders benennt als
+xeno-canto, z. B. mit einer anderen Gattung. Dann den Namen in der CSV
+anpassen.
+
+Im Zielordner landen:
+
+- `xeno-canto_batch_JJJJMMTT_HHMMSS.csv` mit den 29 Spalten der Vorlage, in
+  derselben Reihenfolge, UTF-8.
+- `xeno-canto_batch_JJJJMMTT_HHMMSS.zip` mit den Ausschnitten, ohne Ordner.
+- `audio/` mit denselben Ausschnitten, zum Anhören.
+
+Die Ausschnitte heißen nach dem wissenschaftlichen Namen, z. B.
+`Strix_aluco_01_20260227_190130.wav`. Die Nummer gibt den Rang innerhalb
+der Art an (01 = höchste Confidence), dahinter steht der Beginn wie in
+AudioMoth-Dateinamen. Abtastrate und Bittiefe bleiben wie im Original;
+WAV nimmt xeno-canto an.
+
+So werden die Spalten gefüllt:
+
+| Spalte                          | Wert                                                        |
+|---------------------------------|-------------------------------------------------------------|
+| filename                        | Name des Ausschnitts                                        |
+| latitude, longitude             | Standort des Recorders                                      |
+| country, location name, elevation | Land, Ortsname, Höhe aus „Standort …“                     |
+| recording date, time of day     | Beginn des Ausschnitts in Ortszeit (`JJJJ-MM-TT`, `hh:mm`); ohne AudioMoth-Namen leer bzw. `??:??` |
+| license, recordist name, recording device, microphone, quality | aus dem Dialog               |
+| type                            | `single species`                                            |
+| automatic recording             | `yes`                                                       |
+| genus, species, subspecies      | wissenschaftlicher Name; bei korrigierter Art über die CSV und `artnamen_de.csv` |
+| animal seen?, playback used?    | `no`                                                        |
+| recording method                | `field recording`                                           |
+| background species              | andere bestätigte Arten, die sich mit dem Ausschnitt überschneiden |
+| remarks                         | auf Wunsch „Automatic recording, identified with BirdNET (confidence 0.92, 3 detections), verified by listening and spectrogram.“, dazu die Notizen |
+| sex(es), life stage(s), sound type(s), collection date, temperature, collection specimen reference | leer |
+
+Die Qualität gilt zunächst für alle Aufnahmen. Bessere Werte je Aufnahme
+liefert z. B. das Werkzeug „wSNR batch“ aus
+[Artikel 275](https://xeno-canto.org/article/275). Seine Liste lässt sich
+in die Spalte `quality` der CSV einfügen. Rufart, Geschlecht und
+Lebensstadium kann man ebenfalls in der CSV nachtragen. Die erlaubten Werte
+stehen in der Vorlage von xeno-canto.
+
+BirdNET-Klassen ohne Art (Motor, Sirene, …) und korrigierte Arten, deren
+wissenschaftlicher Name sich nicht finden lässt, werden nicht exportiert.
+Beide Dialoge zeigen sie an.
+
 ## Spektrogramm
 
 Unter der Tabelle zeigt der Player das Spektrogramm der gewählten Erkennung:
@@ -668,6 +762,7 @@ Abhängigkeiten laufen von oben nach unten (keine Zyklen).
 | `reference.py`          | Referenzrufe von xeno-canto, Dialog für den API-Schlüssel     |
 | `spectrogram_widget.py` | Spektrogramm mit Referenz und Overlay unter der Tabelle       |
 | `export.py`             | Datensatz-Export                                              |
+| `xc_batch.py`           | Export als xeno-canto-Batch: Ausschnitte, CSV nach Vorlage, Dialog |
 | `chart.py`              | Diagramm-Einstellungen und Diagrammfenster                    |
 | `summary_window.py`     | Dialog Artenliste, Fenster Artenübersicht                     |
 | `location_dialog.py`    | Karte (OpenStreetMap) und Standortdialog                      |
