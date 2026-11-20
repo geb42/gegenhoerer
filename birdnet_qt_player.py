@@ -47,6 +47,7 @@ from PyQt5.QtWidgets import (
     QDialog,
     QDialogButtonBox,
     QDoubleSpinBox,
+    QSpinBox,
     QFileDialog,
     QFormLayout,
     QGroupBox,
@@ -3736,14 +3737,36 @@ def safe_folder_name(name):
     return name or "Unbekannt"
 
 
+def best_per_species(mask, names, confidence, top_n):
+    """
+    Von den Erkennungen in mask je Art nur die top_n mit der höchsten
+    Confidence behalten (0 = alle). Bei gleicher Confidence gewinnt die
+    frühere Zeile – wie beim Filter „🏆 je Art“ in der Tabelle.
+    """
+
+    if not top_n:
+        return mask
+
+    selected = pd.DataFrame({
+        "name": names[mask],
+        "confidence": confidence[mask].fillna(-np.inf),
+    })
+    selected = selected.sort_values("confidence", ascending=False, kind="stable")
+    keep = selected.groupby("name", sort=False).head(int(top_n)).index
+
+    return mask & mask.index.isin(keep)
+
+
 def export_selection(
-    dataframe, species, min_confidence, statuses=None, use_corrected=False
+    dataframe, species, min_confidence, statuses=None, use_corrected=False,
+    top_n=0,
 ):
     """
     Erkennungen für den Datensatz-Export – nach denselben Regeln wie das
     Diagramm (siehe effective_detections und review_mask).
 
     statuses: Prüfstatus, die exportiert werden (None = alle).
+    top_n: nur die besten N Erkennungen je Art (0 = alle).
     Rückgabe: (Maske, Art je Erkennung).
     """
 
@@ -3758,12 +3781,14 @@ def export_selection(
         & (dataframe["File"].astype(str) != "")
     )
 
+    mask = best_per_species(mask, names, dataframe["Confidence"], top_n)
+
     return mask, names
 
 
 def build_export_plan(
     dataframe, species, min_confidence, per_species_folders,
-    statuses=None, use_corrected=False,
+    statuses=None, use_corrected=False, top_n=0,
 ):
     """
     Ermittelt, welche Erkennungen exportiert werden und wohin jede
@@ -3777,7 +3802,7 @@ def build_export_plan(
     """
 
     mask, names = export_selection(
-        dataframe, species, min_confidence, statuses, use_corrected
+        dataframe, species, min_confidence, statuses, use_corrected, top_n
     )
 
     subset = pd.DataFrame({
@@ -3829,7 +3854,142 @@ def build_export_plan(
     return subset.index, copies, targets
 
 
-def write_export_csv(raw_df, df, rows, targets, csv_path, locations=None):
+def excerpt_file_name(species, rank, source, start, counter=1):
+    """
+    Name eines Ausschnitts: Art, Rang innerhalb der Art (01 = höchste
+    Confidence) und – bei AudioMoth-Dateien – die Uhrzeit des
+    Ausschnittbeginns im AudioMoth-Format, z. B.
+    „Waldkauz_01_20260227_013012.wav“. So stimmen Rufzeit und Sonnenbezug,
+    wenn der Export wieder geöffnet wird. Sonst Originalname und Beginn:
+    „Waldkauz_01_aufnahme_12.0s.wav“.
+    """
+
+    species = safe_folder_name(species).replace(" ", "_")
+    prefix = f"{species}_{rank:02d}" + (f"_{counter}" if counter > 1 else "")
+    file_start = extract_audiomoth_datetime(source)
+
+    if file_start is not None:
+        begin = file_start + timedelta(seconds=start)
+        return f"{prefix}_{begin:%Y%m%d_%H%M%S}.wav"
+
+    stem = safe_folder_name(os.path.splitext(os.path.basename(source))[0])
+    return f"{prefix}_{stem}_{start:.1f}s.wav"
+
+
+def build_excerpt_plan(
+    dataframe, species, min_confidence, per_species_folders,
+    statuses=None, use_corrected=False, top_n=0, padding=1.0,
+):
+    """
+    Wie build_export_plan, aber je Erkennung ein eigener WAV-Ausschnitt
+    (Erkennung ± padding Sekunden) statt der ganzen Aufnahme – z. B. als
+    Referenzaufnahmen für eine Rufdatenbank.
+
+    Rückgabe:
+        rows    – Index der exportierten Zeilen
+        copies  – Liste von (Quelle, relativer Zielpfad, Start, Ende)
+        targets – Series: Zeilenindex -> relativer Zielpfad
+        starts  – Series: Zeilenindex -> Beginn des Ausschnitts im Original (s)
+    """
+
+    mask, names = export_selection(
+        dataframe, species, min_confidence, statuses, use_corrected, top_n
+    )
+
+    subset = pd.DataFrame({
+        "File": dataframe.loc[mask, "File"],
+        "name": names[mask],
+        "start": dataframe.loc[mask, "Start (s)"].fillna(0.0),
+        "end": dataframe.loc[mask, "End (s)"],
+        "confidence": dataframe.loc[mask, "Confidence"].fillna(-np.inf),
+    })
+
+    # Je Art nach Confidence, die beste zuerst (Rang im Dateinamen)
+    subset["key"] = subset["name"].map(german_sort_key)
+    subset = subset.sort_values(
+        ["key", "confidence"], ascending=[True, False], kind="stable"
+    )
+
+    copies = []
+    used_names = set()
+    targets = {}
+    starts = {}
+    ranks = {}
+
+    for row, item in subset.iterrows():
+
+        rank = ranks[item["name"]] = ranks.get(item["name"], 0) + 1
+        start = max(0.0, float(item["start"]) - padding)
+
+        # Bei AudioMoth-Namen auf volle Sekunden, damit die Uhrzeit im
+        # Namen des Ausschnitts genau stimmt
+        if extract_audiomoth_datetime(item["File"]) is not None:
+            start = float(math.floor(start))
+        end = float(item["end"]) if not pd.isna(item["end"]) else float(item["start"]) + 3.0
+        end += padding
+
+        folder = safe_folder_name(item["name"]) if per_species_folders else ""
+        counter = 1
+        candidate = os.path.join(
+            folder, excerpt_file_name(item["name"], rank, item["File"], start)
+        )
+
+        while candidate.lower() in used_names:
+            counter += 1
+            candidate = os.path.join(
+                folder, excerpt_file_name(item["name"], rank, item["File"], start, counter)
+            )
+
+        used_names.add(candidate.lower())
+        copies.append((item["File"], candidate, start, end))
+        targets[row] = candidate
+        starts[row] = start
+
+    index = subset.index
+    return (
+        index,
+        copies,
+        pd.Series([targets[r] for r in index], index=index, dtype=object),
+        pd.Series([starts[r] for r in index], index=index, dtype=float),
+    )
+
+
+def write_wav_excerpt(source, target, start, end):
+    """
+    Bereich start … end (Sekunden) einer PCM-WAV-Datei als neue WAV-Datei
+    schreiben – Abtastrate, Bittiefe und Kanäle bleiben wie im Original.
+    """
+
+    with wave.open(source, "rb") as wav:
+
+        rate = wav.getframerate()
+        total = wav.getnframes()
+
+        first = min(max(0, int(round(start * rate))), total)
+        last = min(max(first, int(math.ceil(end * rate))), total)
+
+        if last <= first:
+            raise ValueError("Ausschnitt liegt hinter dem Dateiende")
+
+        wav.setpos(first)
+        data = wav.readframes(last - first)
+
+        params = (wav.getnchannels(), wav.getsampwidth(), rate)
+
+    temporary = target + ".tmp"
+
+    with wave.open(temporary, "wb") as out:
+        out.setnchannels(params[0])
+        out.setsampwidth(params[1])
+        out.setframerate(params[2])
+        out.writeframes(data)
+
+    os.replace(temporary, target)
+
+
+def write_export_csv(
+    raw_df, df, rows, targets, csv_path, locations=None, excerpt_starts=None,
+):
     """
     CSV der exportierten Erkennungen schreiben, Dateipfade relativ zum
     Zielordner. Die Prüfungen dieser Erkennungen kommen in eine eigene
@@ -3840,11 +4000,46 @@ def write_export_csv(raw_df, df, rows, targets, csv_path, locations=None):
     keine Recorder-Ordner mehr); mit locations kommt eine Standortdatei
     für die exportierten Recorder dazu.
 
+    Mit excerpt_starts (Ausschnitt-Export) zeigen Start/Ende auf den
+    Ausschnitt; Originaldatei und -zeit, Rufzeit und Koordinaten kommen
+    als eigene Spalten dazu (Angaben für eine Rufdatenbank).
+
     Rückgabe: Pfad der Prüfdatei oder None, wenn nichts geprüft war.
     """
 
     export_df = raw_df.loc[rows].copy()
     export_df["File"] = targets.loc[rows].values
+    review_df = df.loc[rows]
+
+    if excerpt_starts is not None:
+        offset = excerpt_starts.loc[rows].to_numpy()
+        review_df = review_df.copy()
+
+        for column in ("Start (s)", "End (s)"):
+            review_df[column] = (df.loc[rows, column].to_numpy() - offset).round(3)
+            export_df[column] = review_df[column].values
+
+        export_df["Originaldatei"] = df.loc[rows, "File"].values
+        export_df["Original Start (s)"] = df.loc[rows, "Start (s)"].values
+        export_df["Ausschnitt ab (s)"] = offset.round(3)
+
+        if "File datetime" in df.columns:
+            times = detection_times(df.loc[rows])
+            export_df["Rufzeit"] = (
+                times.dt.strftime("%Y-%m-%d %H:%M:%S").fillna("").values
+            )
+
+        for column in (CORRECTED_COLUMN, REVIEW_COLUMN, NOTE_COLUMN):
+            export_df[column] = df.loc[rows, column].values
+
+        if RECORDER_COLUMN in df.columns and locations:
+            recorders = df.loc[rows, RECORDER_COLUMN]
+            export_df["Breite"] = recorders.map(
+                lambda r: locations.get(r, {}).get("lat", "")
+            ).values
+            export_df["Länge"] = recorders.map(
+                lambda r: locations.get(r, {}).get("lon", "")
+            ).values
 
     # Sonnenbezug (wenn ein Standort festgelegt ist): Text und Minuten
     if SUN_COLUMN in df.columns and (df.loc[rows, SUN_COLUMN] != "").any():
@@ -3864,7 +4059,7 @@ def write_export_csv(raw_df, df, rows, targets, csv_path, locations=None):
 
     export_df.to_csv(csv_path, index=False)
 
-    table = build_review_table(df.loc[rows], list(targets.loc[rows]))
+    table = build_review_table(review_df, list(targets.loc[rows]))
 
     if table.empty:
         return None
@@ -3880,6 +4075,7 @@ class ExportDialog(SpeciesSelectionDialog):
     def __init__(
         self, dataframe, species, checked, parent=None,
         statuses=DEFAULT_STATUSES, use_corrected=True,
+        top_n=0, excerpts=False, padding=1.0,
     ):
         super().__init__(
             species,
@@ -3932,6 +4128,54 @@ class ExportDialog(SpeciesSelectionDialog):
         confidence_layout.addStretch()
         self.extra_layout.addLayout(confidence_layout)
 
+        # Nur die besten N je Art (wie „🏆 je Art“ in der Tabelle)
+        top_layout = QHBoxLayout()
+        top_layout.addWidget(QLabel("🏆 Je Art:"))
+
+        self.top_spin = QSpinBox()
+        self.top_spin.setRange(0, 999)
+        self.top_spin.setSpecialValueText("alle")
+        self.top_spin.setValue(int(top_n or 0))
+        self.top_spin.setToolTip(
+            "Nur die Erkennungen mit der höchsten Confidence je Art exportieren\n"
+            "(nach Prüfung und Mindest-Confidence) – z. B. die besten 3\n"
+            "bestätigten Rufe je Art als Referenzen. 0 = alle."
+        )
+        self.top_spin.valueChanged.connect(self.update_summary)
+        top_layout.addWidget(self.top_spin)
+        top_layout.addWidget(QLabel("beste Erkennungen"))
+        top_layout.addStretch()
+        self.extra_layout.addLayout(top_layout)
+
+        # Ausschnitte statt ganzer Aufnahmen
+        excerpt_layout = QHBoxLayout()
+
+        self.excerpt_checkbox = QCheckBox("Nur Ausschnitte als eigene WAVs, ±")
+        self.excerpt_checkbox.setToolTip(
+            "Je Erkennung eine kurze WAV-Datei (Erkennung plus Vor- und\n"
+            "Nachlauf) statt der ganzen Aufnahme – etwa als Referenzrufe\n"
+            "für eine Datenbank. Name: Art_Rang_Originaldatei_Beginn.wav,\n"
+            "Rang 01 = höchste Confidence der Art. Die CSV nennt dazu\n"
+            "Originaldatei, Rufzeit, Recorder und Koordinaten."
+        )
+        self.excerpt_checkbox.setChecked(bool(excerpts))
+        self.excerpt_checkbox.toggled.connect(self.update_summary)
+        excerpt_layout.addWidget(self.excerpt_checkbox)
+
+        self.padding_spin = QDoubleSpinBox()
+        self.padding_spin.setRange(0.0, 30.0)
+        self.padding_spin.setSingleStep(0.5)
+        self.padding_spin.setDecimals(1)
+        self.padding_spin.setSuffix(" s")
+        self.padding_spin.setValue(float(padding))
+        self.padding_spin.setToolTip("Vor- und Nachlauf um die Erkennung")
+        self.padding_spin.valueChanged.connect(self.update_summary)
+        self.excerpt_checkbox.toggled.connect(self.padding_spin.setEnabled)
+        self.padding_spin.setEnabled(bool(excerpts))
+        excerpt_layout.addWidget(self.padding_spin)
+        excerpt_layout.addStretch()
+        self.extra_layout.addLayout(excerpt_layout)
+
         self.per_species_checkbox = QCheckBox("Unterordner pro Art anlegen")
         self.extra_layout.addWidget(self.per_species_checkbox)
 
@@ -3953,6 +4197,15 @@ class ExportDialog(SpeciesSelectionDialog):
 
     def min_confidence(self):
         return self.confidence_spin.value()
+
+    def top_n(self):
+        return self.top_spin.value()
+
+    def excerpts(self):
+        return self.excerpt_checkbox.isChecked()
+
+    def padding(self):
+        return self.padding_spin.value()
 
     def statuses(self):
         return {
@@ -3977,18 +4230,29 @@ class ExportDialog(SpeciesSelectionDialog):
             self.min_confidence(),
             self.statuses(),
             self.use_corrected(),
+            self.top_n(),
         )
 
         subset = df.loc[mask, "File"]
 
         files = subset.unique()
-        size = sum(os.path.getsize(f) for f in files if os.path.isfile(f))
         missing = sum(1 for f in files if not os.path.isfile(f))
 
-        text = (
-            f"{len(subset)} Erkennungen in {len(files)} Dateien "
-            f"({format_size(size)})"
-        )
+        if self.excerpts():
+            seconds = (
+                (df.loc[mask, "End (s)"] - df.loc[mask, "Start (s)"]).fillna(3.0)
+                + 2 * self.padding()
+            ).sum()
+            text = (
+                f"{len(subset)} Ausschnitte aus {len(files)} Dateien "
+                f"(zusammen etwa {de_number(seconds / 60, 1)} min)"
+            )
+        else:
+            size = sum(os.path.getsize(f) for f in files if os.path.isfile(f))
+            text = (
+                f"{len(subset)} Erkennungen in {len(files)} Dateien "
+                f"({format_size(size)})"
+            )
 
         if missing:
             text += f"\n⚠ {missing} Dateien nicht gefunden"
@@ -4031,7 +4295,10 @@ class CopyWorker(QThread):
         skipped = 0
         errors = []
 
-        for i, (source, relative_target) in enumerate(self.copies):
+        for i, item in enumerate(self.copies):
+
+            source, relative_target = item[:2]
+            excerpt = item[2:] if len(item) == 4 else None
 
             if self._cancelled:
                 break
@@ -4043,6 +4310,13 @@ class CopyWorker(QThread):
 
                 if not os.path.isfile(source):
                     raise FileNotFoundError("Datei nicht gefunden")
+
+                # Ausschnitt (Quelle, Ziel, Start, Ende): nur diesen Bereich
+                if excerpt is not None:
+                    os.makedirs(os.path.dirname(target), exist_ok=True)
+                    write_wav_excerpt(source, target, *excerpt)
+                    copied += 1
+                    continue
 
                 # Bereits vorhandene, identische Datei nicht erneut kopieren
                 if (
@@ -8988,6 +9262,10 @@ class BirdNETPlayer(QMainWindow):
                 self.settings.value("export/statuses", "", type=str)
             ) or DEFAULT_STATUSES,
             use_corrected=self.settings.value("export/use_corrected", True, type=bool),
+            # „🏆 je Art“ aus der Tabelle übernehmen
+            top_n=self.proxy_model.top_n(),
+            excerpts=self.settings.value("export/excerpts", False, type=bool),
+            padding=self.settings.value("export/padding", 1.0, type=float),
         )
 
         if dialog.exec_() != QDialog.Accepted:
@@ -8995,18 +9273,34 @@ class BirdNETPlayer(QMainWindow):
 
         self.settings.setValue("export/statuses", statuses_to_text(dialog.statuses()))
         self.settings.setValue("export/use_corrected", dialog.use_corrected())
+        self.settings.setValue("export/excerpts", dialog.excerpts())
+        self.settings.setValue("export/padding", dialog.padding())
 
         selected_species = dialog.selected_species()
         per_species = dialog.per_species_folders()
+        excerpt_starts = None
 
-        rows, copies, targets = build_export_plan(
-            self.df,
-            selected_species,
-            dialog.min_confidence(),
-            per_species,
-            dialog.statuses(),
-            dialog.use_corrected(),
-        )
+        if dialog.excerpts():
+            rows, copies, targets, excerpt_starts = build_excerpt_plan(
+                self.df,
+                selected_species,
+                dialog.min_confidence(),
+                per_species,
+                dialog.statuses(),
+                dialog.use_corrected(),
+                dialog.top_n(),
+                dialog.padding(),
+            )
+        else:
+            rows, copies, targets = build_export_plan(
+                self.df,
+                selected_species,
+                dialog.min_confidence(),
+                per_species,
+                dialog.statuses(),
+                dialog.use_corrected(),
+                dialog.top_n(),
+            )
 
         if not copies:
             QMessageBox.information(
@@ -9025,9 +9319,9 @@ class BirdNETPlayer(QMainWindow):
 
         # Nicht in einen Ordner kopieren, aus dem die Originale stammen
         target_abs = os.path.abspath(target_directory)
-        sources = {os.path.abspath(os.path.dirname(src)) for src, _ in copies}
+        sources = {os.path.abspath(os.path.dirname(item[0])) for item in copies}
 
-        if not per_species and target_abs in sources:
+        if not per_species and excerpt_starts is None and target_abs in sources:
             QMessageBox.warning(
                 self,
                 "Exportieren",
@@ -9037,8 +9331,8 @@ class BirdNETPlayer(QMainWindow):
             return
 
         # Speicherplatz prüfen
-        needed = sum(
-            os.path.getsize(src) for src, _ in copies if os.path.isfile(src)
+        needed = 0 if excerpt_starts is not None else sum(
+            os.path.getsize(item[0]) for item in copies if os.path.isfile(item[0])
         )
 
         try:
@@ -9060,12 +9354,15 @@ class BirdNETPlayer(QMainWindow):
 
         if dialog.write_csv():
 
-            csv_name = self.export_csv_name(selected_species)
+            csv_name = self.export_csv_name(
+                selected_species, "Referenzen" if excerpt_starts is not None else "Export"
+            )
             csv_written = os.path.join(target_directory, csv_name)
 
             try:
                 review_written = write_export_csv(
-                    self.raw_df, self.df, rows, targets, csv_written, self.locations
+                    self.raw_df, self.df, rows, targets, csv_written, self.locations,
+                    excerpt_starts,
                 )
             except Exception as e:
                 QMessageBox.critical(
@@ -9080,7 +9377,7 @@ class BirdNETPlayer(QMainWindow):
         )
 
     @staticmethod
-    def export_csv_name(species):
+    def export_csv_name(species, kind="Export"):
 
         if len(species) == 1:
             label = safe_folder_name(species[0]).replace(" ", "_")
@@ -9088,7 +9385,7 @@ class BirdNETPlayer(QMainWindow):
             label = f"{len(species)}_Arten"
 
         stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        return f"BirdNET_Export_{label}_{stamp}.csv"
+        return f"BirdNET_{kind}_{label}_{stamp}.csv"
 
     def start_copy(
         self, copies, target_directory, detection_count, csv_written,
@@ -9119,9 +9416,11 @@ class BirdNETPlayer(QMainWindow):
             worker.deleteLater()
             self.copy_worker = None
 
+            excerpts = bool(copies) and len(copies[0]) == 4
             lines = [
-                f"{detection_count} Erkennungen, {len(copies)} Dateien",
-                f"Kopiert: {copied}",
+                f"{detection_count} Erkennungen, {len(copies)} "
+                + ("Ausschnitte" if excerpts else "Dateien"),
+                ("Geschrieben" if excerpts else "Kopiert") + f": {copied}",
             ]
 
             if skipped:

@@ -341,6 +341,22 @@ wie das Diagramm, die Einstellungen werden gespeichert:
   korrigierter Art gilt dabei als bestätigt. Die Artenliste enthält deshalb
   auch die korrigierten Arten.
 - **Mindest-Confidence** – gilt nicht für bestätigte Erkennungen.
+- **🏆 Je Art … beste Erkennungen** – nur die N Erkennungen mit der höchsten
+  Confidence je Art (nach Prüfung und Mindest-Confidence), „alle“ = ohne
+  Begrenzung. Vorbelegt mit der Einstellung „🏆 je Art“ der Tabelle.
+- **Nur Ausschnitte als eigene WAVs, ± … s** – statt der ganzen Aufnahme je
+  Erkennung eine kurze WAV-Datei: die Erkennung plus Vor- und Nachlauf
+  (Standard ± 1 s), Abtastrate und Bittiefe wie im Original. Gedacht für
+  Referenzrufe, etwa für eine eigene Rufsammlung oder eine Datenbank.
+  Name: Art, Rang (01 = höchste Confidence der Art) und bei
+  AudioMoth-Dateien die Uhrzeit des Ausschnittbeginns, z. B.
+  `Waldkauz_01_20260227_013012.wav` – der Ausschnitt lässt sich also wie
+  eine AudioMoth-Datei wieder öffnen, Rufzeit und Sonnenbezug stimmen.
+  Die CSV (`BirdNET_Referenzen_….csv`) zeigt mit Start/Ende auf den
+  Ausschnitt und enthält zusätzlich `Originaldatei`, `Original Start (s)`,
+  `Ausschnitt ab (s)`, `Rufzeit`, Prüfung, korrigierte Art, Notiz und mit
+  Standort `Breite`/`Länge`. Typisch: Prüfung nur „✔ bestätigt“, beste 3,
+  Ausschnitte, Unterordner pro Art.
 - **Unterordner pro Art** – sonst landen alle Dateien in einem Ordner.
 - **CSV mit ablegen** – eine BirdNET-CSV der exportierten Erkennungen mit
   Pfaden relativ zum Zielordner. Die Prüfungen dieser Erkennungen kommen in

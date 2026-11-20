@@ -843,3 +843,61 @@ def test_best_per_species_filter(bp, player, examples):
 
     player.top_filter.setCurrentIndex(player.top_filter.findData(0))
     assert proxy.rowCount() == len(df)
+
+
+def test_export_best_excerpts_as_references(bp, player, examples, tmp_path, monkeypatch):
+    import wave
+
+    load_motte1(player, examples)
+    waldkauz = rows_with_wav(bp, player, "Waldkauz")
+    best = max(waldkauz, key=lambda r: player.df.at[r, "Confidence"])
+    player.df.at[best, bp.REVIEW_COLUMN] = bp.STATUS_CONFIRMED
+
+    target = tmp_path / "ref"
+    target.mkdir()
+
+    player.filter_edit.setText("Waldkauz")
+    player.top_filter.setCurrentIndex(player.top_filter.findData(1))
+
+    def accept(dialog):
+        assert dialog.top_n() == 1   # aus „🏆 je Art“ übernommen
+        dialog.status_checkboxes[bp.STATUS_NONE].setChecked(False)
+        dialog.status_checkboxes[bp.STATUS_UNCERTAIN].setChecked(False)
+        dialog.excerpt_checkbox.setChecked(True)
+        dialog.padding_spin.setValue(1.0)
+        assert "1 Ausschnitte" in dialog.summary_label.text()
+        return QDialog.Accepted
+
+    monkeypatch.setattr(bp.ExportDialog, "exec_", accept)
+    monkeypatch.setattr(
+        bp.QFileDialog, "getExistingDirectory", staticmethod(lambda *args: str(target))
+    )
+    monkeypatch.setattr(bp.QMessageBox, "exec_", lambda self: 0)
+
+    player.export_dataset()
+    wait_until(lambda: player.copy_worker is None, timeout=30)
+
+    wavs = glob.glob(str(target / "*.wav"))
+    assert len(wavs) == 1
+    assert os.path.basename(wavs[0]).startswith("Waldkauz_01_")
+
+    length = player.df.at[best, "End (s)"] - player.df.at[best, "Start (s)"]
+    with wave.open(wavs[0], "rb") as wav:
+        assert abs(wav.getnframes() / wav.getframerate() - (length + 2.0)) < 0.01
+
+    csv_files = [
+        f for f in glob.glob(str(target / "BirdNET_Referenzen_Waldkauz_*.csv"))
+        if not f.endswith(bp.REVIEW_FILE_SUFFIX)
+    ]
+    assert len(csv_files) == 1
+
+    exported = pd.read_csv(csv_files[0])
+    assert exported["Rufzeit"].notna().all()
+
+    rufzeit = bp.detection_times(player.df.loc[[best]]).iloc[0]
+    assert exported.at[0, "Rufzeit"] == f"{rufzeit:%Y-%m-%d %H:%M:%S}"
+
+    # Ausschnitt öffnen: Prüfung kommt mit, Rufzeit bleibt gleich
+    player.load_csv(csv_files[0])
+    assert player.df[bp.REVIEW_COLUMN].tolist() == [bp.STATUS_CONFIRMED]
+    assert bp.detection_times(player.df).iloc[0] == rufzeit
