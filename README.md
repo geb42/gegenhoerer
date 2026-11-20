@@ -141,6 +141,13 @@ Erkennung“). Im Normalfall reicht also eine Taste pro Erkennung.
 - Der Filter **Prüfung** zeigt z. B. nur ungeprüfte Erkennungen. Der
   Artfilter durchsucht BirdNET-Art und korrigierte Art.
 - Die Spalte „Prüfung“ lässt sich sortieren: ungeprüft – bestätigt – unsicher – falsch.
+- **„🏆 je Art“** zeigt je Art nur die besten 1, 3, 5 oder 10 Erkennungen
+  (höchste Confidence), nach Art sortiert, die beste zuerst. So lassen sich
+  schnell die deutlichsten Rufe jeder Art anhören – etwa um gute Aufnahmen als
+  Referenz zu finden oder um zu prüfen, ob eine Art überhaupt sicher dabei
+  ist. Der Filter wirkt auf die Erkennungen, die Art- und Prüffilter
+  durchlassen: „✔ Bestätigt“ + „beste 3“ ergibt die drei besten bestätigten
+  Rufe je Art. Mit korrigierter Art zählt die Erkennung für die korrigierte Art.
 - **„Alle angezeigten ungeprüften …“** bewertet alle ungeprüften
   Erkennungen, die gerade angezeigt werden, auf einmal: als falsch, unsicher
   oder bestätigt. Vorher fragt der Player nach und nennt Anzahl und Arten.

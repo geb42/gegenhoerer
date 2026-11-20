@@ -1517,6 +1517,10 @@ class DetectionFilterProxyModel(QSortFilterProxyModel):
     """
     Filtert nach Artname (BirdNET-Art oder korrigierte Art, Teilstring,
     ohne Groß-/Kleinschreibung) und nach Prüfstatus.
+
+    Optional nur die besten N Erkennungen je Art (höchste Confidence) –
+    unter den Zeilen, die die übrigen Filter durchlassen. Als Art zählt
+    die korrigierte Art, falls eingetragen, sonst die BirdNET-Art.
     """
 
     def __init__(self, parent=None):
@@ -1527,31 +1531,115 @@ class DetectionFilterProxyModel(QSortFilterProxyModel):
         self._review_status = None  # None = alle
         self._review_column = None
         self._flagged_only = False
+        self._confidence_column = None
+        self._top_n = 0             # 0 = alle
+        self._top_rows = None       # Zwischenspeicher: Zeilen unter den besten N
 
-    def set_columns(self, species_columns, review_column):
+    def set_columns(self, species_columns, review_column, confidence_column=None):
         self._species_columns = list(species_columns)
         self._review_column = review_column
-        self.invalidateFilter()
+        self._confidence_column = confidence_column
+        self._refilter()
 
     def set_species_text(self, text):
         self._species_text = text.strip().casefold()
-        self.invalidateFilter()
+        self._refilter()
 
     def set_review_status(self, status):
         self._review_status = status
-        self.invalidateFilter()
+        self._refilter()
 
     def set_flagged_only(self, flagged_only):
         """Nur Erkennungen von Arten, die nicht auf der Artenliste stehen."""
         self._flagged_only = bool(flagged_only)
+        self._refilter()
+
+    def set_top_n(self, count):
+        """Nur die count besten Erkennungen je Art zeigen (0 = alle)."""
+        self._top_n = max(0, int(count or 0))
+        self._refilter()
+
+    def top_n(self):
+        return self._top_n
+
+    def setSourceModel(self, model):
+        old = self.sourceModel()
+
+        if old is not None:
+            try:
+                old.dataChanged.disconnect(self._source_changed)
+            except TypeError:
+                pass
+
+        self._top_rows = None
+        super().setSourceModel(model)
+
+        if model is not None:
+            model.dataChanged.connect(self._source_changed)
+
+    def _refilter(self):
+        self._top_rows = None
         self.invalidateFilter()
 
-    def filterAcceptsRow(self, source_row, source_parent):
+    def _source_changed(self, *_args):
+        """
+        Prüfung oder korrigierte Art geändert: Die besten N können sich
+        verschieben (andere Art, Prüffilter) – nur dann neu filtern.
+        """
+
+        if not self._top_n or self._top_rows is None:
+            return
+
+        top_rows = self._compute_top_rows()
+
+        if top_rows != self._top_rows:
+            self._top_rows = top_rows
+            self.invalidateFilter()
+
+    def species_of(self, source_row):
+        """Art einer Zeile: korrigierte Art, sonst BirdNET-Art."""
 
         model = self.sourceModel()
 
-        if model is None:
-            return True
+        for column in reversed(self._species_columns):
+            value = model.raw_value(source_row, column)
+            if not is_missing(value) and str(value).strip():
+                return str(value)
+
+        return ""
+
+    def confidence_of(self, source_row):
+        if self._confidence_column is None:
+            return 0.0
+
+        value = self.sourceModel().raw_value(source_row, self._confidence_column)
+
+        try:
+            value = float(value)
+        except (TypeError, ValueError):
+            return float("-inf")
+
+        return float("-inf") if np.isnan(value) else value
+
+    def _compute_top_rows(self):
+        model = self.sourceModel()
+        best = {}
+
+        for row in range(model.rowCount()):
+            if self._base_accepts(row):
+                best.setdefault(self.species_of(row), []).append(row)
+
+        top_rows = set()
+
+        for rows in best.values():
+            # Bei gleicher Confidence gewinnt die frühere Zeile
+            rows.sort(key=lambda row: (-self.confidence_of(row), row))
+            top_rows.update(rows[: self._top_n])
+
+        return frozenset(top_rows)
+
+    def _base_accepts(self, source_row):
+        model = self.sourceModel()
 
         if self._flagged_only and not model.is_flagged(source_row):
             return False
@@ -1569,6 +1657,46 @@ class DetectionFilterProxyModel(QSortFilterProxyModel):
                 return True
 
         return False
+
+    def filterAcceptsRow(self, source_row, source_parent):
+
+        model = self.sourceModel()
+
+        if model is None:
+            return True
+
+        if not self._top_n:
+            return self._base_accepts(source_row)
+
+        if self._top_rows is None:
+            self._top_rows = self._compute_top_rows()
+
+        return source_row in self._top_rows
+
+    def lessThan(self, left, right):
+        """
+        Nach Art sortiert: innerhalb einer Art die beste Erkennung zuerst
+        (auch bei absteigender Sortierung).
+        """
+
+        column = left.column()
+
+        if self._species_columns and column == self._species_columns[0]:
+            a = self.species_of(left.row()).casefold()
+            b = self.species_of(right.row()).casefold()
+
+            if a != b:
+                return a < b
+
+            ca, cb = self.confidence_of(left.row()), self.confidence_of(right.row())
+
+            if ca != cb:
+                higher_first = ca > cb
+                return higher_first if self.sortOrder() == Qt.AscendingOrder else not higher_first
+
+            return False
+
+        return super().lessThan(left, right)
 
 
 # ============================================================
@@ -6393,6 +6521,25 @@ class BirdNETPlayer(QMainWindow):
             )
         )
 
+        self.top_filter = QComboBox()
+        for label, count in (
+            ("alle", 0),
+            ("beste 1", 1),
+            ("beste 3", 3),
+            ("beste 5", 5),
+            ("beste 10", 10),
+        ):
+            self.top_filter.addItem(label, count)
+        self.top_filter.setFocusPolicy(Qt.NoFocus)
+        self.top_filter.setToolTip(
+            "Je Art nur die Erkennungen mit der höchsten Confidence zeigen –\n"
+            "z. B. um gute Rufe als Referenz zu finden oder die sichersten\n"
+            "Erkennungen einer Art zuerst anzuhören.\n"
+            "Gilt für die angezeigten Erkennungen (Art- und Prüffilter);\n"
+            "mit korrigierter Art zählt die korrigierte Art."
+        )
+        self.top_filter.currentIndexChanged.connect(self.top_filter_changed)
+
         wav_folder_button = QPushButton("WAV-Ordner …")
         wav_folder_button.setToolTip(
             "Ordner mit den WAV-Dateien wählen, falls diese nicht am Originalort liegen"
@@ -6436,6 +6583,8 @@ class BirdNETPlayer(QMainWindow):
         top_layout.addWidget(self.filter_edit)
         top_layout.addWidget(QLabel("Prüfung:"))
         top_layout.addWidget(self.review_filter)
+        top_layout.addWidget(QLabel("🏆 je Art:"))
+        top_layout.addWidget(self.top_filter)
         top_layout.addWidget(self.flagged_checkbox)
         top_layout.addWidget(species_list_button)
         top_layout.addWidget(summary_button)
@@ -7871,6 +8020,7 @@ class BirdNETPlayer(QMainWindow):
         self.proxy_model.set_columns(
             [columns.get_loc("Common name"), columns.get_loc(CORRECTED_COLUMN)],
             columns.get_loc(REVIEW_COLUMN),
+            columns.get_loc("Confidence"),
         )
         self.proxy_model.setSourceModel(model)
 
@@ -7899,6 +8049,10 @@ class BirdNETPlayer(QMainWindow):
         self.proxy_model.sort(-1)
         self.table.horizontalHeader().setSortIndicator(-1, Qt.AscendingOrder)
 
+        # Bei „beste N je Art“ nach Art sortieren, beste zuerst
+        if self.proxy_model.top_n():
+            self.table.sortByColumn(columns.get_loc("Common name"), Qt.AscendingOrder)
+
         # Spaltenbreiten
         self.table.resizeColumnsToContents()
         self.table.setColumnWidth(self.df.columns.get_loc("File"), 450)
@@ -7909,6 +8063,16 @@ class BirdNETPlayer(QMainWindow):
 
         self.update_column_visibility()
         self.apply_plausibility()
+
+    def top_filter_changed(self, _index=None):
+        """Nur die besten N je Art: dann nach Art sortieren, beste zuerst."""
+
+        count = self.top_filter.currentData() or 0
+        self.proxy_model.set_top_n(count)
+
+        if count and self.proxy_model.sourceModel() is not None and not self.df.empty:
+            column = self.df.columns.get_loc("Common name")
+            self.table.sortByColumn(column, Qt.AscendingOrder)
 
     def update_column_visibility(self):
         """Interne Spalten ausblenden, Quelle/Recorder/Sonne nur wenn sinnvoll."""

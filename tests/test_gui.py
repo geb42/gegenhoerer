@@ -795,3 +795,51 @@ def test_export_keeps_recorder_and_locations(bp, player, examples, tmp_path):
     player.load_csv(out)
     assert set(player.df[bp.RECORDER_COLUMN]) == {"MOTTE1"}
     assert (player.df[bp.SUN_COLUMN] != "").all()
+
+
+def test_best_per_species_filter(bp, player, examples):
+    load_motte1(player, examples)
+
+    df = player.df
+    proxy = player.proxy_model
+    model = proxy.sourceModel()
+
+    def visible_rows():
+        return [proxy.mapToSource(proxy.index(r, 0)).row() for r in range(proxy.rowCount())]
+
+    def expected(frame, n):
+        best = frame.sort_values("Confidence", ascending=False, kind="stable")
+        return set(best.groupby("Common name", sort=False).head(n).index)
+
+    player.top_filter.setCurrentIndex(player.top_filter.findData(3))
+    rows = visible_rows()
+    assert set(rows) == expected(df, 3)
+
+    # Nach Art sortiert, innerhalb der Art beste zuerst
+    names = [df.at[r, "Common name"] for r in rows]
+    assert names == sorted(names, key=str.casefold)
+    for name in set(names):
+        conf = [df.at[r, "Confidence"] for r in rows if df.at[r, "Common name"] == name]
+        assert conf == sorted(conf, reverse=True)
+
+    # Kombiniert mit dem Prüffilter: beste bestätigte je Art
+    waldkauz = list(df.index[df["Common name"] == "Waldkauz"])
+    best_waldkauz = max(waldkauz, key=lambda r: df.at[r, "Confidence"])
+    player.table.select_row(proxy.mapFromSource(model.index(best_waldkauz, 0)).row())
+    player.set_review_status(bp.STATUS_CONFIRMED)
+    player.review_filter.setCurrentIndex(player.review_filter.findData(bp.STATUS_CONFIRMED))
+    assert visible_rows() == [best_waldkauz]
+
+    # Als falsch markiert: die nächstbeste rückt nach, wenn „alle“ gezeigt werden
+    player.review_filter.setCurrentIndex(player.review_filter.findData(None))
+    player.top_filter.setCurrentIndex(player.top_filter.findData(1))
+    assert best_waldkauz in visible_rows()
+    model.setData(model.index(best_waldkauz, df.columns.get_loc(bp.CORRECTED_COLUMN)), "Uhu")
+    shown = visible_rows()
+    assert best_waldkauz in shown  # jetzt beste Erkennung der Art „Uhu“
+    rest = [r for r in waldkauz if r != best_waldkauz]
+    if rest:
+        assert max(rest, key=lambda r: df.at[r, "Confidence"]) in shown
+
+    player.top_filter.setCurrentIndex(player.top_filter.findData(0))
+    assert proxy.rowCount() == len(df)
