@@ -1039,3 +1039,247 @@ def test_wsnr_waldkauz_testdata(bp):
     snr = bp.wav_weighted_snr(WALDKAUZ_WAV, 27.0, 30.0)
     assert 15 < snr < 40
     assert bp.quality_from_snr(snr) == "C"
+
+
+# ------------------------------------------------------------
+# xeno-canto-Batch
+# ------------------------------------------------------------
+
+XC_FILE = "/a/MOTTE1/20260227/24E1440163FA459B_20260227_190100.WAV"
+XC_SUMMER_FILE = "/a/MOTTE1/20260601/24E1440163FA459B_20260601_030000.WAV"
+
+
+@pytest.fixture
+def xc_sample(bp):
+    df = detections(bp, [
+        # Drei Waldkauz-Rufe hintereinander -> ein Ausschnitt, ein einzelner später
+        (3.0, 6.0, "Strix aluco", "Waldkauz", 0.80, "bestätigt", "", "Männchen", XC_FILE),
+        (6.0, 9.0, "Strix aluco", "Waldkauz", 0.95, "bestätigt", "", "", XC_FILE),
+        (12.0, 15.0, "Strix aluco", "Waldkauz", 0.60, "bestätigt", "", "", XC_FILE),
+        (45.0, 48.0, "Strix aluco", "Waldkauz", 0.70, "bestätigt", "", "", XC_FILE),
+        # Ungeprüft -> nicht exportiert
+        (30.0, 33.0, "Strix aluco", "Waldkauz", 0.99, "", "", "", XC_FILE),
+        # Bestätigte Amsel im ersten Ausschnitt -> Hintergrundart
+        (9.0, 12.0, "Turdus merula", "Amsel", 0.50, "bestätigt", "", "", XC_FILE),
+        # Falsch mit korrigierter Art (deutscher Name) -> Asio otus
+        (20.0, 23.0, "Strix aluco", "Waldkauz", 0.30, "falsch", "Waldohreule", "", XC_SUMMER_FILE),
+        # BirdNET-Klasse ohne Art
+        (1.0, 4.0, "Engine", "Motor", 0.90, "bestätigt", "", "", XC_FILE),
+    ])
+    df[bp.RECORDER_COLUMN] = "MOTTE1"
+    return df
+
+
+XC_LOCATIONS = {"MOTTE1": {
+    "lat": 48.137, "lon": 11.575, "timezone": "UTC+1",
+    "country": "Germany", "place": "Isarauen, Bayern", "elevation": 520,
+}}
+
+
+def test_location_details_roundtrip(bp, tmp_path):
+    path = str(tmp_path / "x.standorte.json")
+    bp.write_location_file(path, XC_LOCATIONS)
+    assert bp.read_location_file(path) == XC_LOCATIONS
+
+    assert bp.location_details({"country": " Germany ", "place": "", "elevation": "519,6 m"}) == {
+        "country": "Germany", "elevation": 520,
+    }
+    assert bp.parse_elevation("hoch") is None
+
+
+def test_place_lookup_responses(bp):
+    data = {"address": {"village": "Plasmolen", "state": "Limburg", "country": "Netherlands"}}
+    assert bp.parse_reverse_geocode(data) == ("Netherlands", "Plasmolen, Limburg")
+    assert bp.parse_reverse_geocode({}) == ("", "")
+    assert bp.parse_elevation_response({"elevation": [10.4]}) == 10
+    assert bp.parse_elevation_response({"elevation": []}) is None
+
+    calls = []
+
+    def get(url, timeout=30, service=""):
+        calls.append(service)
+        if "nominatim" in url:
+            return 200, b'{"address": {"town": "Freising", "state": "Bavaria", "country": "Germany"}}'
+        return 200, b'{"elevation": [448.0]}'
+
+    assert bp.fetch_place_details(48.4, 11.7, get=get) == {
+        "country": "Germany", "place": "Freising, Bavaria", "elevation": 448,
+    }
+    assert calls == ["OpenStreetMap", "Open-Meteo"]
+
+
+def test_merge_intervals(bp):
+    merged = bp.merge_intervals(
+        [(6.0, 9.0, "b", 0.9), (3.0, 6.0, "a", 0.8), (30.0, 33.0, "c", 0.5)], 2.0,
+    )
+    assert merged == [(1.0, 11.0, ["a", "b"], 0.9), (28.0, 35.0, ["c"], 0.5)]
+
+
+def test_xc_plan(bp, xc_sample):
+    items, unknown = bp.build_xc_plan(
+        xc_sample, ["Waldkauz", "Waldohreule", "Amsel", "Motor"], padding=2.0,
+    )
+
+    assert unknown == ["Motor"]
+    names = [(item.taxon[:2], item.target, item.start, item.end, list(item.rows)) for item in items]
+    assert names == [
+        (("Asio", "otus"), "Asio_otus_01_20260601_030018.wav", 18.0, 25.0, [6]),
+        (("Strix", "aluco"), "Strix_aluco_01_20260227_190101.wav", 1.0, 17.0, [0, 1, 2]),
+        (("Strix", "aluco"), "Strix_aluco_02_20260227_190143.wav", 43.0, 50.0, [3]),
+        (("Turdus", "merula"), "Turdus_merula_01_20260227_190107.wav", 7.0, 14.0, [5]),
+    ]
+    assert items[1].confidence == 0.95
+    assert items[1].background == ["Turdus merula"]
+    assert items[3].background == ["Strix aluco"]
+    assert items[2].background == []
+
+
+def test_xc_table(bp, xc_sample):
+    items, _unknown = bp.build_xc_plan(xc_sample, ["Waldkauz", "Waldohreule"], padding=2.0)
+    metadata = dict(bp.default_metadata(), recordist="Erika Muster")
+
+    table, problems = bp.build_xc_table(xc_sample, items, XC_LOCATIONS, metadata)
+
+    assert list(table.columns) == bp.XC_COLUMNS
+    assert problems == []
+
+    owl, first, second = (table.iloc[i] for i in range(3))
+
+    # Dateinamen in UTC+1, Ausgabe MEZ/MESZ: Winter gleich, Sommer +1 h
+    assert (first["recording date"], first["time of day"]) == ("2026-02-27", "19:01")
+    assert (owl["recording date"], owl["time of day"]) == ("2026-06-01", "04:00")
+
+    assert first["filename"] == "Strix_aluco_01_20260227_190101.wav"
+    assert (first["genus"], first["species"]) == ("Strix", "aluco")
+    assert (first["latitude"], first["longitude"]) == ("48.13700", "11.57500")
+    assert (first["country"], first["location name"], first["elevation"]) == (
+        "Germany", "Isarauen, Bayern", "520",
+    )
+    assert first["automatic recording"] == "yes"
+    assert first["animal seen?"] == "no"
+    assert first["recording method"] == "field recording"
+    assert first["quality"] == bp.XC_DEFAULT_QUALITY
+    assert first["recordist name"] == "Erika Muster"
+    assert first["background species"] == "Turdus merula"
+    assert "confidence 0.95, 3 detections" in first["remarks"]
+    assert first["remarks"].endswith("Männchen")
+    assert "detections" not in second["remarks"]
+
+    # Pflichtfelder: alle ausgefüllt
+    for column in bp.XC_REQUIRED_COLUMNS:
+        assert (table[column] != "").all(), column
+
+    # Ohne Aufnehmer und Höhe, ohne Bemerkung, Uhrzeit wie Dateinamen
+    no_elevation = {"MOTTE1": {k: v for k, v in XC_LOCATIONS["MOTTE1"].items() if k != "elevation"}}
+    table, problems = bp.build_xc_table(
+        xc_sample, items, no_elevation,
+        dict(bp.default_metadata(), confidence_remark=False, time_zone="wie die Dateinamen"),
+    )
+    assert problems == [
+        "Aufnehmer (recordist name) fehlt.",
+        "Höhe fehlt im Standort von MOTTE1.",
+    ]
+    assert table.iloc[0]["time of day"] == "03:00"
+    assert table.iloc[1]["remarks"] == "Männchen"
+
+    _table, problems = bp.build_xc_table(xc_sample, items, {}, metadata)
+    assert problems[0].startswith("Kein Standort für MOTTE1")
+
+
+def test_xc_csv_and_zip(bp, tmp_path):
+    table = pd.DataFrame([dict.fromkeys(bp.XC_COLUMNS, "x")], columns=bp.XC_COLUMNS)
+    path = str(tmp_path / "batch.csv")
+    bp.write_xc_csv(table, path)
+
+    with open(path, encoding="utf-8") as f:
+        assert f.readline().strip() == ",".join(bp.XC_COLUMNS)
+
+    import zipfile
+
+    (tmp_path / "audio").mkdir()
+    (tmp_path / "audio" / "a.wav").write_bytes(b"RIFF")
+    zip_path = str(tmp_path / "batch.zip")
+    assert bp.write_flat_zip(str(tmp_path), ["audio/a.wav", "audio/fehlt.wav"], zip_path) == 1
+    assert zipfile.ZipFile(zip_path).namelist() == ["a.wav"]
+
+
+def test_xc_species_check(bp):
+    queries = []
+
+    def get(url):
+        queries.append(url)
+        if "Asio" in url:
+            return 200, b'{"numRecordings": "0", "recordings": []}'
+        return 200, b'{"numRecordings": "1234", "recordings": []}'
+
+    counts = bp.check_xc_species("KEY", [("Asio", "otus"), ("Strix", "aluco")], get=get)
+    assert counts == {("Asio", "otus"): 0, ("Strix", "aluco"): 1234}
+    assert "gen%3AAsio+sp%3Aotus" in queries[0]
+
+    with pytest.raises(bp.ReferenceLoadError):
+        bp.xc_recording_count(
+            "KEY", "Strix", "aluco",
+            get=lambda url: (401, b'{"error": "invalid key", "message": "invalid key"}'),
+        )
+
+
+# Raven-Selection-Table (BirdNET-Analyzer)
+# ------------------------------------------------------------
+
+def test_raven_combined_table_matches_birdnet_csv(bp):
+    folder = os.path.join(os.path.dirname(TESTDATA), "examples", "Card 1")
+    table = os.path.join(folder, "BirdNET_SelectionTable.txt")
+    raw = bp.read_detection_csv(table)
+
+    assert bp.is_raven_table(raw)
+    assert not bp.is_bto_export(raw)
+
+    nearby = bp.scientific_names_nearby(folder, exclude=[table])
+    df, unmapped = bp.convert_raven_table(raw, table, nearby)
+    combined = pd.read_csv(os.path.join(folder, "Motte 1 BirdNET_CombinedTable.csv"))
+
+    # Mit der BirdNET-CSV daneben: dieselben Erkennungen
+    columns = ["Start (s)", "End (s)", "Scientific name", "Common name", "Confidence"]
+    assert unmapped == []
+    pd.testing.assert_frame_equal(df[columns], combined[columns])
+    assert list(df["File"].map(os.path.basename)) == list(combined["File"].map(os.path.basename))
+
+    # Raven-Spalten bleiben, „Common Name“ nicht doppelt
+    assert "Low Freq (Hz)" in df.columns and "Species Code" in df.columns
+    assert "Common Name" not in df.columns
+
+    # Ohne sie: deutsche Namen aus artnamen_de.csv, Geräusche über das Kürzel
+    df, unmapped = bp.convert_raven_table(raw, table)
+    waldkauz = df[df["Common name"] == "Waldkauz"]
+    assert set(waldkauz["Scientific name"]) == {"Strix aluco"}
+    assert set(df.loc[df["Common name"] == "Motor", "Scientific name"]) == {"Engine"}
+    assert "Rotbrustkleiber" in unmapped
+    assert set(df.loc[df["Common name"] == "Rotbrustkleiber", "Scientific name"]) == {"Rotbrustkleiber"}
+
+
+def test_raven_table_per_file_with_views(bp):
+    raw = pd.DataFrame({
+        "Selection": [1, 1, 2],
+        "View": ["Spectrogram 1", "Waveform 1", "Spectrogram 1"],
+        "Channel": [1, 1, 1],
+        "Begin Time (s)": [6.0, 6.0, 12.0],
+        "End Time (s)": [9.0, 9.0, 15.0],
+        "Low Freq (Hz)": [0, 0, 0],
+        "High Freq (Hz)": [15000, 15000, 15000],
+        "Common Name": ["Tawny Owl", "Tawny Owl", "Siren"],
+        "Species Code": ["tawowl1", "tawowl1", "siren1"],
+        "Confidence": [0.8, 0.8, 0.4],
+    })
+
+    table = "/irgendwo/20260227_190100.BirdNET.selection.table.txt"
+    df, unmapped = bp.convert_raven_table(raw, table, {"Tawny Owl": "Strix aluco"})
+
+    # Je Auswahl eine Zeile; Begin Time ist die Stelle in der Aufnahme
+    assert list(df["Start (s)"]) == [6.0, 12.0]
+    assert list(df["End (s)"]) == [9.0, 15.0]
+    assert list(df["Scientific name"]) == ["Strix aluco", "Siren"]
+    assert unmapped == []
+
+    # Aufnahme aus dem Namen der Tabelle
+    assert set(df["File"]) == {"20260227_190100.wav"}
+    assert bp.raven_audio_name("x/abc.selection.table.txt") == "abc.wav"

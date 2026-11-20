@@ -23,9 +23,12 @@ from .constants import (
 from .csv_import import (
     CsvSource,
     convert_bto_export,
+    convert_raven_table,
     extract_audiomoth_datetimes,
     is_bto_export,
+    is_raven_table,
     read_detection_csv,
+    scientific_names_nearby,
 )
 from .location import (
     LOCATION_FILE_SUFFIX,
@@ -55,9 +58,9 @@ class SourcesMixin:
 
         filenames, _ = QFileDialog.getOpenFileNames(
             self,
-            "CSV öffnen (BirdNET oder BTO Acoustic Pipeline, auch mehrere)",
+            "Ergebnisse öffnen (BirdNET-CSV, Raven-Selection-Table oder BTO, auch mehrere)",
             "",
-            "CSV-Dateien (*.csv);;Alle Dateien (*)",
+            "Ergebnisdateien (*.csv *.txt);;Alle Dateien (*)",
         )
 
         if filenames:
@@ -72,9 +75,9 @@ class SourcesMixin:
 
         filenames, _ = QFileDialog.getOpenFileNames(
             self,
-            "CSV hinzufügen (BirdNET oder BTO Acoustic Pipeline)",
+            "Ergebnisse hinzufügen (BirdNET-CSV, Raven-Selection-Table oder BTO)",
             os.path.dirname(self.csv_path) if self.csv_path else "",
-            "CSV-Dateien (*.csv);;Alle Dateien (*)",
+            "Ergebnisdateien (*.csv *.txt);;Alle Dateien (*)",
         )
 
         if filenames:
@@ -268,6 +271,23 @@ class SourcesMixin:
                     "(kein AudioMoth-Dateiname) – Wiedergabe ab Dateibeginn."
                 )
 
+        # Raven-Selection-Table (BirdNET-Analyzer) -> BirdNET-Spalten
+        elif any(c not in raw.columns for c in REQUIRED_COLUMNS) and is_raven_table(raw):
+
+            nearby = scientific_names_nearby(os.path.dirname(filename), exclude=[filename])
+            raw, unmapped = convert_raven_table(raw, filename, nearby)
+            # BirdNET-Ergebnisse: Beschriftungen wie bei der BirdNET-CSV
+            note = " Raven-Selection-Table von BirdNET."
+
+            if unmapped:
+                shown = ", ".join(unmapped[:8]) + (" …" if len(unmapped) > 8 else "")
+                note += (
+                    f" Ohne wissenschaftlichen Namen ({len(unmapped)} Arten, "
+                    f"keine Referenz von xeno-canto): {shown}. Abhilfe: die "
+                    "BirdNET-CSV derselben Analyse in denselben Ordner legen "
+                    "oder die Art in artnamen_de.csv ergänzen."
+                )
+
         missing = [c for c in REQUIRED_COLUMNS if c not in raw.columns]
 
         if missing:
@@ -276,8 +296,9 @@ class SourcesMixin:
                 "Fehlende Spalten",
                 os.path.basename(filename) + ":\n\n"
                 "Folgende Spalten fehlen:\n\n" + "\n".join(missing)
-                + "\n\nUnterstützt werden BirdNET-CSV (CombinedTable) und "
-                "Exporte der BTO Acoustic Pipeline.",
+                + "\n\nUnterstützt werden BirdNET-CSV (CombinedTable), "
+                "Raven-Selection-Tables von BirdNET-Analyzer und Exporte "
+                "der BTO Acoustic Pipeline.",
             )
             return None
 

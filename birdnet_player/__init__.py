@@ -19,9 +19,11 @@ Die Module nach Thema (jedes importiert nur, was es braucht):
     quality             Störabstand dB(ISO/ITU), Qualität A–E für xeno-canto
     spectrogram_widget  Spektrogramm mit Referenz unter der Tabelle
     export              Datensatz-Export
+    xc_batch            Export als xeno-canto-Batch (CSV nach Vorlage, ZIP)
     chart               Diagramm-Einstellungen und Diagrammfenster
     summary_window      Dialog Artenliste, Fenster Artenübersicht
     location_dialog     Karte (OpenStreetMap) und Standortdialog
+    flow_layout         Umbrechende Bedienzeilen des Hauptfensters
     main_window         Hauptfenster und main()
     window_*            Teile des Hauptfensters als Mixin-Klassen
                         (sources, locations, review, wav_folder,
@@ -52,6 +54,7 @@ from .table import *  # noqa: E402,F401,F403
 from .audio import *  # noqa: E402,F401,F403
 from .spectrogram_widget import *  # noqa: E402,F401,F403
 from .export import *  # noqa: E402,F401,F403
+from .xc_batch import *  # noqa: E402,F401,F403
 from .chart import *  # noqa: E402,F401,F403
 from .summary_window import *  # noqa: E402,F401,F403
 from .location_dialog import *  # noqa: E402,F401,F403

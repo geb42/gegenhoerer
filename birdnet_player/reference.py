@@ -302,7 +302,7 @@ def api_error_message(data):
     return None
 
 
-def http_get(url, output_path=None, timeout=30):
+def http_get(url, output_path=None, timeout=30, service="xeno-canto"):
     """
     GET-Anfrage -> (HTTP-Status, Inhalt). Mit output_path wird der Inhalt in
     die Datei geschrieben (Rückgabe dann b"").
@@ -311,7 +311,7 @@ def http_get(url, output_path=None, timeout=30):
     nutzt die Zertifikate des Systems, die z. B. einer python.org-Installation
     unter macOS ohne „Install Certificates“ fehlen. Die URL
     (mit API-Schlüssel) geht über stdin, damit sie nicht in der Prozessliste
-    auftaucht.
+    auftaucht. service nennt den Dienst in Fehlermeldungen.
     """
 
     if any(ch in url for ch in '"\\\n\r'):
@@ -341,12 +341,12 @@ def http_get(url, output_path=None, timeout=30):
                 **SUBPROCESS_OPTIONS,
             )
         except (OSError, subprocess.SubprocessError) as e:
-            raise ReferenceLoadError(f"Keine Verbindung zu xeno-canto ({e}).")
+            raise ReferenceLoadError(f"Keine Verbindung zu {service} ({e}).")
 
         if process.returncode != 0:
             detail = process.stderr.decode("utf-8", "replace").strip()
             raise ReferenceLoadError(
-                "Keine Verbindung zu xeno-canto"
+                f"Keine Verbindung zu {service}"
                 + (f":\n{detail}" if detail else f" (curl-Fehler {process.returncode}).")
             )
 
@@ -365,7 +365,7 @@ def http_get(url, output_path=None, timeout=30):
     except urllib.error.HTTPError as e:
         status, body = e.code, e.read()
     except (urllib.error.URLError, OSError) as e:
-        raise ReferenceLoadError(f"Keine Verbindung zu xeno-canto ({e}).")
+        raise ReferenceLoadError(f"Keine Verbindung zu {service} ({e}).")
 
     if output_path:
         with open(output_path, "wb") as f:
