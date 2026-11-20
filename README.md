@@ -82,7 +82,7 @@ Die vollständigen Aufnahmen sind zu groß für das Repository. Im Ordner
 `testdata/` liegen 13 der WAV-Dateien (je 55 s, 96 kHz, zusammen etwa
 130 MB) in derselben Ordnerstruktur wie auf der Speicherkarte
 (`MOTTE1/20260227/…WAV`). Zu ihnen gehören 61 Erkennungen von Motte 1 und
-27 von Motte 2, darunter 7 Waldkauz-Erkennungen.
+27 von Motte 2, darunter 7 Waldkauz-Erkennungen (nicht verifiziert).
 
 Zum Ausprobieren eine Beispiel-CSV öffnen. Liegen die Originalaufnahmen nicht
 unter den Pfaden aus der CSV, fragt der Gegenhörer nach dem WAV-Ordner: dann
