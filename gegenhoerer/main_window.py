@@ -51,23 +51,6 @@ from .window_filters import FilterMixin
 # Hauptfenster
 # ============================================================
 
-def migrate_old_settings(settings):
-    """
-    Einstellungen aus der Zeit als „BirdNET CSV Player“ übernehmen
-    (Ordner, Standorte, API-Schlüssel …), solange es noch keine neuen gibt.
-    """
-
-    if settings.allKeys():
-        return
-
-    old = QSettings("birdnet_qt_player", "BirdNETPlayer")
-
-    for key in old.allKeys():
-        settings.setValue(key, old.value(key))
-
-    settings.sync()
-
-
 class Gegenhoerer(
     SourcesMixin,
     FilterMixin,
@@ -121,7 +104,6 @@ class Gegenhoerer(
         self.reference_api_url = XENO_CANTO_API_URL
 
         self.settings = QSettings("gegenhoerer", "Gegenhoerer")
-        migrate_old_settings(self.settings)
 
         self.proxy_model = DetectionFilterProxyModel(self)
 

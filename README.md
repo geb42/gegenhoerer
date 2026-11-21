@@ -7,10 +7,36 @@ unsicher oder falsch zu prüfen. Dazu kommen Plausibilität über eine
 Artenliste, Referenzrufe von xeno-canto, Artenübersicht, Diagramme und
 Exporte für Berichte.
 
-Einstellungen (Ordner, Standorte, API-Schlüssel) und Zwischenspeicher übernimmt es beim ersten
-Start automatisch.
+## Fertiges Programm herunterladen
 
-## Installation
+Ohne Python-Installation geht es mit den fertigen Programmen für Windows,
+macOS und Linux:
+
+- **Release** (ohne GitHub-Konto): auf der Repository-Seite rechts unter
+  *Releases* die neueste Version öffnen und das passende Paket laden:
+  `Gegenhoerer-windows.zip`, `Gegenhoerer-macos.zip` oder
+  `Gegenhoerer-linux.tar.gz`.
+- **Neuester Stand** (nur mit GitHub-Anmeldung): *Actions → Build*, den
+  obersten erfolgreichen Lauf öffnen und unten unter *Artifacts* das Paket
+  laden. GitHub verpackt es noch einmal als ZIP, darin liegt das eigentliche
+  Paket. Artifacts werden nach 90 Tagen gelöscht.
+
+Auspacken und starten:
+
+- **Windows:** `Gegenhoerer.exe` starten. SmartScreen warnt beim ersten
+  Start, weil das Programm nicht signiert ist: *Weitere Informationen →
+  Trotzdem ausführen*.
+- **macOS:** `Gegenhoerer.app` in den Programme-Ordner ziehen. Beim ersten
+  Start blockiert macOS die nicht signierte App: Rechtsklick → *Öffnen*, oder
+  *Systemeinstellungen → Datenschutz & Sicherheit → Trotzdem öffnen*. Die App
+  läuft auf Macs mit Apple-Chip.
+- **Linux:** auspacken (`tar -xzf Gegenhoerer-linux.tar.gz`) und `./Gegenhoerer`
+  starten. Für den Ton braucht es die PulseAudio-Bibliothek, siehe unten.
+
+Wie die Pakete gebaut werden, steht unter
+[Fertige Programme bauen](#fertige-programme-bauen).
+
+## Installation aus dem Quellcode
 
 Der Gegenhörer läuft unter macOS, Linux und Windows.
 
@@ -1004,10 +1030,22 @@ nach dem Bau einmal ohne Bildschirm gestartet.
 
 - Von Hand: *Actions → Build → Run workflow*. Die drei Pakete liegen danach
   unten im Lauf unter *Artifacts*.
-- Mit einem Versions-Tag (z. B. `v1.0`) entsteht zusätzlich ein GitHub-Release
-  mit den drei Paketen.
+- Mit einem Versions-Tag entsteht zusätzlich ein GitHub-Release mit den drei
+  Paketen:
+
+  ```bash
+  git tag v1.0
+  git push origin v1.0
+  ```
 
 Die Programme sind nicht signiert. Windows zeigt beim ersten Start einen
 SmartScreen-Hinweis (*Weitere Informationen → Trotzdem ausführen*), macOS
 öffnet die App erst nach Rechtsklick → *Öffnen*. Die macOS-App ist für Macs
 mit Apple-Chip gebaut.
+
+Das Linux-Paket ist größer als die anderen. Unter Windows und macOS gehören
+viele Bibliotheken zum System, unter Linux packt PyInstaller sie selbst mit
+ein: X11-, D-Bus- und GStreamer-Bibliotheken, die Unicode-Tabellen von Qt
+(ICU, rund 30 MB) und libpython mit Debug-Symbolen. Außerdem nutzt numpy
+auf dem Mac die eingebaute Rechenbibliothek von Apple, unter Linux und
+Windows bringt es OpenBLAS (rund 25 MB) selbst mit.

@@ -509,9 +509,6 @@ def reference_cache_directory():
     macOS ~/Library/Caches/gegenhoerer/xeno-canto,
     Linux ~/.cache/gegenhoerer/xeno-canto,
     Windows %LOCALAPPDATA%\\cache\\gegenhoerer\\xeno-canto.
-
-    Ein Zwischenspeicher unter dem alten Namen (birdnet_qt_player) wird
-    beim ersten Aufruf umbenannt.
     """
 
     base = QStandardPaths.writableLocation(QStandardPaths.GenericCacheLocation)
@@ -519,16 +516,7 @@ def reference_cache_directory():
     if not base:
         base = os.path.join(os.path.expanduser("~"), ".cache")
 
-    directory = os.path.join(base, "gegenhoerer")
-    old_directory = os.path.join(base, "birdnet_qt_player")
-
-    if not os.path.exists(directory) and os.path.isdir(old_directory):
-        try:
-            os.rename(old_directory, directory)
-        except OSError:
-            pass
-
-    return os.path.join(directory, "xeno-canto")
+    return os.path.join(base, "gegenhoerer", "xeno-canto")
 
 
 ReferenceRequest = namedtuple("ReferenceRequest", "genus epithet sound_type index")
