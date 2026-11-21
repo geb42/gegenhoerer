@@ -1,6 +1,7 @@
 """Wiedergabe über QtMultimedia."""
 
 import os
+import sys
 import time
 import wave
 from dataclasses import dataclass
@@ -59,6 +60,10 @@ LIMIT_THRESHOLD = 0.8
 # Wechsel zur nächsten Datei das Spektrogramm berechnet und gezeichnet wird
 # (hörbar als Stocken am Übergang vom Vorlauf ins erkannte Segment).
 OUTPUT_BUFFER_SECONDS = 2.0
+
+# Enthält QAudioOutput.processedUSecs() noch den Pufferinhalt? (siehe
+# QtAudioBackend.played_seconds; macOS/CoreAudio zählt erst beim Abspielen)
+PROCESSED_INCLUDES_BUFFER = sys.platform != "darwin"
 
 
 @dataclass(frozen=True)
@@ -414,17 +419,19 @@ class PlaybackClock:
     Gleichmäßige Abspielposition aus groben Messwerten.
 
     QAudioOutput meldet die Position nur in Sprüngen (je nach Treiber alle
-    50 … 200 ms). Zwischen zwei Messungen läuft die Uhr mit der echten Zeit
-    weiter und gleicht sich sanft an die Messung an. Sie läuft nie
-    rückwärts; nur bei großen Abweichungen springt sie.
+    50 … 200 ms, mit großem Ausgabepuffer auch zurückspringend). Die Uhr
+    läuft deshalb mit der echten Zeit weiter und gleicht sich nur sanft an
+    die Messung an. Sie läuft nie rückwärts; nur bei großen Abweichungen
+    springt sie. Sie hält an, solange die Ausgabe nicht läuft (running=False)
+    oder lange keine Messung mehr weiterkam.
     """
 
-    # so lange darf nach der letzten neuen Messung weitergerechnet werden
-    # (danach hält die Uhr an, z. B. wenn die Ausgabe stockt)
-    MAX_EXTRAPOLATION = 0.35
+    # so lange darf nach dem letzten Fortschritt der Messung weitergerechnet
+    # werden (danach hält die Uhr an, z. B. wenn die Ausgabe stockt)
+    MAX_EXTRAPOLATION = 0.5
 
     # Anteil der Abweichung, der je Aufruf ausgeglichen wird
-    CORRECTION = 0.15
+    CORRECTION = 0.05
 
     # größere Abweichungen werden sofort übernommen
     MAX_ERROR = 0.5
@@ -436,29 +443,34 @@ class PlaybackClock:
         self.start = float(start)
         self.value = float(start)
         self.time = None
-        self.measured = None
-        self.measured_time = None
+        self.peak = None
+        self.peak_time = None
 
-    def update(self, measured, now):
+    def update(self, measured, now, running=True):
         """Neuen Messwert (Sekunden) zur Zeit now (time.monotonic()) einrechnen."""
 
         measured = float(measured)
 
-        if measured != self.measured:
-            self.measured = measured
-            self.measured_time = now
+        # Fortschritt zählt nur, wenn die Messung ihr bisheriges Maximum
+        # übertrifft: Ein Rücksprung (Puffer nachgefüllt) ist kein Stocken.
+        if self.peak is None or measured > self.peak:
+            self.peak = measured
+            self.peak_time = now
 
         # Bis die erste Bewegung gemessen ist (Puffer wird noch gefüllt),
         # bleibt die Uhr am Start stehen
-        if measured <= self.start:
-            self.value = max(self.value, measured)
+        if self.peak <= self.start:
             self.time = now
             return self.value
 
-        estimate = measured + min(now - self.measured_time, self.MAX_EXTRAPOLATION)
+        # Messung plus die Zeit seit ihrem letzten Fortschritt; mehr als
+        # MAX_EXTRAPOLATION darüber hinaus läuft die Uhr nicht
+        estimate = self.peak + min(now - self.peak_time, self.MAX_EXTRAPOLATION)
 
         if self.time is None:
             predicted = estimate
+        elif not running:
+            predicted = self.value
         else:
             predicted = self.value + (now - self.time)
             error = estimate - predicted
@@ -528,11 +540,24 @@ class QtAudioBackend:
         return self.stream.effects.speed
 
     def played_seconds(self):
-        """Gespielte Sekunden laut QAudioOutput: verarbeitet minus Pufferinhalt."""
+        """
+        Gespielte Sekunden laut QAudioOutput.
+
+        Unter Windows und Linux zählt processedUSecs() die an den Treiber
+        übergebenen Daten; was davon noch im Puffer liegt, ist nicht gespielt.
+        Unter macOS zählt es die schon an das Gerät gelieferten Frames – der
+        Puffer liegt davor und darf nicht abgezogen werden (sonst läuft die
+        Linie bei großem Puffer bis zu OUTPUT_BUFFER_SECONDS hinterher und
+        springt bei jedem Nachfüllen zurück).
+        """
 
         processed = self.output.processedUSecs() / 1e6
-        buffered = max(0, self.output.bufferSize() - self.output.bytesFree())
-        return max(0.0, processed - buffered / self.bytes_per_second)
+
+        if PROCESSED_INCLUDES_BUFFER:
+            buffered = max(0, self.output.bufferSize() - self.output.bytesFree())
+            processed -= buffered / self.bytes_per_second
+
+        return max(0.0, processed)
 
     def measured_position(self):
         """Position (Dateizeit) laut QAudioOutput, ohne Glättung."""
@@ -544,7 +569,8 @@ class QtAudioBackend:
         if self.state == "stopped":
             return self.offset
 
-        played = self.clock.update(self.played_seconds(), time.monotonic())
+        running = self.output.state() == QAudio.ActiveState
+        played = self.clock.update(self.played_seconds(), time.monotonic(), running)
         return min(self.offset + played * self.speed, self.duration)
 
     def seek(self, seconds):
