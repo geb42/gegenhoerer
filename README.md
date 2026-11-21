@@ -971,3 +971,8 @@ Die Programme sind nicht signiert. Windows zeigt beim ersten Start einen
 SmartScreen-Hinweis (*Weitere Informationen → Trotzdem ausführen*), macOS
 öffnet die App erst nach Rechtsklick → *Öffnen*. Die macOS-App ist für Macs
 mit Apple-Chip gebaut.
+
+## Kontakt
+
+Gregor Baumert · [gbaumert.de](https://gbaumert.de) ·
+[servus@gbaumert.de](mailto:servus@gbaumert.de)
