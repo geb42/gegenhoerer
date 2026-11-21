@@ -7,6 +7,11 @@ unsicher oder falsch zu prüfen. Dazu kommen Plausibilität über eine
 Artenliste, Referenzrufe von xeno-canto, Artenübersicht, Diagramme und
 Exporte für Berichte.
 
+**Zum Namen:** „Gegenhören“ ist gebildet wie *gegenlesen* oder *gegenprüfen*:
+Man hört die automatischen Erkennungen zur Kontrolle selbst an. Ich habe ein
+Werkzeug gesucht, mit dem ich BirdNET-Erkennungen bequem verifizieren kann.
+Daraus ist der Gegenhörer entstanden, und ich teile ihn gern mit allen.
+
 ![Rufzeiten je Art aus den Beispieldaten](docs/diagramm_rufzeiten.png)
 
 ## Fertige Programme
