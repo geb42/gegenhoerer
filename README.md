@@ -1051,6 +1051,23 @@ ein: X11-, D-Bus- und GStreamer-Bibliotheken, die Unicode-Tabellen von Qt
 auf dem Mac die eingebaute Rechenbibliothek von Apple, unter Linux und
 Windows bringt es OpenBLAS (rund 25 MB) selbst mit.
 
+## Lizenz
+
+Copyright © 2026 Gregor Baumert
+
+- **Programmcode** (alles außer den unten genannten Daten): [GNU General
+  Public License, Version 3 oder neuer](LICENSE) (GPL-3.0-or-later). Der
+  Gegenhörer darf frei genutzt, verändert und weitergegeben werden; wer eine
+  veränderte Fassung weitergibt, muss sie ebenfalls unter der GPL mit
+  Quellcode weitergeben. Die GPL passt zu PyQt5, das ebenfalls unter der GPL
+  steht und in den fertigen Programmen mitgeliefert wird.
+- **Beispiel- und Testdaten** (`examples/`, die WAV-Dateien in `testdata/`,
+  die Diagramme in `docs/`): [CC0 1.0](LICENSE-CC0.txt), also ohne
+  Einschränkungen nutzbar, auch ohne Namensnennung.
+
+Referenzrufe von xeno-canto gehören nicht zum Gegenhörer; für sie gilt die
+Lizenz der jeweiligen Aufnahme (siehe [Lizenzen](#lizenzen) beim Referenzruf).
+
 ## Kontakt
 
 Gregor Baumert · [gbaumert.de](https://gbaumert.de) ·

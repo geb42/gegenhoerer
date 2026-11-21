@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Gregor Baumert
 """CSV-Dateien lesen: BirdNET, BTO Acoustic Pipeline, Excel-CSVs, AudioMoth-Zeiten."""
 
 import io

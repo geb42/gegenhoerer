@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Gregor Baumert
 """Datensatz-Export: WAV-Dateien bzw. Ausschnitte kopieren, Export-CSV."""
 
 import math

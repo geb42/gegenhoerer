@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Gregor Baumert
 """
 xeno-canto-Batch: geprüfte Erkennungen als Ausschnitte mit Metadaten nach
 der Batch-Vorlage von xeno-canto (Version 2, überarbeitet 2024).

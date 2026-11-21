@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Gregor Baumert
 """
 Oberflächen-Tests mit den Beispiel-CSVs und den WAV-Dateien in testdata/:
 Laden, WAV-Suche, Spektrogramm, Prüfung per Taste, PNG-Export,

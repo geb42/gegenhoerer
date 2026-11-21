@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Gregor Baumert
 """Tabellenfilter nach Recorder, Nacht und Tageszeit (Sonnenbezug oder Uhrzeit)."""
 
 import numpy as np

@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Gregor Baumert
 """Standort der Recorder, Koordinaten, Sonnenauf- und -untergang."""
 
 import json

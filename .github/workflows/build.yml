@@ -51,6 +51,7 @@ jobs:
         run: >
           pyinstaller --noconfirm --onefile --windowed --name Gegenhoerer
           --add-data "artnamen_de.csv${{ runner.os == 'Windows' && ';' || ':' }}."
+          --add-data "LICENSE${{ runner.os == 'Windows' && ';' || ':' }}."
           gegenhoerer.py
 
       - name: "Bauen (macOS: App)"
@@ -58,6 +59,7 @@ jobs:
         run: >
           pyinstaller --noconfirm --onedir --windowed --name Gegenhoerer
           --add-data "artnamen_de.csv:."
+          --add-data "LICENSE:."
           gegenhoerer.py
 
       - name: Starttest

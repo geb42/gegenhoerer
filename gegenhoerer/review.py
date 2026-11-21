@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Gregor Baumert
 """Prüfung der Erkennungen: Prüfdatei lesen/schreiben, Auswahl nach Prüfstatus."""
 
 import math

@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Gregor Baumert
 """Hauptfenster des Gegenhörers und Programmstart."""
 
 import sys
