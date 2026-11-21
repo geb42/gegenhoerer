@@ -76,6 +76,10 @@ Im Ordner `examples/` liegen zwei BirdNET-Exporte (AudioMoth „Motte 1“ und
 Außerdem liegt in `examples/BTO/` ein Export der BTO Acoustic Pipeline
 (Schleiereule, Februar 2026).
 
+`examples/Artenliste_KW09.txt` ist eine mit BirdNET-Analyzer
+erzeugte Artenliste für den Standort und die Woche der Beispieldaten (siehe
+[Eigene Artenliste erzeugen](#eigene-artenliste-erzeugen)).
+
 ### Testdaten (WAV)
 
 Die vollständigen Aufnahmen sind zu groß für das Repository. Im Ordner
@@ -422,10 +426,10 @@ von 167 Arten, z. B. Virginiauhu, Rotbrustkleiber und Tasmanerddrossel.
     eine heimische Art, einfach eine Zeile ergänzen.
   - **Eigene Artenliste(n):** eine oder mehrere Textdateien, die
     zusammengefasst werden. Für Ort und Jahreszeit passende Listen erzeugt
-    BirdNET-Analyzer (Artenliste für Koordinaten und Kalenderwoche, Format
-    `Strix aluco_Waldkauz`). Ebenso geht eine Datei mit einem
-    wissenschaftlichen Namen pro Zeile oder eine CSV mit dem
-    wissenschaftlichen Namen in der ersten Spalte.
+    BirdNET-Analyzer (Format `Strix aluco_Waldkauz`, siehe
+    [Eigene Artenliste erzeugen](#eigene-artenliste-erzeugen)). Ebenso geht
+    eine Datei mit einem wissenschaftlichen Namen pro Zeile oder eine CSV mit
+    dem wissenschaftlichen Namen in der ersten Spalte.
   - **Keine Prüfung.**
 - Der Dialog zeigt vorab, wie viele Arten der geöffneten CSV nicht auf der
   gewählten Liste stehen.
@@ -435,6 +439,47 @@ von 167 Arten, z. B. Virginiauhu, Rotbrustkleiber und Tasmanerddrossel.
 Die eingebaute Liste erkennt Arten aus anderen Erdteilen. Ob eine europäische
 Art an diesem Ort und zu dieser Jahreszeit zu erwarten ist (z. B. das
 Tüpfelsumpfhuhn im Februar), kann nur eine Liste für Ort und Woche beurteilen.
+
+### Eigene Artenliste erzeugen
+
+BirdNET-Analyzer berechnet aus Koordinaten und Woche, welche Arten dort zu
+erwarten sind (Standortmodell auf Grundlage von eBird-Beobachtungen).
+Anleitung: [BirdNET-Analyzer-Dokumentation](https://birdnet-team.github.io/BirdNET-Analyzer/),
+Abschnitt *Usage → CLI → birdnet_analyzer.species*
+([Quelltext der Seite auf GitHub](https://github.com/birdnet-team/BirdNET-Analyzer/blob/main/docs/usage/cli.rst)).
+
+- **Oberfläche:** im BirdNET-Analyzer-GUI den Reiter **„Arten“** („Species“)
+  öffnen, Breitengrad, Längengrad, Woche und „Schwellenwert für
+  Standortfilter“ einstellen, Ausgabeverzeichnis wählen. Gespeichert wird
+  `species_list.txt`.
+- **Kommandozeile** (nach `pip install birdnet-analyzer`):
+
+  ```bash
+  python -m birdnet_analyzer.species Artenliste_Woche08.txt --lat 48.13 --lon 11.37 --week 8 --sf_thresh 0.003
+  ```
+
+Beim Einstellen beachten:
+
+- **Woche ist nicht die Kalenderwoche.** BirdNET teilt jeden Monat in vier
+  Wochen (1–48): Woche 1–4 = Januar, 5–8 = Februar, 9–12 = März usw. Die
+  Kalenderwoche 9 (Ende Februar) entspricht also BirdNET-Woche 8, Anfang
+  März ist Woche 9. Für einen längeren Zeitraum je Woche eine Liste erzeugen
+  und unter „Artenliste …“ alle zusammen wählen; der Gegenhörer vereinigt sie.
+- **Schwellenwert für Eulen senken.** Der Standardwert 0,03 ist für
+  nachtaktive Arten zu hoch, weil sie bei eBird selten gemeldet werden: In
+  München Ende Februar liegen Waldkauz bei 0,027, Schleiereule bei 0,005
+  und Uhu bei 0,004. Mit 0,03 würden alle Rufe dieser Arten als ⚠ markiert.
+  Mit 0,003 stehen alle heimischen Eulen auf der Liste, Sommervögel wie
+  Grauschnäpper, Mauersegler oder Tüpfelsumpfhuhn aber weiterhin nicht.
+- **Sprache:** Der Gegenhörer liest nur den wissenschaftlichen Namen vor dem
+  `_`. Ob dahinter der deutsche oder englische Name steht, ist egal.
+
+Die Beispielliste `examples/Artenliste_KW09.txt` (205 Arten)
+enthält alle Arten mit einem Wert ab 0,003 in Woche 8 oder 9. In den
+Beispieldaten von Motte 1 markiert sie 100 von 172 Arten, die eingebaute
+Liste 90. Die zehn zusätzlichen sind europäische Arten, die Ende Februar
+nicht zu erwarten sind, z. B. Tüpfelsumpfhuhn, Grauschnäpper, Zwergohreule
+und Nachtschwalbe.
 
 ## Artenübersicht
 
