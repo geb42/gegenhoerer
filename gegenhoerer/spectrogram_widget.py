@@ -5,6 +5,8 @@ import wave
 
 import numpy as np
 from matplotlib.backends.backend_qt5agg import FigureCanvasQTAgg as FigureCanvas
+from matplotlib import patheffects
+from matplotlib.collections import LineCollection
 from matplotlib.transforms import Affine2D
 from PyQt5.QtCore import QTimer, QUrl, Qt, pyqtSignal
 from PyQt5.QtGui import QDesktopServices
@@ -15,11 +17,11 @@ from .helpers import safe_folder_name
 from .reference import (
     DRAG_THRESHOLD_PIXELS,
     REFERENCE_COLOR,
-    REFERENCE_CONTOUR_LEVEL,
-    REFERENCE_CONTOUR_MIN_DB,
     REFERENCE_EXCERPT_SECONDS,
     REFERENCE_MIN_FREQUENCY,
     best_alignment,
+    box_smooth,
+    call_traces,
     frame_range,
     license_label,
     noise_excess,
@@ -54,7 +56,7 @@ class SpectrogramWidget(QWidget):
     Kontext davor und danach.
 
     Optional rechts daneben ein Referenzruf von xeno-canto im selben Maßstab
-    (gleiche kHz- und Sekundenskala) und dessen Kontur als verschiebbares
+    (gleiche kHz- und Sekundenskala) und dessen Verlauf als verschiebbares
     Overlay über dem Spektrogramm.
 
     Die Abspiellinien werden per Blitting gezeichnet (Hintergrund einmal
@@ -489,7 +491,11 @@ class SpectrogramWidget(QWidget):
         )
 
     def _draw_overlay(self):
-        """Kontur der lauten Anteile des Referenzausschnitts über dem Spektrogramm."""
+        """
+        Vom Rauschen bereinigter Verlauf des Referenzrufs (Frequenz über die
+        Zeit, Grundton und Obertöne) als Linien über dem Spektrogramm. Lautere
+        Abschnitte sind dicker gezeichnet.
+        """
 
         reference = self.reference
         band = self._reference_band()
@@ -499,39 +505,51 @@ class SpectrogramWidget(QWidget):
         if high - low < 3 or band.sum() < 3:
             return
 
-        values = reference.excess[low:high][:, band]
-        level = max(
-            REFERENCE_CONTOUR_MIN_DB,
-            REFERENCE_CONTOUR_LEVEL * float(np.percentile(values, 99.9)),
+        # Über die Zeit nur wenig glätten, sonst verschmieren schnelle Rufe
+        db = reference.db[low:high][:, band]
+        excess = box_smooth(
+            np.maximum(subtract_noise_floor(db, reference.floor[:, band]), 0.0),
+            frames=3, bins=3,
         )
+        traces = call_traces(excess, reference.frame_step, reference.freqs[band])
 
-        if values.max() <= level:
+        if not traces:
             return
 
         if self.overlay_offset is None:
             self.overlay_offset = self._auto_overlay_offset(low, high)
 
-        # Kontur in Referenzzeit (0 = Ausschnittbeginn) zeichnen und über eine
+        # Verlauf in Referenzzeit (0 = Ausschnittbeginn) zeichnen und über eine
         # veränderliche Transformation verschieben -> Ziehen ohne Neuberechnung
-        x = np.arange(low, high) * reference.frame_step - start
-        y = reference.freqs[band] / 1000
-
         self._overlay_shift.clear().translate(self.overlay_offset, 0)
         transform = self._overlay_shift + self.ax.transData
 
-        try:
-            self.ax.contourf(
-                x, y, values.T,
-                levels=[level, values.max() + 1.0],
-                colors=[REFERENCE_COLOR], alpha=0.16, transform=transform,
-            )
-            self.ax.contour(
-                x, y, values.T,
-                levels=[level],
-                colors=[REFERENCE_COLOR], linewidths=1.2, transform=transform,
-            )
-        except (ValueError, TypeError):
-            return
+        segments, strengths = [], []
+        for frames, freqs, levels in traces:
+            x = (low + frames) * reference.frame_step - start
+            points = np.column_stack([x, freqs / 1000])
+            segments.extend(np.stack([points[:-1], points[1:]], axis=1))
+            strengths.extend((levels[:-1] + levels[1:]) / 2)
+
+        strengths = np.asarray(strengths)
+        span = max(float(strengths.max() - strengths.min()), 1e-9)
+        widths = 0.9 + 1.9 * (strengths - strengths.min()) / span
+
+        lines = LineCollection(
+            segments,
+            colors=REFERENCE_COLOR,
+            linewidths=widths,
+            capstyle="round",
+            joinstyle="round",
+            transform=transform,
+            zorder=3,
+        )
+        # Heller Rand: bleibt auch über dunkelblauen Rufen sichtbar
+        lines.set_path_effects([
+            patheffects.Stroke(linewidth=3.6, foreground="white", alpha=0.85),
+            patheffects.Normal(),
+        ])
+        self.ax.add_collection(lines, autolim=False)
 
         self._overlay_drawn = True
 

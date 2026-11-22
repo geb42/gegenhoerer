@@ -1341,3 +1341,29 @@ def test_recording_periods_and_day_start(bp):
     times = pd.Series(pd.to_datetime(["2026-06-01 10:00", "2026-06-01 23:30"]))
     assert bp.period_of(times, 1).dt.day.tolist() == [1, 1]
     assert bp.fold_to_night(times, 1).dt.hour.tolist() == [10, 23]
+
+
+def test_call_traces_follow_call_and_drop_noise():
+    """Overlay: Verlauf folgt dem Ruf, Klicks und Rauschen fallen weg."""
+
+    from gegenhoerer.reference import call_traces
+
+    frame_step = 0.005
+    freqs = np.arange(0, 8000, 50.0)
+    rng = np.random.default_rng(0)
+    excess = rng.uniform(0, 3, (200, len(freqs)))
+
+    # Fallender Ton 5 -> 3 kHz über 30 Frames (150 ms)
+    for i, f in enumerate(np.linspace(5000, 3000, 30)):
+        excess[50 + i] += 30 * np.exp(-((freqs - f) / 60) ** 2)
+
+    # Klick: ein Frame, breitbandig
+    excess[150] += 30
+
+    traces = call_traces(excess, frame_step, freqs)
+
+    assert len(traces) == 1
+    frames, values, _levels = traces[0]
+    assert frames[0] == 50 and frames[-1] == 79
+    assert abs(values[0] - 5000) < 100 and abs(values[-1] - 3000) < 100
+    assert np.all(np.diff(values) < 0)

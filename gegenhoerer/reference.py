@@ -66,10 +66,18 @@ REFERENCE_MIN_FREQUENCY = 150.0
 # Abspiellinie ab
 REFERENCE_COLOR = "#c2185b"
 
-# Overlay-Kontur: halber Pegel des Rufs über dem Rauschteppich, mindestens
-# REFERENCE_CONTOUR_MIN_DB (sonst würde in ruhigen Aufnahmen Rauschen umrandet)
-REFERENCE_CONTOUR_LEVEL = 0.5
-REFERENCE_CONTOUR_MIN_DB = 10.0
+# Overlay-Verlauf: Nur was mindestens so weit über dem Rauschteppich liegt,
+# zählt zum Ruf – ein Anteil des lautesten Pegels im Ausschnitt, mindestens
+# REFERENCE_TRACE_MIN_DB (sonst würde in ruhigen Aufnahmen Rauschen gezeichnet)
+REFERENCE_TRACE_LEVEL = 0.4
+REFERENCE_TRACE_MIN_DB = 10.0
+
+# Verlauf: kürzere Stücke (Klicks, Rauschspitzen) fallen weg
+REFERENCE_TRACE_MIN_SECONDS = 0.025
+# Höchstens so viele Linien gleichzeitig (Grundton und Obertöne)
+REFERENCE_TRACE_MAX_PEAKS = 4
+# Lücke (s), über die eine Linie hinweg fortgesetzt wird
+REFERENCE_TRACE_MAX_GAP_SECONDS = 0.012
 
 # Ab dieser Mausbewegung (Pixel) ist ein Klick ein Ziehen
 DRAG_THRESHOLD_PIXELS = 4
@@ -800,6 +808,144 @@ def best_alignment(target, pattern):
 
     lag = int(np.argmax(correlation))
     return lag, float(max(correlation[lag], 0.0))
+
+
+def trace_level(values):
+    """Schwelle (dB über Rauschteppich), ab der ein Pixel zum Ruf zählt."""
+
+    if values.size == 0:
+        return REFERENCE_TRACE_MIN_DB
+
+    return max(
+        REFERENCE_TRACE_MIN_DB,
+        REFERENCE_TRACE_LEVEL * float(np.percentile(values, 99.9)),
+    )
+
+
+def _frame_peaks(column, level, freqs, bin_width):
+    """
+    Spitzen eines Frames über level: [(Frequenz, Pegel)], die stärksten
+    zuerst. Die Frequenz ist parabolisch zwischen den Stufen interpoliert,
+    damit der Verlauf nicht treppig wird.
+    """
+
+    inner = column[1:-1]
+    is_peak = (inner >= level) & (inner >= column[:-2]) & (inner > column[2:])
+    indices = np.nonzero(is_peak)[0] + 1
+
+    if len(indices) == 0:
+        return []
+
+    indices = indices[np.argsort(column[indices])[::-1]]
+    peaks = []
+
+    for index in indices:
+
+        left, middle, right = column[index - 1], column[index], column[index + 1]
+        curvature = left - 2 * middle + right
+        shift = 0.5 * (left - right) / curvature if curvature < 0 else 0.0
+        frequency = freqs[index] + float(np.clip(shift, -0.5, 0.5)) * bin_width
+
+        # Nebenmaxima direkt neben einer stärkeren Spitze sind derselbe Ton
+        if any(abs(frequency - f) < 3 * bin_width for f, _ in peaks):
+            continue
+
+        peaks.append((frequency, float(middle)))
+
+        if len(peaks) >= REFERENCE_TRACE_MAX_PEAKS:
+            break
+
+    return peaks
+
+
+def call_traces(excess, frame_step, freqs, level=None):
+    """
+    Vom Rauschen bereinigter Verlauf des Rufs: je Frame die Frequenzen der
+    Spitzen über dem Rauschteppich, zu Linien über die Zeit verbunden
+    (Grundton und Obertöne getrennt). Kurze Stücke – Klicks, einzelne
+    Rauschspitzen – fallen weg.
+
+    excess: Pegel über dem Rauschteppich [Frames × Frequenzen].
+    Rückgabe: Liste von (Frame-Indizes, Frequenzen in Hz, Pegel in dB).
+    """
+
+    excess = np.asarray(excess, dtype=np.float64)
+    freqs = np.asarray(freqs, dtype=np.float64)
+
+    if excess.ndim != 2 or excess.shape[0] == 0 or excess.shape[1] < 3:
+        return []
+
+    if level is None:
+        level = trace_level(excess)
+
+    # Tiefe Frequenzen (Wind, Verkehr) gehören nicht zum Ruf
+    excess = np.where(freqs >= REFERENCE_MIN_FREQUENCY, excess, 0.0)
+
+    bin_width = freqs[1] - freqs[0]
+    max_gap = max(1, int(round(REFERENCE_TRACE_MAX_GAP_SECONDS / frame_step)))
+    min_frames = max(3, int(math.ceil(REFERENCE_TRACE_MIN_SECONDS / frame_step)))
+
+    finished, active = [], []
+
+    for frame, column in enumerate(excess):
+
+        peaks = _frame_peaks(column, level, freqs, bin_width)
+
+        # Linien, die zu lange keine Fortsetzung hatten, abschließen
+        still_active = []
+        for track in active:
+            (finished if frame - track["frames"][-1] > max_gap else still_active).append(track)
+        active = still_active
+
+        # Spitzen den nächstgelegenen Linien zuordnen (gierig, kleinster
+        # Abstand zuerst). Erlaubt sind schnelle Frequenzsprünge, wie sie bei
+        # steilen Rufen vorkommen – aber kein Wechsel zum nächsten Oberton.
+        pairs = []
+        for t, track in enumerate(active):
+            last = track["freqs"][-1]
+            frames = frame - track["frames"][-1]
+            limit = frames * max(4 * bin_width, 0.12 * last)
+            for p, (frequency, _strength) in enumerate(peaks):
+                distance = abs(frequency - last)
+                if distance <= limit:
+                    pairs.append((distance, t, p))
+
+        used_tracks, used_peaks = set(), set()
+        for _distance, t, p in sorted(pairs):
+            if t in used_tracks or p in used_peaks:
+                continue
+            used_tracks.add(t)
+            used_peaks.add(p)
+            track = active[t]
+            track["frames"].append(frame)
+            track["freqs"].append(peaks[p][0])
+            track["levels"].append(peaks[p][1])
+
+        for p, (frequency, strength) in enumerate(peaks):
+            if p not in used_peaks:
+                active.append({"frames": [frame], "freqs": [frequency], "levels": [strength]})
+
+    finished.extend(active)
+    traces = []
+
+    for track in finished:
+
+        frames = np.asarray(track["frames"])
+
+        if frames[-1] - frames[0] + 1 < min_frames:
+            continue
+
+        values = np.asarray(track["freqs"])
+
+        # Leicht glätten (3 Punkte), Enden bleiben
+        if len(values) >= 3:
+            values = values.copy()
+            values[1:-1] = (values[:-2] + values[1:-1] + values[2:]) / 3
+
+        traces.append((frames, values, np.asarray(track["levels"])))
+
+    traces.sort(key=lambda trace: trace[0][0])
+    return traces
 
 
 class XenoCantoKeyDialog(QDialog):

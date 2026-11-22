@@ -838,9 +838,12 @@ Referenzaufnahme der von BirdNET angegebenen Art von
 - **Ausschnitt:** 3 Sekunden, automatisch an der lautesten Stelle der
   Aufnahme. Ziehen mit der Maus im Referenzfeld zeigt einen anderen Teil der
   Aufnahme.
-- **Overlay:** Die Kontur der lauten Anteile des Referenzausschnitts liegt
-  himbeerrot über dem Spektrogramm. Der Gegenhörer richtet sie automatisch am
-  besten passenden Zeitpunkt aus. Sie lässt sich mit der Maus waagerecht
+- **Overlay:** Der vom Rauschen bereinigte Verlauf des Referenzrufs liegt als
+  himbeerrote Linie über dem Spektrogramm: je Zeitpunkt die Frequenz des
+  Rufs, Grundton und Obertöne als eigene Linien, lautere Abschnitte dicker.
+  Gleichmäßiges Rauschen, Klicks und kurze Rauschspitzen fallen weg. Der
+  Gegenhörer richtet den Verlauf automatisch am besten passenden Zeitpunkt
+  aus. Er lässt sich mit der Maus waagerecht
   verschieben, die Frequenz bleibt fest. Rechtsklick → „Overlay automatisch
   ausrichten“ stellt die Ausrichtung wieder her. Ein Klick ohne Ziehen spielt
   wie gewohnt ab.
