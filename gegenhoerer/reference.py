@@ -66,6 +66,9 @@ REFERENCE_MIN_FREQUENCY = 150.0
 # Abspiellinie ab
 REFERENCE_COLOR = "#c2185b"
 
+# Deckkraft des Overlays: das Spektrogramm darunter bleibt gut lesbar
+REFERENCE_OVERLAY_ALPHA = 0.45
+
 # Overlay-Verlauf: Nur was mindestens so weit über dem Rauschteppich liegt,
 # zählt zum Ruf – ein Anteil des lautesten Pegels im Ausschnitt, mindestens
 # REFERENCE_TRACE_MIN_DB (sonst würde in ruhigen Aufnahmen Rauschen gezeichnet)

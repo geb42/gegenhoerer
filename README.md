@@ -840,7 +840,7 @@ Referenzaufnahme der von BirdNET angegebenen Art von
   Aufnahme.
 - **Overlay:** Der vom Rauschen bereinigte Verlauf des Referenzrufs liegt als
   himbeerrote Linie über dem Spektrogramm: je Zeitpunkt die Frequenz des
-  Rufs, Grundton und Obertöne als eigene Linien, lautere Abschnitte dicker.
+  Rufs, Grundton und Obertöne als eigene Linien, lautere Linien dicker, leicht durchscheinend.
   Gleichmäßiges Rauschen, Klicks und kurze Rauschspitzen fallen weg. Der
   Gegenhörer richtet den Verlauf automatisch am besten passenden Zeitpunkt
   aus. Er lässt sich mit der Maus waagerecht

@@ -7,6 +7,7 @@ import numpy as np
 from matplotlib.backends.backend_qt5agg import FigureCanvasQTAgg as FigureCanvas
 from matplotlib import patheffects
 from matplotlib.collections import LineCollection
+from matplotlib.colors import to_rgba
 from matplotlib.transforms import Affine2D
 from PyQt5.QtCore import QTimer, QUrl, Qt, pyqtSignal
 from PyQt5.QtGui import QDesktopServices
@@ -19,6 +20,7 @@ from .reference import (
     REFERENCE_COLOR,
     REFERENCE_EXCERPT_SECONDS,
     REFERENCE_MIN_FREQUENCY,
+    REFERENCE_OVERLAY_ALPHA,
     best_alignment,
     box_smooth,
     call_traces,
@@ -494,7 +496,7 @@ class SpectrogramWidget(QWidget):
         """
         Vom Rauschen bereinigter Verlauf des Referenzrufs (Frequenz über die
         Zeit, Grundton und Obertöne) als Linien über dem Spektrogramm. Lautere
-        Abschnitte sind dicker gezeichnet.
+        Linien sind dicker gezeichnet.
         """
 
         reference = self.reference
@@ -524,12 +526,13 @@ class SpectrogramWidget(QWidget):
         self._overlay_shift.clear().translate(self.overlay_offset, 0)
         transform = self._overlay_shift + self.ax.transData
 
+        # Jede Linie als ein durchgehender Pfad: Teilstücke würden sich an den
+        # Enden überlappen und die Transparenz dort wieder aufheben
         segments, strengths = [], []
         for frames, freqs, levels in traces:
             x = (low + frames) * reference.frame_step - start
-            points = np.column_stack([x, freqs / 1000])
-            segments.extend(np.stack([points[:-1], points[1:]], axis=1))
-            strengths.extend((levels[:-1] + levels[1:]) / 2)
+            segments.append(np.column_stack([x, freqs / 1000]))
+            strengths.append(float(np.median(levels)))
 
         strengths = np.asarray(strengths)
         span = max(float(strengths.max() - strengths.min()), 1e-9)
@@ -537,16 +540,17 @@ class SpectrogramWidget(QWidget):
 
         lines = LineCollection(
             segments,
-            colors=REFERENCE_COLOR,
+            colors=[to_rgba(REFERENCE_COLOR, REFERENCE_OVERLAY_ALPHA)],
             linewidths=widths,
             capstyle="round",
             joinstyle="round",
             transform=transform,
             zorder=3,
         )
-        # Heller Rand: bleibt auch über dunkelblauen Rufen sichtbar
+        # Dezenter heller Rand: bleibt auch über dunkelblauen Rufen sichtbar,
+        # verdeckt das Spektrogramm darunter aber kaum
         lines.set_path_effects([
-            patheffects.Stroke(linewidth=3.6, foreground="white", alpha=0.85),
+            patheffects.Stroke(linewidth=3.2, foreground="white", alpha=0.35),
             patheffects.Normal(),
         ])
         self.ax.add_collection(lines, autolim=False)
