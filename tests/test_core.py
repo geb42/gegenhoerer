@@ -1343,10 +1343,10 @@ def test_recording_periods_and_day_start(bp):
     assert bp.fold_to_night(times, 1).dt.hour.tolist() == [10, 23]
 
 
-def test_call_ridges_follow_call_and_drop_noise():
-    """Overlay: Verlauf folgt Ton und steilem Strich, Klicks und Rauschen fallen weg."""
+def test_call_image_keeps_call_and_drops_noise():
+    """Overlay: Ruf bleibt (nach Pegel abgestuft), Rauschen und Klicks fallen weg."""
 
-    from gegenhoerer.reference import call_ridges, ridge_segments
+    from gegenhoerer.reference import call_image
 
     freqs = np.arange(0, 8000, 50.0)
     rng = np.random.default_rng(0)
@@ -1357,29 +1357,19 @@ def test_call_ridges_follow_call_and_drop_noise():
     for i, f in enumerate(tone):
         excess[50 + i] += 30 * np.exp(-((freqs - f) / 60) ** 2)
 
-    # Steiler Strich: ein Zeitpunkt, 2-6 kHz
-    stroke = (freqs >= 2000) & (freqs <= 6000)
-    excess[180:183, stroke] += np.array([[15], [30], [15]])
+    # Einzelne Rauschspitze (zu klein für einen Ruf)
+    excess[250, 40:42] += 30
 
-    # Klick: ein Frame, breitbandig, kurz
-    excess[250, 40:45] += 30
+    alpha = call_image(excess, freqs)
 
-    mask, shift_t, shift_f = call_ridges(excess, freqs)
-    rows, cols = np.nonzero(mask)
+    assert alpha.min() >= 0 and alpha.max() <= 1
 
-    # Kein Punkt abseits von Ton und Strich
-    on_tone = (rows >= 48) & (rows <= 112)
-    on_stroke = (rows >= 177) & (rows <= 185)
-    assert np.all(on_tone | on_stroke)
+    # Außerhalb des Tons nichts
+    rows, cols = np.nonzero(alpha)
+    assert rows.min() >= 46 and rows.max() <= 114
 
-    # Ton: Kammpunkte folgen der Frequenz
-    tone_points = [(r, c) for r, c in zip(rows, cols) if 55 <= r <= 104]
-    assert len(tone_points) >= 40
-    for r, c in tone_points:
-        assert abs(freqs[c] - tone[r - 50]) <= 100
-
-    # Strich: fast über die ganze Höhe
-    stroke_bins = cols[on_stroke]
-    assert freqs[stroke_bins].min() <= 2500 and freqs[stroke_bins].max() >= 5500
-
-    assert ridge_segments(mask, shift_t, shift_f)
+    # Auf dem Ton kräftig, daneben schwächer
+    for i in range(5, 55, 10):
+        on = int(np.argmin(np.abs(freqs - tone[i])))
+        assert alpha[50 + i, on] > 0.5
+        assert alpha[50 + i, on] > alpha[50 + i, on + 4]

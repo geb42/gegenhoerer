@@ -5,9 +5,6 @@ import wave
 
 import numpy as np
 from matplotlib.backends.backend_qt5agg import FigureCanvasQTAgg as FigureCanvas
-from matplotlib import patheffects
-from matplotlib.patches import PathPatch
-from matplotlib.path import Path
 from matplotlib.colors import to_rgba
 from matplotlib.transforms import Affine2D
 from PyQt5.QtCore import QTimer, QUrl, Qt, pyqtSignal
@@ -23,10 +20,9 @@ from .reference import (
     REFERENCE_MIN_FREQUENCY,
     REFERENCE_OVERLAY_ALPHA,
     best_alignment,
-    call_ridges,
+    call_image,
     frame_range,
     license_label,
-    ridge_segments,
     noise_excess,
     resample_to_grid,
 )
@@ -102,6 +98,7 @@ class SpectrogramWidget(QWidget):
         self.overlay_offset = None      # Dateizeit des Referenzbeginns; None = automatisch
         self._overlay_shift = Affine2D()
         self._overlay_drawn = False
+        self._overlay_cache = (None, None)   # (Schlüssel, Deckkraft-Bild)
 
         self._request = None      # (Datei, Start, Ende, Titel, Artname)
         self._dirty = False       # Anfrage noch nicht gezeichnet
@@ -495,9 +492,9 @@ class SpectrogramWidget(QWidget):
 
     def _draw_overlay(self):
         """
-        Vom Rauschen bereinigter Verlauf des Referenzrufs als halbtransparente
-        Linien über dem Spektrogramm: Töne, Obertöne und steile Striche, ohne
-        Rauschen, Klicks und breite Flecken.
+        Vom Rauschen bereinigter Referenzruf als halbtransparentes Bild über
+        dem Spektrogramm: dieselbe Form wie im Referenzfeld, laute Anteile
+        kräftiger, Rauschen ausgeblendet.
         """
 
         reference = self.reference
@@ -509,45 +506,52 @@ class SpectrogramWidget(QWidget):
             return
 
         freqs = reference.freqs[band]
-        excess = subtract_noise_floor(reference.db[low:high][:, band], reference.floor[:, band])
-        mask, shift_t, shift_f = call_ridges(excess, freqs)
-        segments = ridge_segments(mask, shift_t, shift_f)
 
-        if not segments:
+        # Beim Blättern bleibt der Referenzausschnitt meist gleich -> nur
+        # einmal rechnen (bei dichtem Gesang einige 100 ms)
+        key = (reference.wav, low, high, len(freqs))
+        cached_key, alpha = self._overlay_cache
+        if cached_key != key:
+            excess = subtract_noise_floor(
+                reference.db[low:high][:, band], reference.floor[:, band]
+            )
+            alpha = call_image(excess, freqs)
+            self._overlay_cache = (key, alpha)
+
+        if not alpha.any():
             return
 
         if self.overlay_offset is None:
             self.overlay_offset = self._auto_overlay_offset(low, high)
 
-        # Frames/Frequenzstufen -> Referenzzeit (0 = Ausschnittbeginn) und kHz
-        points = np.asarray(segments, dtype=np.float64).reshape(-1, 2)
-        points[:, 0] = (low + points[:, 0]) * reference.frame_step - start
-        points[:, 1] = (freqs[0] + points[:, 1] * (freqs[1] - freqs[0])) / 1000
+        image = np.zeros(alpha.T.shape + (4,))
+        image[..., :3] = to_rgba(REFERENCE_COLOR)[:3]
+        image[..., 3] = alpha.T * REFERENCE_OVERLAY_ALPHA
 
-        # Ein einziger Pfad: Überlappende Stücke heben sonst die Transparenz auf
-        codes = np.tile([Path.MOVETO, Path.LINETO], len(segments))
-
-        # Verlauf über eine veränderliche Transformation verschieben -> Ziehen
-        # ohne Neuberechnung
+        # Bild in Referenzzeit (0 = Ausschnittbeginn) zeichnen und über eine
+        # veränderliche Transformation verschieben -> Ziehen ohne Neuberechnung
+        step = reference.frame_step
+        bin_width = freqs[1] - freqs[0]
         self._overlay_shift.clear().translate(self.overlay_offset, 0)
 
-        patch = PathPatch(
-            Path(points, codes),
-            fill=False,
-            edgecolor=to_rgba(REFERENCE_COLOR, REFERENCE_OVERLAY_ALPHA),
-            linewidth=1.6,
-            capstyle="round",
-            joinstyle="round",
+        xlim, ylim = self.ax.get_xlim(), self.ax.get_ylim()
+        self.ax.imshow(
+            image,
+            origin="lower",
+            aspect="auto",
+            interpolation="bilinear",
+            extent=(
+                (low - 0.5) * step - start,
+                (high - 0.5) * step - start,
+                (freqs[0] - bin_width / 2) / 1000,
+                (freqs[-1] + bin_width / 2) / 1000,
+            ),
             transform=self._overlay_shift + self.ax.transData,
             zorder=3,
         )
-        # Dezenter heller Rand: bleibt auch über dunkelblauen Rufen sichtbar,
-        # verdeckt das Spektrogramm darunter aber kaum
-        patch.set_path_effects([
-            patheffects.Stroke(linewidth=3.0, foreground="white", alpha=0.35),
-            patheffects.Normal(),
-        ])
-        self.ax.add_patch(patch)
+        # imshow passt sonst die Achsen an das (verschobene) Bild an
+        self.ax.set_xlim(xlim)
+        self.ax.set_ylim(ylim)
 
         self._overlay_drawn = True
 

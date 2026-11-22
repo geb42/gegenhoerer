@@ -838,15 +838,14 @@ Referenzaufnahme der von BirdNET angegebenen Art von
 - **Ausschnitt:** 3 Sekunden, automatisch an der lautesten Stelle der
   Aufnahme. Ziehen mit der Maus im Referenzfeld zeigt einen anderen Teil der
   Aufnahme.
-- **Overlay:** Der vom Rauschen bereinigte Verlauf des Referenzrufs liegt als
-  halbtransparente himbeerrote Linie über dem Spektrogramm: Töne und Obertöne
-  ebenso wie steile Striche und Pulse. Gezeichnet werden die Kammlinien des
-  Rufs über dem Rauschteppich; gleichmäßiges Rauschen, breite Flecken, Klicks
-  und kurze Rauschspitzen fallen weg. Der Gegenhörer richtet den Verlauf
-  automatisch am besten passenden Zeitpunkt aus. Er lässt sich mit der Maus
-  waagerecht verschieben, die Frequenz bleibt fest. Rechtsklick → „Overlay automatisch
-  ausrichten“ stellt die Ausrichtung wieder her. Ein Klick ohne Ziehen spielt
-  wie gewohnt ab.
+- **Overlay:** Der vom Rauschen bereinigte Referenzruf liegt halbtransparent
+  in Himbeerrot über dem Spektrogramm – in derselben Form wie im
+  Referenzfeld, laute Anteile kräftiger als leise. Gleichmäßiges Rauschen,
+  einzelne Rauschspitzen und Wind unter 150 Hz sind ausgeblendet. Der
+  Gegenhörer richtet das Overlay automatisch am besten passenden Zeitpunkt
+  aus. Es lässt sich mit der Maus waagerecht verschieben, die Frequenz bleibt
+  fest. Rechtsklick → „Overlay automatisch ausrichten“ stellt die Ausrichtung
+  wieder her. Ein Klick ohne Ziehen spielt wie gewohnt ab.
 - **Abhören:** **R** oder der Button **„▶ Referenz (R)“** spielt den
   Referenzausschnitt ab, ein Klick ins Referenzfeld ab dieser Stelle. So lassen
   sich Erkennung (Leertaste) und Referenz (R) im Wechsel vergleichen; es läuft

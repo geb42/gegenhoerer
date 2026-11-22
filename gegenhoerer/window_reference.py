@@ -73,8 +73,8 @@ class ReferenceMixin:
 
         self.overlay_checkbox = QCheckBox("Overlay")
         self.overlay_checkbox.setToolTip(
-            "Verlauf des Referenzrufs (ohne Rauschen) über dem Spektrogramm zeigen.\n"
-            "Er wird automatisch ausgerichtet und lässt sich mit der Maus\n"
+            "Referenzruf ohne Rauschen über dem Spektrogramm zeigen.\n"
+            "Es wird automatisch ausgerichtet und lässt sich mit der Maus\n"
             "waagerecht verschieben; die Frequenz bleibt fest."
         )
 
