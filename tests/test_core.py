@@ -1343,27 +1343,43 @@ def test_recording_periods_and_day_start(bp):
     assert bp.fold_to_night(times, 1).dt.hour.tolist() == [10, 23]
 
 
-def test_call_traces_follow_call_and_drop_noise():
-    """Overlay: Verlauf folgt dem Ruf, Klicks und Rauschen fallen weg."""
+def test_call_ridges_follow_call_and_drop_noise():
+    """Overlay: Verlauf folgt Ton und steilem Strich, Klicks und Rauschen fallen weg."""
 
-    from gegenhoerer.reference import call_traces
+    from gegenhoerer.reference import call_ridges, ridge_segments
 
-    frame_step = 0.005
     freqs = np.arange(0, 8000, 50.0)
     rng = np.random.default_rng(0)
-    excess = rng.uniform(0, 3, (200, len(freqs)))
+    excess = rng.normal(0, 3, (300, len(freqs)))
 
-    # Fallender Ton 5 -> 3 kHz über 30 Frames (150 ms)
-    for i, f in enumerate(np.linspace(5000, 3000, 30)):
+    # Fallender Ton 5 -> 3 kHz über 60 Frames
+    tone = np.linspace(5000, 3000, 60)
+    for i, f in enumerate(tone):
         excess[50 + i] += 30 * np.exp(-((freqs - f) / 60) ** 2)
 
-    # Klick: ein Frame, breitbandig
-    excess[150] += 30
+    # Steiler Strich: ein Zeitpunkt, 2-6 kHz
+    stroke = (freqs >= 2000) & (freqs <= 6000)
+    excess[180:183, stroke] += np.array([[15], [30], [15]])
 
-    traces = call_traces(excess, frame_step, freqs)
+    # Klick: ein Frame, breitbandig, kurz
+    excess[250, 40:45] += 30
 
-    assert len(traces) == 1
-    frames, values, _levels = traces[0]
-    assert frames[0] == 50 and frames[-1] == 79
-    assert abs(values[0] - 5000) < 100 and abs(values[-1] - 3000) < 100
-    assert np.all(np.diff(values) < 0)
+    mask, shift_t, shift_f = call_ridges(excess, freqs)
+    rows, cols = np.nonzero(mask)
+
+    # Kein Punkt abseits von Ton und Strich
+    on_tone = (rows >= 48) & (rows <= 112)
+    on_stroke = (rows >= 177) & (rows <= 185)
+    assert np.all(on_tone | on_stroke)
+
+    # Ton: Kammpunkte folgen der Frequenz
+    tone_points = [(r, c) for r, c in zip(rows, cols) if 55 <= r <= 104]
+    assert len(tone_points) >= 40
+    for r, c in tone_points:
+        assert abs(freqs[c] - tone[r - 50]) <= 100
+
+    # Strich: fast über die ganze Höhe
+    stroke_bins = cols[on_stroke]
+    assert freqs[stroke_bins].min() <= 2500 and freqs[stroke_bins].max() >= 5500
+
+    assert ridge_segments(mask, shift_t, shift_f)

@@ -6,7 +6,8 @@ import wave
 import numpy as np
 from matplotlib.backends.backend_qt5agg import FigureCanvasQTAgg as FigureCanvas
 from matplotlib import patheffects
-from matplotlib.collections import LineCollection
+from matplotlib.patches import PathPatch
+from matplotlib.path import Path
 from matplotlib.colors import to_rgba
 from matplotlib.transforms import Affine2D
 from PyQt5.QtCore import QTimer, QUrl, Qt, pyqtSignal
@@ -22,10 +23,10 @@ from .reference import (
     REFERENCE_MIN_FREQUENCY,
     REFERENCE_OVERLAY_ALPHA,
     best_alignment,
-    box_smooth,
-    call_traces,
+    call_ridges,
     frame_range,
     license_label,
+    ridge_segments,
     noise_excess,
     resample_to_grid,
 )
@@ -494,9 +495,9 @@ class SpectrogramWidget(QWidget):
 
     def _draw_overlay(self):
         """
-        Vom Rauschen bereinigter Verlauf des Referenzrufs (Frequenz über die
-        Zeit, Grundton und Obertöne) als Linien über dem Spektrogramm. Lautere
-        Linien sind dicker gezeichnet.
+        Vom Rauschen bereinigter Verlauf des Referenzrufs als halbtransparente
+        Linien über dem Spektrogramm: Töne, Obertöne und steile Striche, ohne
+        Rauschen, Klicks und breite Flecken.
         """
 
         reference = self.reference
@@ -507,53 +508,46 @@ class SpectrogramWidget(QWidget):
         if high - low < 3 or band.sum() < 3:
             return
 
-        # Über die Zeit nur wenig glätten, sonst verschmieren schnelle Rufe
-        db = reference.db[low:high][:, band]
-        excess = box_smooth(
-            np.maximum(subtract_noise_floor(db, reference.floor[:, band]), 0.0),
-            frames=3, bins=3,
-        )
-        traces = call_traces(excess, reference.frame_step, reference.freqs[band])
+        freqs = reference.freqs[band]
+        excess = subtract_noise_floor(reference.db[low:high][:, band], reference.floor[:, band])
+        mask, shift_t, shift_f = call_ridges(excess, freqs)
+        segments = ridge_segments(mask, shift_t, shift_f)
 
-        if not traces:
+        if not segments:
             return
 
         if self.overlay_offset is None:
             self.overlay_offset = self._auto_overlay_offset(low, high)
 
-        # Verlauf in Referenzzeit (0 = Ausschnittbeginn) zeichnen und über eine
-        # veränderliche Transformation verschieben -> Ziehen ohne Neuberechnung
+        # Frames/Frequenzstufen -> Referenzzeit (0 = Ausschnittbeginn) und kHz
+        points = np.asarray(segments, dtype=np.float64).reshape(-1, 2)
+        points[:, 0] = (low + points[:, 0]) * reference.frame_step - start
+        points[:, 1] = (freqs[0] + points[:, 1] * (freqs[1] - freqs[0])) / 1000
+
+        # Ein einziger Pfad: Überlappende Stücke heben sonst die Transparenz auf
+        codes = np.tile([Path.MOVETO, Path.LINETO], len(segments))
+
+        # Verlauf über eine veränderliche Transformation verschieben -> Ziehen
+        # ohne Neuberechnung
         self._overlay_shift.clear().translate(self.overlay_offset, 0)
-        transform = self._overlay_shift + self.ax.transData
 
-        # Jede Linie als ein durchgehender Pfad: Teilstücke würden sich an den
-        # Enden überlappen und die Transparenz dort wieder aufheben
-        segments, strengths = [], []
-        for frames, freqs, levels in traces:
-            x = (low + frames) * reference.frame_step - start
-            segments.append(np.column_stack([x, freqs / 1000]))
-            strengths.append(float(np.median(levels)))
-
-        strengths = np.asarray(strengths)
-        span = max(float(strengths.max() - strengths.min()), 1e-9)
-        widths = 0.9 + 1.9 * (strengths - strengths.min()) / span
-
-        lines = LineCollection(
-            segments,
-            colors=[to_rgba(REFERENCE_COLOR, REFERENCE_OVERLAY_ALPHA)],
-            linewidths=widths,
+        patch = PathPatch(
+            Path(points, codes),
+            fill=False,
+            edgecolor=to_rgba(REFERENCE_COLOR, REFERENCE_OVERLAY_ALPHA),
+            linewidth=1.6,
             capstyle="round",
             joinstyle="round",
-            transform=transform,
+            transform=self._overlay_shift + self.ax.transData,
             zorder=3,
         )
         # Dezenter heller Rand: bleibt auch über dunkelblauen Rufen sichtbar,
         # verdeckt das Spektrogramm darunter aber kaum
-        lines.set_path_effects([
-            patheffects.Stroke(linewidth=3.2, foreground="white", alpha=0.35),
+        patch.set_path_effects([
+            patheffects.Stroke(linewidth=3.0, foreground="white", alpha=0.35),
             patheffects.Normal(),
         ])
-        self.ax.add_collection(lines, autolim=False)
+        self.ax.add_patch(patch)
 
         self._overlay_drawn = True
 

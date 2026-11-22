@@ -71,16 +71,18 @@ REFERENCE_OVERLAY_ALPHA = 0.45
 
 # Overlay-Verlauf: Nur was mindestens so weit über dem Rauschteppich liegt,
 # zählt zum Ruf – ein Anteil des lautesten Pegels im Ausschnitt, mindestens
-# REFERENCE_TRACE_MIN_DB (sonst würde in ruhigen Aufnahmen Rauschen gezeichnet)
-REFERENCE_TRACE_LEVEL = 0.4
-REFERENCE_TRACE_MIN_DB = 10.0
+# REFERENCE_TRACE_MIN_DB. Die Schwelle darf niedrig sein: Rauschen bildet keine
+# Kammlinien und fällt beim Kammlinien-Filter weg.
+REFERENCE_TRACE_LEVEL = 0.3
+REFERENCE_TRACE_MIN_DB = 5.0
 
-# Verlauf: kürzere Stücke (Klicks, Rauschspitzen) fallen weg
-REFERENCE_TRACE_MIN_SECONDS = 0.025
-# Höchstens so viele Linien gleichzeitig (Grundton und Obertöne)
-REFERENCE_TRACE_MAX_PEAKS = 4
-# Lücke (s), über die eine Linie hinweg fortgesetzt wird
-REFERENCE_TRACE_MAX_GAP_SECONDS = 0.012
+# Kammlinien: wie deutlich linienförmig (0 = rund, 1 = Linie) und wie scharf
+# (Anteil der schärfsten Kämme im Ausschnitt) ein Punkt sein muss. Flächiges
+# Rauschen und breite Flecken fallen so heraus, Töne und steile Striche bleiben.
+REFERENCE_TRACE_ANISOTROPY = 0.3
+REFERENCE_TRACE_SHARPNESS = 0.07
+# Kürzere zusammenhängende Stücke (Pixel) fallen weg
+REFERENCE_TRACE_MIN_PIXELS = 10
 
 # Ab dieser Mausbewegung (Pixel) ist ein Klick ein Ziehen
 DRAG_THRESHOLD_PIXELS = 4
@@ -848,130 +850,143 @@ def trace_level(values):
     )
 
 
-def _frame_peaks(column, level, freqs, bin_width):
-    """
-    Spitzen eines Frames über level: [(Frequenz, Pegel)], die stärksten
-    zuerst. Die Frequenz ist parabolisch zwischen den Stufen interpoliert,
-    damit der Verlauf nicht treppig wird.
-    """
+def _connected_parts(mask, min_size):
+    """Nur 8-zusammenhängende Teile von mask mit mindestens min_size Pixeln."""
 
-    inner = column[1:-1]
-    is_peak = (inner >= level) & (inner >= column[:-2]) & (inner > column[2:])
-    indices = np.nonzero(is_peak)[0] + 1
+    rows, cols = mask.shape
+    seen = np.zeros(mask.shape, dtype=bool)
+    keep = np.zeros(mask.shape, dtype=bool)
 
-    if len(indices) == 0:
-        return []
+    for start in map(tuple, np.argwhere(mask)):
 
-    indices = indices[np.argsort(column[indices])[::-1]]
-    peaks = []
-
-    for index in indices:
-
-        left, middle, right = column[index - 1], column[index], column[index + 1]
-        curvature = left - 2 * middle + right
-        shift = 0.5 * (left - right) / curvature if curvature < 0 else 0.0
-        frequency = freqs[index] + float(np.clip(shift, -0.5, 0.5)) * bin_width
-
-        # Nebenmaxima direkt neben einer stärkeren Spitze sind derselbe Ton
-        if any(abs(frequency - f) < 3 * bin_width for f, _ in peaks):
+        if seen[start]:
             continue
 
-        peaks.append((frequency, float(middle)))
+        seen[start] = True
+        stack, part = [start], []
 
-        if len(peaks) >= REFERENCE_TRACE_MAX_PEAKS:
-            break
+        while stack:
+            i, j = stack.pop()
+            part.append((i, j))
+            for a in (i - 1, i, i + 1):
+                for b in (j - 1, j, j + 1):
+                    if 0 <= a < rows and 0 <= b < cols and mask[a, b] and not seen[a, b]:
+                        seen[a, b] = True
+                        stack.append((a, b))
 
-    return peaks
+        if len(part) >= min_size:
+            part = np.asarray(part)
+            keep[part[:, 0], part[:, 1]] = True
+
+    return keep
 
 
-def call_traces(excess, frame_step, freqs, level=None):
+def call_ridges(excess, freqs, level=None):
     """
-    Vom Rauschen bereinigter Verlauf des Rufs: je Frame die Frequenzen der
-    Spitzen über dem Rauschteppich, zu Linien über die Zeit verbunden
-    (Grundton und Obertöne getrennt). Kurze Stücke – Klicks, einzelne
-    Rauschspitzen – fallen weg.
+    Vom Rauschen bereinigter Verlauf des Rufs: die Kammlinien im Pegel über
+    dem Rauschteppich – bei Tönen die Frequenz über die Zeit, bei steilen
+    Strichen die Zeit über die Frequenz. Gefunden über die Krümmung
+    (Hesse-Matrix) des geglätteten Pegels: Ein Kamm ist quer zu seiner
+    Richtung stark gekrümmt und entlang kaum. Flächiges Rauschen, breite
+    Flecken und kurze Stücke (Klicks, Rauschspitzen) fallen weg.
 
-    excess: Pegel über dem Rauschteppich [Frames × Frequenzen].
-    Rückgabe: Liste von (Frame-Indizes, Frequenzen in Hz, Pegel in dB).
+    excess: Pegel über dem Rauschteppich [Frames × Frequenzen], ungeglättet.
+    Rückgabe: (Maske der Kammpunkte, Versatz in Frames, Versatz in
+    Frequenzstufen) – die Versätze verschieben jeden Punkt subpixelgenau auf
+    die Kammmitte.
     """
 
     excess = np.asarray(excess, dtype=np.float64)
     freqs = np.asarray(freqs, dtype=np.float64)
+    empty = np.zeros(excess.shape, dtype=bool)
 
-    if excess.ndim != 2 or excess.shape[0] == 0 or excess.shape[1] < 3:
-        return []
-
-    if level is None:
-        level = trace_level(excess)
+    if excess.ndim != 2 or min(excess.shape) < 3:
+        return empty, np.zeros(excess.shape), np.zeros(excess.shape)
 
     # Tiefe Frequenzen (Wind, Verkehr) gehören nicht zum Ruf
-    excess = np.where(freqs >= REFERENCE_MIN_FREQUENCY, excess, 0.0)
+    excess = np.where(freqs >= REFERENCE_MIN_FREQUENCY, np.maximum(excess, 0.0), 0.0)
 
-    bin_width = freqs[1] - freqs[0]
-    max_gap = max(1, int(round(REFERENCE_TRACE_MAX_GAP_SECONDS / frame_step)))
-    min_frames = max(3, int(math.ceil(REFERENCE_TRACE_MIN_SECONDS / frame_step)))
+    # Zweimal Kastenfilter ≈ Gaußfilter; über die Zeit (~25 ms) etwas stärker
+    # als über die Frequenz, damit leise lange Töne durchgehend bleiben
+    once = box_smooth(excess, 5, 3)
+    smooth = box_smooth(once, 5, 3)
 
-    finished, active = [], []
+    if level is None:
+        level = trace_level(once)
 
-    for frame, column in enumerate(excess):
+    dt, df = np.gradient(smooth)
+    dtt = np.gradient(dt, axis=0)
+    dff = np.gradient(df, axis=1)
+    dtf = np.gradient(dt, axis=1)
 
-        peaks = _frame_peaks(column, level, freqs, bin_width)
+    # Eigenwerte der Hesse-Matrix: curve = stärkste Krümmung (quer zum Kamm)
+    half_trace = (dtt + dff) / 2
+    root = np.sqrt(np.maximum(half_trace ** 2 - (dtt * dff - dtf ** 2), 0.0))
+    curve, other = half_trace - root, half_trace + root
 
-        # Linien, die zu lange keine Fortsetzung hatten, abschließen
-        still_active = []
-        for track in active:
-            (finished if frame - track["frames"][-1] > max_gap else still_active).append(track)
-        active = still_active
+    # Richtung quer zum Kamm (Eigenvektor zu curve)
+    nt, nf = dtf, curve - dtt
+    flat = np.abs(nt) + np.abs(nf) < 1e-12
+    nt, nf = np.where(flat, curve - dff, nt), np.where(flat, dtf, nf)
+    flat = np.abs(nt) + np.abs(nf) < 1e-12
+    nt, nf = np.where(flat, 1.0, nt), np.where(flat, 0.0, nf)
+    length = np.hypot(nt, nf)
+    nt, nf = nt / length, nf / length
 
-        # Spitzen den nächstgelegenen Linien zuordnen (gierig, kleinster
-        # Abstand zuerst). Erlaubt sind schnelle Frequenzsprünge, wie sie bei
-        # steilen Rufen vorkommen – aber kein Wechsel zum nächsten Oberton.
-        pairs = []
-        for t, track in enumerate(active):
-            last = track["freqs"][-1]
-            frames = frame - track["frames"][-1]
-            limit = frames * max(4 * bin_width, 0.12 * last)
-            for p, (frequency, _strength) in enumerate(peaks):
-                distance = abs(frequency - last)
-                if distance <= limit:
-                    pairs.append((distance, t, p))
+    # Abstand zur Kammmitte quer zum Kamm (Newton-Schritt)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        offset = -(dt * nt + df * nf) / curve
+    offset = np.nan_to_num(offset, nan=1.0, posinf=1.0, neginf=1.0)
 
-        used_tracks, used_peaks = set(), set()
-        for _distance, t, p in sorted(pairs):
-            if t in used_tracks or p in used_peaks:
-                continue
-            used_tracks.add(t)
-            used_peaks.add(p)
-            track = active[t]
-            track["frames"].append(frame)
-            track["freqs"].append(peaks[p][0])
-            track["levels"].append(peaks[p][1])
+    candidates = (curve < 0) & (smooth >= level)
 
-        for p, (frequency, strength) in enumerate(peaks):
-            if p not in used_peaks:
-                active.append({"frames": [frame], "freqs": [frequency], "levels": [strength]})
+    if not candidates.any():
+        return empty, np.zeros(excess.shape), np.zeros(excess.shape)
 
-    finished.extend(active)
-    traces = []
+    sharpest = float(np.percentile(-curve[candidates], 95))
+    anisotropy = (np.abs(curve) - np.abs(other)) / (np.abs(curve) + np.abs(other) + 1e-12)
 
-    for track in finished:
+    mask = (
+        candidates
+        & (np.abs(offset) <= 0.5)
+        & (anisotropy >= REFERENCE_TRACE_ANISOTROPY)
+        & (-curve >= REFERENCE_TRACE_SHARPNESS * sharpest)
+    )
+    mask = _connected_parts(mask, REFERENCE_TRACE_MIN_PIXELS)
 
-        frames = np.asarray(track["frames"])
+    return mask, offset * nt, offset * nf
 
-        if frames[-1] - frames[0] + 1 < min_frames:
-            continue
 
-        values = np.asarray(track["freqs"])
+def ridge_segments(mask, shift_t=None, shift_f=None):
+    """
+    Benachbarte Kammpunkte als Linienstücke [(t1, f1), (t2, f2)] in Frames
+    bzw. Frequenzstufen. Diagonal wird nur verbunden, wenn es keinen Weg über
+    einen gemeinsamen Nachbarn gibt – sonst entstünden kleine Dreiecke.
+    """
 
-        # Leicht glätten (3 Punkte), Enden bleiben
-        if len(values) >= 3:
-            values = values.copy()
-            values[1:-1] = (values[:-2] + values[1:-1] + values[2:]) / 3
+    if shift_t is None:
+        shift_t = np.zeros(mask.shape)
+    if shift_f is None:
+        shift_f = np.zeros(mask.shape)
 
-        traces.append((frames, values, np.asarray(track["levels"])))
+    rows, cols = mask.shape
+    segments = []
 
-    traces.sort(key=lambda trace: trace[0][0])
-    return traces
+    def point(i, j):
+        return (i + shift_t[i, j], j + shift_f[i, j])
+
+    for i, j in np.argwhere(mask):
+
+        for a, b in ((i, j + 1), (i + 1, j)):
+            if a < rows and b < cols and mask[a, b]:
+                segments.append((point(i, j), point(a, b)))
+
+        for a, b in ((i + 1, j + 1), (i + 1, j - 1)):
+            if a < rows and 0 <= b < cols and mask[a, b] \
+                    and not mask[i, b] and not mask[a, j]:
+                segments.append((point(i, j), point(a, b)))
+
+    return segments
 
 
 class XenoCantoKeyDialog(QDialog):
