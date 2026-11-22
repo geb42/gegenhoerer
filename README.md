@@ -842,10 +842,9 @@ Referenzaufnahme der von BirdNET angegebenen Art von
   halbtransparente himbeerrote Linie über dem Spektrogramm: Töne und Obertöne
   ebenso wie steile Striche und Pulse. Gezeichnet werden die Kammlinien des
   Rufs über dem Rauschteppich; gleichmäßiges Rauschen, breite Flecken, Klicks
-  und kurze Rauschspitzen fallen weg. Der
-  Gegenhörer richtet den Verlauf automatisch am besten passenden Zeitpunkt
-  aus. Er lässt sich mit der Maus waagerecht
-  verschieben, die Frequenz bleibt fest. Rechtsklick → „Overlay automatisch
+  und kurze Rauschspitzen fallen weg. Der Gegenhörer richtet den Verlauf
+  automatisch am besten passenden Zeitpunkt aus. Er lässt sich mit der Maus
+  waagerecht verschieben, die Frequenz bleibt fest. Rechtsklick → „Overlay automatisch
   ausrichten“ stellt die Ausrichtung wieder her. Ein Klick ohne Ziehen spielt
   wie gewohnt ab.
 - **Abhören:** **R** oder der Button **„▶ Referenz (R)“** spielt den
