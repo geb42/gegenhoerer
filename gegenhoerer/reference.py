@@ -514,6 +514,29 @@ def convert_to_wav(source, target):
     raise ReferenceLoadError(error)
 
 
+# Schlüssel für die Entwicklung: Umgebungsvariable oder Datei im
+# Repository-Ordner (steht in .gitignore, wird nie committet)
+XENO_CANTO_KEY_ENVIRONMENT = "XENO_CANTO_API_KEY"
+XENO_CANTO_KEY_FILE = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".xeno-canto-key"
+)
+
+
+def development_api_key():
+    """API-Schlüssel aus XENO_CANTO_API_KEY oder .xeno-canto-key, sonst ""."""
+
+    key = os.environ.get(XENO_CANTO_KEY_ENVIRONMENT, "").strip()
+
+    if key:
+        return key
+
+    try:
+        with open(XENO_CANTO_KEY_FILE, encoding="utf-8") as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
 def reference_cache_directory():
     """
     Zwischenspeicher für Referenzrufe:

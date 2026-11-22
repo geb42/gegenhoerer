@@ -876,6 +876,11 @@ xeno-canto verlangt seit Oktober 2025 einen kostenlosen API-Schlüssel:
 
 Der Schlüssel wird nur in den Einstellungen des Gegenhörers gespeichert.
 
+Für die Entwicklung kann der Schlüssel auch in der Datei `.xeno-canto-key` im
+Repository-Ordner oder in der Umgebungsvariablen `XENO_CANTO_API_KEY` stehen.
+Er gilt, wenn in den Einstellungen keiner eingetragen ist. Die Datei steht in
+`.gitignore` und wird nicht committet.
+
 ### Zwischenspeicher und Offline-Betrieb
 
 Heruntergeladene Aufnahmen werden in WAV umgewandelt (mit dem Paket

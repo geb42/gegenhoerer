@@ -186,6 +186,9 @@ def player(bp, qapp, monkeypatch, tmp_path, messages):
         lambda: str(tmp_path / "cache" / "xeno-canto"),
     )
 
+    # Ein lokaler Entwicklungsschlüssel (.xeno-canto-key) gilt in Tests nicht
+    patch_everywhere(monkeypatch, "development_api_key", lambda: "")
+
     window = bp.Gegenhoerer()
     window.settings.setValue("last_wav_folder", TESTDATA)
     window.resize(1400, 950)
