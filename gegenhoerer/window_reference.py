@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Gregor Baumert
 """Referenzruf von xeno-canto im Hauptfenster."""
 
 import html

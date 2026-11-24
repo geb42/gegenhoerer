@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Gregor Baumert
 """Prüfung der Erkennungen: Prüfdatei, Tasten, Sammelbewertung, Rückgängig."""
 
 import os

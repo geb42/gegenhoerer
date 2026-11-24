@@ -99,7 +99,9 @@ z. B. mit `sudo apt install fonts-noto-color-emoji`.
 ## Beispieldaten
 
 Im Ordner `examples/` liegen zwei BirdNET-Exporte (AudioMoth „Motte 1“ und
-„Motte 2“, Februar 2026):
+„Motte 2“, Februar 2026). Pfade, Standort und Kennungen sind
+anonymisiert: Die WAV-Pfade zeigen auf `/Users/beispiel/Aufnahmen/…`, als
+Standort steht ein Beispielpunkt in München.
 
 - `* BirdNET_CombinedTable.csv` – kombinierte Ergebnistabelle (diese Datei im Gegenhörer öffnen)
 - `BirdNET_SelectionTable.txt` – Raven-Selection-Table (lässt sich ebenfalls öffnen)
@@ -108,19 +110,23 @@ Im Ordner `examples/` liegen zwei BirdNET-Exporte (AudioMoth „Motte 1“ und
 - `index.html` (nur Card 1) – HTML-Übersicht der Erkennungen
 
 Außerdem liegt in `examples/BTO/` ein Export der BTO Acoustic Pipeline
-(Schleiereule, Februar 2026).
+(Schleiereule, Februar 2026; Benutzer `DEMO`, Koordinaten ersetzt).
 
 `examples/Artenliste_KW09.txt` ist eine mit BirdNET-Analyzer
-erzeugte Artenliste für den Standort und die Woche der Beispieldaten (siehe
+erzeugte Artenliste für den Raum München und die Woche der Beispieldaten (siehe
 [Eigene Artenliste erzeugen](#eigene-artenliste-erzeugen)).
 
 ### Testdaten (WAV)
 
-Die vollständigen Aufnahmen sind zu groß für das Repository. Im Ordner
-`testdata/` liegen 13 der WAV-Dateien (je 55 s, 96 kHz, zusammen etwa
-130 MB) in derselben Ordnerstruktur wie auf der Speicherkarte
-(`MOTTE1/20260227/…WAV`). Zu ihnen gehören 61 Erkennungen von Motte 1 und
-27 von Motte 2, darunter 7 Waldkauz-Erkennungen (nicht verifiziert).
+Im Ordner `testdata/` liegen 13 **künstlich erzeugte** WAV-Dateien (je 55 s,
+96 kHz, zusammen etwa 130 MB) in derselben Ordnerstruktur und mit denselben
+Namen wie auf der Speicherkarte (`MOTTE1/20260227/…WAV`). Echte Aufnahmen
+liegen bewusst nicht im Repository. Jede Datei enthält rosa Rauschen und an
+den Stellen der Erkennungen einen künstlichen Ruf: Eulen als tiefe Huhlaute,
+Motor als Brummen, alle anderen Arten als kurze Pfeiftöne. Wie bei einem
+AudioMoth stehen Zeit, Zeitzone und Gerät im WAV-Kommentar. Zu den Dateien
+gehören 61 Erkennungen von Motte 1 und 27 von Motte 2. Neu erzeugen mit
+`python testdata/erzeuge_testdaten.py`.
 
 Zum Ausprobieren eine Beispiel-CSV öffnen. Liegen die Originalaufnahmen nicht
 unter den Pfaden aus der CSV, fragt der Gegenhörer nach dem WAV-Ordner: dann
@@ -489,7 +495,7 @@ Abschnitt *Usage → CLI → birdnet_analyzer.species*
 - **Kommandozeile** (nach `pip install birdnet-analyzer`):
 
   ```bash
-  python -m birdnet_analyzer.species Artenliste_Woche08.txt --lat 48.13 --lon 11.37 --week 8 --sf_thresh 0.003
+  python -m birdnet_analyzer.species Artenliste_Woche08.txt --lat 48.1 --lon 11.4 --week 8 --sf_thresh 0.003
   ```
 
 Beim Einstellen beachten:
@@ -500,8 +506,8 @@ Beim Einstellen beachten:
   März ist Woche 9. Für einen längeren Zeitraum je Woche eine Liste erzeugen
   und unter „Artenliste …“ alle zusammen wählen; der Gegenhörer vereinigt sie.
 - **Schwellenwert für Eulen senken.** Der Standardwert 0,03 ist für
-  nachtaktive Arten zu hoch, weil sie bei eBird selten gemeldet werden: In
-  München Ende Februar liegen Waldkauz bei 0,027, Schleiereule bei 0,005
+  nachtaktive Arten zu hoch, weil sie bei eBird selten gemeldet werden:
+  Im Raum München liegen Ende Februar Waldkauz bei 0,027, Schleiereule bei 0,005
   und Uhu bei 0,004. Mit 0,03 würden alle Rufe dieser Arten als ⚠ markiert.
   Mit 0,003 stehen alle heimischen Eulen auf der Liste, Sommervögel wie
   Grauschnäpper, Mauersegler oder Tüpfelsumpfhuhn aber weiterhin nicht.
@@ -1056,6 +1062,23 @@ ein: X11-, D-Bus- und GStreamer-Bibliotheken, die Unicode-Tabellen von Qt
 (ICU, rund 30 MB) und libpython mit Debug-Symbolen. Außerdem nutzt numpy
 auf dem Mac die eingebaute Rechenbibliothek von Apple, unter Linux und
 Windows bringt es OpenBLAS (rund 25 MB) selbst mit.
+
+## Lizenz
+
+Copyright © 2026 Gregor Baumert
+
+- **Programmcode** (alles außer den unten genannten Daten): [GNU General
+  Public License, Version 3 oder neuer](LICENSE) (GPL-3.0-or-later). Der
+  Gegenhörer darf frei genutzt, verändert und weitergegeben werden; wer eine
+  veränderte Fassung weitergibt, muss sie ebenfalls unter der GPL mit
+  Quellcode weitergeben. Die GPL passt zu PyQt5, das ebenfalls unter der GPL
+  steht und in den fertigen Programmen mitgeliefert wird.
+- **Beispiel- und Testdaten** (`examples/`, die WAV-Dateien in `testdata/`,
+  die Diagramme in `docs/`): [CC0 1.0](LICENSE-CC0.txt), also ohne
+  Einschränkungen nutzbar, auch ohne Namensnennung.
+
+Referenzrufe von xeno-canto gehören nicht zum Gegenhörer; für sie gilt die
+Lizenz der jeweiligen Aufnahme (siehe [Lizenzen](#lizenzen) beim Referenzruf).
 
 ## Kontakt
 

@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Gregor Baumert
 """
 Umbrechende Bedienzeilen: Passt eine Zeile nicht in die Fensterbreite,
 rutschen ganze Gruppen in die nächste Zeile, statt abgeschnitten zu werden.

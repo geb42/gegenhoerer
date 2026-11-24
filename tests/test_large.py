@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Gregor Baumert
 """
 Große Datensätze (Issue #13): vektorisierte Berechnungen, Filter und
 Sortierung der Tabelle, verzögertes Speichern der Prüfdatei.

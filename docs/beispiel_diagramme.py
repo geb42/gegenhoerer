@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Gregor Baumert
 """
 Erzeugt die Beispiel-Diagramme im README aus examples/ (Motte 1 und 2).
 

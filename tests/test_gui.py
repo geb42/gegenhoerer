@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Gregor Baumert
 """
 Oberflächen-Tests mit den Beispiel-CSVs und den WAV-Dateien in testdata/:
 Laden, WAV-Suche, Spektrogramm, Prüfung per Taste, PNG-Export,
@@ -311,7 +313,7 @@ def test_plausibility_flags_and_filter(bp, player, examples):
 def test_choose_species_list_file(bp, player, examples, tmp_path, monkeypatch):
     load_motte1(player, examples)
 
-    species_list = tmp_path / "beispiel_kw09.txt"
+    species_list = tmp_path / "artenliste_kw09.txt"
     species_list.write_text("Strix aluco_Waldkauz\nTurdus merula_Amsel\n", encoding="utf-8")
 
     def accept(dialog):
@@ -323,7 +325,7 @@ def test_choose_species_list_file(bp, player, examples, tmp_path, monkeypatch):
     player.choose_species_list()
 
     assert player.settings.value("plausibility/mode") == bp.PLAUSIBILITY_FILES
-    assert player.species_list_label == "beispiel_kw09.txt"
+    assert player.species_list_label == "artenliste_kw09.txt"
 
     # Alles außer Waldkauz, Amsel und Nicht-Vogel-Klassen ist jetzt markiert
     expected = ~player.df["Common name"].isin(["Waldkauz", "Amsel"]) & ~player.df[

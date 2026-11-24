@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Gregor Baumert
 """Gemeinsame Konstanten: Spalten, Prüfstatus, Tasten, Wiedergabe-Knöpfe."""
 
 from PyQt5.QtCore import Qt

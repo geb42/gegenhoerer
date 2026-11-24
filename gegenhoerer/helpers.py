@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Gregor Baumert
 """Kleine Hilfsfunktionen: Ordnernamen, deutsche Sortierung, Rufzeiten, map_unique."""
 
 import re

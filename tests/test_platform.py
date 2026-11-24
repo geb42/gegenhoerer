@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Gregor Baumert
 """Plattformunabhängige Teile: Wiedergabe-Datenstrom, Pfade, Backend-Auswahl."""
 
 import wave

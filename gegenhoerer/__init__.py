@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Gregor Baumert
 """
 Gegenhörer: Erkennungen aus BirdNET, BTO und Raven anhören, prüfen und auswerten.
 

@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Gregor Baumert
 """Filterzeile des Hauptfensters: Recorder, Nacht und Zeitfenster."""
 
 from PyQt5.QtCore import QTime, Qt
