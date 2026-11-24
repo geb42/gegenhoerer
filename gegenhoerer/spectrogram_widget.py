@@ -5,6 +5,7 @@ import wave
 
 import numpy as np
 from matplotlib.backends.backend_qt5agg import FigureCanvasQTAgg as FigureCanvas
+from matplotlib.colors import to_rgba
 from matplotlib.transforms import Affine2D
 from PyQt5.QtCore import QTimer, QUrl, Qt, pyqtSignal
 from PyQt5.QtGui import QDesktopServices
@@ -15,11 +16,11 @@ from .helpers import safe_folder_name
 from .reference import (
     DRAG_THRESHOLD_PIXELS,
     REFERENCE_COLOR,
-    REFERENCE_CONTOUR_LEVEL,
-    REFERENCE_CONTOUR_MIN_DB,
     REFERENCE_EXCERPT_SECONDS,
     REFERENCE_MIN_FREQUENCY,
+    REFERENCE_OVERLAY_ALPHA,
     best_alignment,
+    call_image,
     frame_range,
     license_label,
     noise_excess,
@@ -54,7 +55,7 @@ class SpectrogramWidget(QWidget):
     Kontext davor und danach.
 
     Optional rechts daneben ein Referenzruf von xeno-canto im selben Maßstab
-    (gleiche kHz- und Sekundenskala) und dessen Kontur als verschiebbares
+    (gleiche kHz- und Sekundenskala) und dessen Verlauf als verschiebbares
     Overlay über dem Spektrogramm.
 
     Die Abspiellinien werden per Blitting gezeichnet (Hintergrund einmal
@@ -97,6 +98,7 @@ class SpectrogramWidget(QWidget):
         self.overlay_offset = None      # Dateizeit des Referenzbeginns; None = automatisch
         self._overlay_shift = Affine2D()
         self._overlay_drawn = False
+        self._overlay_cache = (None, None)   # (Schlüssel, Deckkraft-Bild)
 
         self._request = None      # (Datei, Start, Ende, Titel, Artname)
         self._dirty = False       # Anfrage noch nicht gezeichnet
@@ -489,7 +491,11 @@ class SpectrogramWidget(QWidget):
         )
 
     def _draw_overlay(self):
-        """Kontur der lauten Anteile des Referenzausschnitts über dem Spektrogramm."""
+        """
+        Vom Rauschen bereinigter Referenzruf als halbtransparentes Bild über
+        dem Spektrogramm: dieselbe Form wie im Referenzfeld, laute Anteile
+        kräftiger, Rauschen ausgeblendet.
+        """
 
         reference = self.reference
         band = self._reference_band()
@@ -499,39 +505,53 @@ class SpectrogramWidget(QWidget):
         if high - low < 3 or band.sum() < 3:
             return
 
-        values = reference.excess[low:high][:, band]
-        level = max(
-            REFERENCE_CONTOUR_MIN_DB,
-            REFERENCE_CONTOUR_LEVEL * float(np.percentile(values, 99.9)),
-        )
+        freqs = reference.freqs[band]
 
-        if values.max() <= level:
+        # Beim Blättern bleibt der Referenzausschnitt meist gleich -> nur
+        # einmal rechnen (bei dichtem Gesang einige 100 ms)
+        key = (reference.wav, low, high, len(freqs))
+        cached_key, alpha = self._overlay_cache
+        if cached_key != key:
+            excess = subtract_noise_floor(
+                reference.db[low:high][:, band], reference.floor[:, band]
+            )
+            alpha = call_image(excess, freqs)
+            self._overlay_cache = (key, alpha)
+
+        if not alpha.any():
             return
 
         if self.overlay_offset is None:
             self.overlay_offset = self._auto_overlay_offset(low, high)
 
-        # Kontur in Referenzzeit (0 = Ausschnittbeginn) zeichnen und über eine
+        image = np.zeros(alpha.T.shape + (4,))
+        image[..., :3] = to_rgba(REFERENCE_COLOR)[:3]
+        image[..., 3] = alpha.T * REFERENCE_OVERLAY_ALPHA
+
+        # Bild in Referenzzeit (0 = Ausschnittbeginn) zeichnen und über eine
         # veränderliche Transformation verschieben -> Ziehen ohne Neuberechnung
-        x = np.arange(low, high) * reference.frame_step - start
-        y = reference.freqs[band] / 1000
-
+        step = reference.frame_step
+        bin_width = freqs[1] - freqs[0]
         self._overlay_shift.clear().translate(self.overlay_offset, 0)
-        transform = self._overlay_shift + self.ax.transData
 
-        try:
-            self.ax.contourf(
-                x, y, values.T,
-                levels=[level, values.max() + 1.0],
-                colors=[REFERENCE_COLOR], alpha=0.16, transform=transform,
-            )
-            self.ax.contour(
-                x, y, values.T,
-                levels=[level],
-                colors=[REFERENCE_COLOR], linewidths=1.2, transform=transform,
-            )
-        except (ValueError, TypeError):
-            return
+        xlim, ylim = self.ax.get_xlim(), self.ax.get_ylim()
+        self.ax.imshow(
+            image,
+            origin="lower",
+            aspect="auto",
+            interpolation="bilinear",
+            extent=(
+                (low - 0.5) * step - start,
+                (high - 0.5) * step - start,
+                (freqs[0] - bin_width / 2) / 1000,
+                (freqs[-1] + bin_width / 2) / 1000,
+            ),
+            transform=self._overlay_shift + self.ax.transData,
+            zorder=3,
+        )
+        # imshow passt sonst die Achsen an das (verschobene) Bild an
+        self.ax.set_xlim(xlim)
+        self.ax.set_ylim(ylim)
 
         self._overlay_drawn = True
 

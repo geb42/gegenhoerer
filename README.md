@@ -843,12 +843,14 @@ Referenzaufnahme der von BirdNET angegebenen Art von
 - **Ausschnitt:** 3 Sekunden, automatisch an der lautesten Stelle der
   Aufnahme. Ziehen mit der Maus im Referenzfeld zeigt einen anderen Teil der
   Aufnahme.
-- **Overlay:** Die Kontur der lauten Anteile des Referenzausschnitts liegt
-  himbeerrot über dem Spektrogramm. Der Gegenhörer richtet sie automatisch am
-  besten passenden Zeitpunkt aus. Sie lässt sich mit der Maus waagerecht
-  verschieben, die Frequenz bleibt fest. Rechtsklick → „Overlay automatisch
-  ausrichten“ stellt die Ausrichtung wieder her. Ein Klick ohne Ziehen spielt
-  wie gewohnt ab.
+- **Overlay:** Der vom Rauschen bereinigte Referenzruf liegt halbtransparent
+  in Himbeerrot über dem Spektrogramm – in derselben Form wie im
+  Referenzfeld, laute Anteile kräftiger als leise. Gleichmäßiges Rauschen,
+  einzelne Rauschspitzen und Wind unter 150 Hz sind ausgeblendet. Der
+  Gegenhörer richtet das Overlay automatisch am besten passenden Zeitpunkt
+  aus. Es lässt sich mit der Maus waagerecht verschieben, die Frequenz bleibt
+  fest. Rechtsklick → „Overlay automatisch ausrichten“ stellt die Ausrichtung
+  wieder her. Ein Klick ohne Ziehen spielt wie gewohnt ab.
 - **Abhören:** **R** oder der Button **„▶ Referenz (R)“** spielt den
   Referenzausschnitt ab, ein Klick ins Referenzfeld ab dieser Stelle. So lassen
   sich Erkennung (Leertaste) und Referenz (R) im Wechsel vergleichen; es läuft
@@ -877,6 +879,11 @@ xeno-canto verlangt seit Oktober 2025 einen kostenlosen API-Schlüssel:
    Referenz fragt der Gegenhörer von selbst danach.
 
 Der Schlüssel wird nur in den Einstellungen des Gegenhörers gespeichert.
+
+Für die Entwicklung kann der Schlüssel auch in der Datei `.xeno-canto-key` im
+Repository-Ordner oder in der Umgebungsvariablen `XENO_CANTO_API_KEY` stehen.
+Er gilt, wenn in den Einstellungen keiner eingetragen ist. Die Datei steht in
+`.gitignore` und wird nicht committet.
 
 ### Zwischenspeicher und Offline-Betrieb
 

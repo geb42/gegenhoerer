@@ -26,6 +26,7 @@ from .reference import (
     XenoCantoKeyDialog,
     candidate_attribution,
     candidate_label,
+    development_api_key,
     fetch_reference,
     load_reference_data,
     reference_species,
@@ -72,8 +73,8 @@ class ReferenceMixin:
 
         self.overlay_checkbox = QCheckBox("Overlay")
         self.overlay_checkbox.setToolTip(
-            "Kontur des Referenzrufs über dem Spektrogramm zeigen.\n"
-            "Sie wird automatisch ausgerichtet und lässt sich mit der Maus\n"
+            "Referenzruf ohne Rauschen über dem Spektrogramm zeigen.\n"
+            "Es wird automatisch ausgerichtet und lässt sich mit der Maus\n"
             "waagerecht verschieben; die Frequenz bleibt fest."
         )
 
@@ -126,7 +127,8 @@ class ReferenceMixin:
     # --------------------------------------------------------
 
     def api_key(self):
-        return str(self.settings.value("xeno_canto_api_key", "", type=str) or "").strip()
+        key = str(self.settings.value("xeno_canto_api_key", "", type=str) or "").strip()
+        return key or development_api_key()
 
     def edit_api_key(self):
         """Schlüssel abfragen; True, wenn danach einer gespeichert ist."""

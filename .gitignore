@@ -5,3 +5,6 @@ __MACOSX/
 __pycache__/
 *.pyc
 .pytest_cache/
+
+# Lokaler xeno-canto-API-Schlüssel für die Entwicklung (nie committen)
+.xeno-canto-key

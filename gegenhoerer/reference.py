@@ -66,10 +66,20 @@ REFERENCE_MIN_FREQUENCY = 150.0
 # Abspiellinie ab
 REFERENCE_COLOR = "#c2185b"
 
-# Overlay-Kontur: halber Pegel des Rufs über dem Rauschteppich, mindestens
-# REFERENCE_CONTOUR_MIN_DB (sonst würde in ruhigen Aufnahmen Rauschen umrandet)
-REFERENCE_CONTOUR_LEVEL = 0.5
-REFERENCE_CONTOUR_MIN_DB = 10.0
+# Deckkraft des Overlays: das Spektrogramm darunter bleibt gut lesbar
+REFERENCE_OVERLAY_ALPHA = 0.6
+
+# Overlay: Nur was mindestens so weit über dem Rauschteppich liegt, zählt zum
+# Ruf – ein Anteil des lautesten Pegels im Ausschnitt, mindestens
+# REFERENCE_TRACE_MIN_DB. Einzelne Rauschspitzen fallen über die Mindestgröße
+# zusammenhängender Flächen weg.
+REFERENCE_TRACE_LEVEL = 0.3
+REFERENCE_TRACE_MIN_DB = 5.0
+# Kleinere zusammenhängende Flächen (Pixel) gelten als Rauschen
+REFERENCE_TRACE_MIN_PIXELS = 40
+# Abstufung der Deckkraft nach Pegel: 1 = linear in dB wie im Spektrogramm,
+# > 1 hebt laute Anteile stärker hervor
+REFERENCE_TRACE_GAMMA = 1.0
 
 # Ab dieser Mausbewegung (Pixel) ist ein Klick ein Ziehen
 DRAG_THRESHOLD_PIXELS = 4
@@ -503,6 +513,29 @@ def convert_to_wav(source, target):
     raise ReferenceLoadError(error)
 
 
+# Schlüssel für die Entwicklung: Umgebungsvariable oder Datei im
+# Repository-Ordner (steht in .gitignore, wird nie committet)
+XENO_CANTO_KEY_ENVIRONMENT = "XENO_CANTO_API_KEY"
+XENO_CANTO_KEY_FILE = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".xeno-canto-key"
+)
+
+
+def development_api_key():
+    """API-Schlüssel aus XENO_CANTO_API_KEY oder .xeno-canto-key, sonst ""."""
+
+    key = os.environ.get(XENO_CANTO_KEY_ENVIRONMENT, "").strip()
+
+    if key:
+        return key
+
+    try:
+        with open(XENO_CANTO_KEY_FILE, encoding="utf-8") as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
 def reference_cache_directory():
     """
     Zwischenspeicher für Referenzrufe:
@@ -800,6 +833,89 @@ def best_alignment(target, pattern):
 
     lag = int(np.argmax(correlation))
     return lag, float(max(correlation[lag], 0.0))
+
+
+def trace_level(values):
+    """Schwelle (dB über Rauschteppich), ab der ein Pixel zum Ruf zählt."""
+
+    if values.size == 0:
+        return REFERENCE_TRACE_MIN_DB
+
+    return max(
+        REFERENCE_TRACE_MIN_DB,
+        REFERENCE_TRACE_LEVEL * float(np.percentile(values, 99.9)),
+    )
+
+
+def _connected_parts(mask, min_size):
+    """Nur 8-zusammenhängende Teile von mask mit mindestens min_size Pixeln."""
+
+    rows, cols = mask.shape
+    seen = np.zeros(mask.shape, dtype=bool)
+    keep = np.zeros(mask.shape, dtype=bool)
+
+    for start in map(tuple, np.argwhere(mask)):
+
+        if seen[start]:
+            continue
+
+        seen[start] = True
+        stack, part = [start], []
+
+        while stack:
+            i, j = stack.pop()
+            part.append((i, j))
+            for a in (i - 1, i, i + 1):
+                for b in (j - 1, j, j + 1):
+                    if 0 <= a < rows and 0 <= b < cols and mask[a, b] and not seen[a, b]:
+                        seen[a, b] = True
+                        stack.append((a, b))
+
+        if len(part) >= min_size:
+            part = np.asarray(part)
+            keep[part[:, 0], part[:, 1]] = True
+
+    return keep
+
+
+def call_image(excess, freqs):
+    """
+    Vom Rauschen bereinigtes Bild des Rufs: Deckkraft 0–1 je Pixel
+    [Frames × Frequenzen], wie im Spektrogramm nach Pegel abgestuft. Was nicht
+    zu einer ausreichend großen Fläche über der Schwelle gehört – gleichmäßiges
+    Rauschen, einzelne Rauschspitzen, Wind unter REFERENCE_MIN_FREQUENCY –,
+    ist 0.
+
+    excess: Pegel über dem Rauschteppich [Frames × Frequenzen], ungeglättet.
+    """
+
+    excess = np.asarray(excess, dtype=np.float64)
+    freqs = np.asarray(freqs, dtype=np.float64)
+
+    if excess.ndim != 2 or min(excess.shape) < 3:
+        return np.zeros(excess.shape)
+
+    excess = np.where(freqs >= REFERENCE_MIN_FREQUENCY, np.maximum(excess, 0.0), 0.0)
+
+    # Für die Entscheidung Ruf/Rauschen über ~25 ms glätten, für das Bild
+    # selbst nur leicht (Details bleiben, Pixelrauschen verschwindet)
+    coarse = box_smooth(excess, 5, 3)
+    fine = box_smooth(excess, 3, 3)
+
+    level = trace_level(coarse)
+    mask = _connected_parts(coarse >= level, REFERENCE_TRACE_MIN_PIXELS)
+
+    if not mask.any():
+        return np.zeros(excess.shape)
+
+    # Rand um ein Pixel erweitern, damit die Flächen nicht abgeschnitten wirken
+    mask = box_smooth(mask.astype(np.float64), 3, 3) > 0
+
+    low = level / 2
+    peak = max(float(np.percentile(fine[mask], 99)), low + 1e-9)
+    alpha = np.clip((fine - low) / (peak - low), 0.0, 1.0) ** REFERENCE_TRACE_GAMMA
+
+    return np.where(mask, alpha, 0.0)
 
 
 class XenoCantoKeyDialog(QDialog):

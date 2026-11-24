@@ -1341,3 +1341,35 @@ def test_recording_periods_and_day_start(bp):
     times = pd.Series(pd.to_datetime(["2026-06-01 10:00", "2026-06-01 23:30"]))
     assert bp.period_of(times, 1).dt.day.tolist() == [1, 1]
     assert bp.fold_to_night(times, 1).dt.hour.tolist() == [10, 23]
+
+
+def test_call_image_keeps_call_and_drops_noise():
+    """Overlay: Ruf bleibt (nach Pegel abgestuft), Rauschen und Klicks fallen weg."""
+
+    from gegenhoerer.reference import call_image
+
+    freqs = np.arange(0, 8000, 50.0)
+    rng = np.random.default_rng(0)
+    excess = rng.normal(0, 3, (300, len(freqs)))
+
+    # Fallender Ton 5 -> 3 kHz über 60 Frames
+    tone = np.linspace(5000, 3000, 60)
+    for i, f in enumerate(tone):
+        excess[50 + i] += 30 * np.exp(-((freqs - f) / 60) ** 2)
+
+    # Einzelne Rauschspitze (zu klein für einen Ruf)
+    excess[250, 40:42] += 30
+
+    alpha = call_image(excess, freqs)
+
+    assert alpha.min() >= 0 and alpha.max() <= 1
+
+    # Außerhalb des Tons nichts
+    rows, cols = np.nonzero(alpha)
+    assert rows.min() >= 46 and rows.max() <= 114
+
+    # Auf dem Ton kräftig, daneben schwächer
+    for i in range(5, 55, 10):
+        on = int(np.argmin(np.abs(freqs - tone[i])))
+        assert alpha[50 + i, on] > 0.5
+        assert alpha[50 + i, on] > alpha[50 + i, on + 4]
