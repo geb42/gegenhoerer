@@ -505,6 +505,77 @@ def test_read_species_list_formats(bp, tmp_path):
     assert len(errors) == 1 and errors[0].startswith("fehlt.txt")
 
 
+def test_read_species_groups(bp, tmp_path):
+    # Kommentare ohne „Gruppe:“ (Kopf einer BirdNET-Liste) sind keine Gruppen
+    birdnet = tmp_path / "gruppen.txt"
+    birdnet.write_text(
+        "# Artenliste Raum München\nStrix aluco_Waldkauz\n"
+        "# Gruppe: Gebäudebrüter\nPasser domesticus_Haussperling\nApus apus_Mauersegler\n"
+        "# gruppe: Rote Liste\nPasser domesticus_Haussperling\n",
+        encoding="utf-8",
+    )
+    assert bp.read_species_groups(str(birdnet)) == {
+        "passer domesticus": ["Gebäudebrüter", "Rote Liste"],
+        "apus apus": ["Gebäudebrüter"],
+    }
+
+    table = tmp_path / "gruppen.csv"
+    table.write_text(
+        "Wissenschaftlicher Name;Deutscher Name;Gruppe\n"
+        "Passer domesticus;Haussperling;Gebäudebrüter | Rote Liste\n"
+        "Turdus merula;Amsel;\n",
+        encoding="utf-8",
+    )
+    assert bp.read_species_groups(str(table)) == {
+        "passer domesticus": ["Gebäudebrüter", "Rote Liste"],
+    }
+
+    # Gruppen aus den Listen, sonst die Vogelgruppen aus artnamen_de.csv
+    groups, label = bp.load_species_groups(bp.PLAUSIBILITY_FILES, [str(birdnet)])
+    assert label == "gruppen.txt" and "apus apus" in groups
+    groups, label = bp.load_species_groups(bp.PLAUSIBILITY_FILES, [str(tmp_path / "fehlt.txt")])
+    assert groups["strix aluco"] == ["Eulen und Nachtschwalben"]
+    assert label == bp.BUILTIN_GROUPS_LABEL
+    assert bp.load_species_groups(bp.PLAUSIBILITY_OFF, [])[0]["turdus merula"] == ["Singvögel"]
+
+
+def test_activity_minutes_and_groups(bp):
+    data = pd.DataFrame({
+        "species": ["Amsel", "Amsel", "Amsel", "Amsel", "Waldkauz", "Waldkauz", "Amsel"],
+        "time": pd.to_datetime([
+            "2026-03-01 06:30:05", "2026-03-01 06:30:40",   # eine Minute
+            "2026-03-01 06:31:00", "2026-03-01 06:30:10",   # 06:30 an Recorder 2
+            "2026-03-01 06:30:20", "2026-03-01 22:00:00",
+            "2026-03-01 23:00:00",                          # falsch: zählt nicht
+        ]),
+        "status": [
+            bp.STATUS_NONE, bp.STATUS_CONFIRMED, bp.STATUS_UNCERTAIN, bp.STATUS_NONE,
+            bp.STATUS_UNCERTAIN, bp.STATUS_NONE, bp.STATUS_REJECTED,
+        ],
+        "file": ["/a/M1/x.WAV"] * 3 + ["C:\\b\\M2\\y.WAV"] + ["/a/M1/x.WAV"] * 3,
+    })
+
+    minutes = bp.activity_minutes(data)
+    amsel = minutes[minutes["species"] == "Amsel"]
+    assert len(amsel) == 3
+    assert bp.status_minutes(amsel) == {
+        bp.STATUS_CONFIRMED: 1, bp.STATUS_UNCERTAIN: 1, bp.STATUS_NONE: 1,
+    }
+
+    groups = {"turdus merula": ["Singvögel", "Gartenvögel"]}
+    lookup = {"Amsel": "Turdus merula", "Waldkauz": "Strix aluco"}
+    total, result = bp.group_activity(minutes, ["Amsel", "Waldkauz"], groups, lookup)
+
+    # Amsel und Waldkauz in derselben Minute (M1, 06:30) zählen dort einmal
+    assert sum(total.values()) == 4
+    assert total[bp.STATUS_CONFIRMED] == 1
+    assert [name for name, _counts, _members in result] == [
+        "Gartenvögel", "Singvögel", bp.NO_GROUP,
+    ]
+    assert result[2][2][0][0] == "Waldkauz"
+    assert sum(result[0][1].values()) == 3
+
+
 def test_load_allowed_species_modes(bp, tmp_path):
     assert bp.load_allowed_species(bp.PLAUSIBILITY_OFF, [])[0] is None
 

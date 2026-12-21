@@ -480,6 +480,38 @@ Die eingebaute Liste erkennt Arten aus anderen Erdteilen. Ob eine europäische
 Art an diesem Ort und zu dieser Jahreszeit zu erwarten ist (z. B. das
 Tüpfelsumpfhuhn im Februar), kann nur eine Liste für Ort und Woche beurteilen.
 
+### Gruppen in der Artenliste
+
+Für das Diagramm „Aktivität je Gruppe und Art“ lassen sich Arten in einer
+eigenen Artenliste zu Gruppen zusammenfassen, z. B. planungsrelevante Arten,
+Gebäudebrüter oder Rote Liste. Zwei Schreibweisen, auch gemischt:
+
+- **Überschrift** `# Gruppe: …` – alle Arten darunter gehören zu dieser
+  Gruppe, bis zur nächsten Überschrift. Andere Kommentarzeilen (z. B. der Kopf
+  einer BirdNET-Liste) sind keine Gruppen. Eine Art darf unter mehreren
+  Überschriften stehen.
+
+  ```text
+  # Gruppe: Gebäudebrüter
+  Passer domesticus_Haussperling
+  Apus apus_Mauersegler
+  # Gruppe: Rote Liste
+  Passer domesticus_Haussperling
+  ```
+
+- **Spalte „Gruppe“** in einer CSV mit Kopfzeile (Trennzeichen Komma,
+  Semikolon oder Tabulator); mehrere Gruppen mit `|` trennen:
+
+  ```text
+  Wissenschaftlicher Name;Deutscher Name;Gruppe
+  Passer domesticus;Haussperling;Gebäudebrüter | Rote Liste
+  Strix aluco;Waldkauz;Eulen
+  ```
+
+Enthält keine der gewählten Listen Gruppen (oder ist die eingebaute Liste
+bzw. keine Prüfung gewählt), nimmt das Diagramm die Vogelgruppen aus
+`artnamen_de.csv`.
+
 ### Eigene Artenliste erzeugen
 
 BirdNET-Analyzer berechnet aus Koordinaten und Woche, welche Arten dort zu
@@ -574,7 +606,10 @@ mit schraffierten Lücken am Tag.
 | ![Heatmap Art × Stunde](docs/diagramm_heatmap.png) | ![Nachweismatrix Art × Nacht](docs/diagramm_nachweismatrix.png) |
 
 Die Beispieldaten sind ungeprüft, daher ist die Nachweismatrix einheitlich
-grau; nach dem Prüfen zeigt sie je Nacht den besten Prüfstatus.
+grau; nach dem Prüfen zeigt sie je Nacht den besten Prüfstatus. Dasselbe
+gilt für die Balken im Diagramm „Aktivität je Gruppe und Art“:
+
+![Aktivität je Gruppe und Art](docs/diagramm_gruppen.png)
 
 - **Arten** – mit Suchfeld; abgewählte Arten (z. B. Motor, Siren) bleiben
   auch für andere CSV-Dateien abgewählt.
@@ -606,6 +641,23 @@ grau; nach dem Prüfen zeigt sie je Nacht den besten Prüfstatus.
     („05.03.–19.03.“) zusammengefasst und zählen bei der Stetigkeit nicht
     mit. Bei wenigen Nächten sind die Spalten höchstens
     0,8 Zoll breit, die Legende steht dann rechts daneben.
+  - **Aktivität je Gruppe und Art (Minuten)** – eingerückte Liste: alle
+    Arten, darunter jede Gruppe und ihre Arten, rechts die Minuten mit
+    Rufaktivität. Eine Minute zählt je Recorder (Ordner der WAV-Datei)
+    einmal, auch wenn darin mehrfach gerufen wurde. Alle Balken haben
+    denselben Maßstab (alle Minuten = volle Breite). Jeder Balken ist nach
+    dem besten Prüfstatus der Minute geteilt: bestätigt in der Farbe der
+    Gruppe, unsicher blass, ungeprüft grau; als falsch markierte
+    Erkennungen zählen nicht. So zeigt das Diagramm auf einen Blick, wie
+    viel der Aktivität schon abgesichert ist. Die Gruppen kommen aus der
+    gewählten Artenliste (siehe
+    [Gruppen in der Artenliste](#gruppen-in-der-artenliste)), sonst sind es
+    die Vogelgruppen aus `artnamen_de.csv` (Eulen, Singvögel, Limikolen …).
+    Arten ohne Gruppe stehen unter „ohne Gruppe“. Eine Art kann in mehreren
+    Gruppen stehen, und mehrere Arten können in derselben Minute rufen; die
+    Minuten einer Gruppe sind deshalb nicht die Summe ihrer Arten. Bei
+    „nach Anzahl“ sind Gruppen und Arten nach Minuten sortiert. Zeitachse,
+    Farbe, Anzahlspalte und Sonne gelten hier nicht.
 - **Aufnahmezeiten** – Zeiten, in denen kein Recorder aufgenommen hat, sind
   in allen Diagrammen schraffiert (bei den Rufzeiten z. B. der Tag zwischen
   zwei Nachtaufnahmen, in der Heatmap Stunden ganz ohne Aufnahme). So lässt

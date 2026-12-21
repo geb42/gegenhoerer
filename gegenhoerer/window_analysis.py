@@ -22,6 +22,7 @@ from .summary_window import (
     SpeciesListDialog,
     SpeciesSummaryWindow,
     load_allowed_species,
+    load_species_groups,
 )
 
 
@@ -109,6 +110,7 @@ class AnalysisMixin:
         window.set_data(
             self.df, settings, self.allowed_species, self.species_list_label,
             periods=self.recording_periods(),
+            groups=(self.species_groups, self.species_groups_label),
         )
         if activate:
             window.show()
@@ -171,6 +173,7 @@ class AnalysisMixin:
         self.allowed_species, self.species_list_label, self.species_list_errors = (
             load_allowed_species(mode, files)
         )
+        self.species_groups, self.species_groups_label = load_species_groups(mode, files)
 
     def implausible_rows(self, allowed=None):
         """Zeilen von self.df, deren Art nicht auf der Artenliste steht."""
