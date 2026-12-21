@@ -241,12 +241,14 @@ def test_chart_settings_roundtrip(bp, tmp_path):
     settings.color_by = "confidence"
     settings.sort = "time"
     settings.min_count = 5
+    settings.hide_ungrouped = True
     settings.save(qsettings)
 
     loaded = bp.ChartSettings.load(qsettings)
     assert (loaded.chart_type, loaded.color_by, loaded.sort, loaded.min_count) == (
         "hours", "confidence", "time", 5
     )
+    assert loaded.hide_ungrouped is True
 
     # Unbekannte Werte fallen auf den Standard zurück
     qsettings.setValue("chart/chart_type", "torte")
@@ -575,6 +577,13 @@ def test_activity_minutes_and_groups(bp):
     assert result[2][2][0][0] == "Waldkauz"
     assert sum(result[0][1].values()) == 3
 
+    # Arten ohne Gruppe ausblenden: auch nicht in der Summe
+    total, result = bp.group_activity(
+        minutes, ["Amsel", "Waldkauz"], groups, lookup, hide_ungrouped=True
+    )
+    assert [name for name, _counts, _members in result] == ["Gartenvögel", "Singvögel"]
+    assert sum(total.values()) == 3
+
     # sonst Reihenfolge der Artenliste
     _total, result = bp.group_activity(
         minutes, ["Amsel", "Waldkauz"], groups, lookup, by_minutes=False
@@ -603,10 +612,11 @@ def test_groups_only_list(bp, tmp_path):
     )
     assert allowed is None and errors == []
 
-    groups, _label = bp.load_species_groups(
+    groups, label = bp.load_species_groups(
         bp.PLAUSIBILITY_FILES, [str(local), str(groups_only)]
     )
     assert groups == {"geronticus eremita": ["RL 1"]}
+    assert label == "rote_liste.txt"   # nur Dateien, die Gruppen liefern
 
 
 def test_example_group_lists(bp):

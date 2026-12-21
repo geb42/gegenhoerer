@@ -150,6 +150,8 @@ class ChartSettings:
         self.min_count = 1
         self.show_counts = False
         self.show_sun = True
+        # Diagramm „Gruppe und Art“: Arten ohne Gruppe weglassen
+        self.hide_ungrouped = False
         self.title = "BirdNET – Rufaktivität"
         # Abgewählte Arten bleiben für alle CSV-Dateien abgewählt
         self.excluded_species = set()
@@ -182,6 +184,7 @@ class ChartSettings:
             ("min_count", int),
             ("show_counts", bool),
             ("show_sun", bool),
+            ("hide_ungrouped", bool),
             ("only_species_list", bool),
             ("title", str),
         ):
@@ -213,6 +216,7 @@ class ChartSettings:
         qsettings.setValue("chart/min_count", int(self.min_count))
         qsettings.setValue("chart/show_counts", self.show_counts)
         qsettings.setValue("chart/show_sun", self.show_sun)
+        qsettings.setValue("chart/hide_ungrouped", self.hide_ungrouped)
         qsettings.setValue("chart/only_species_list", self.only_species_list)
         qsettings.setValue("chart/title", self.title)
         qsettings.setValue(
@@ -371,7 +375,9 @@ def status_minutes(minutes):
     }
 
 
-def group_activity(minutes, species, groups, lookup, by_minutes=True):
+def group_activity(
+    minutes, species, groups, lookup, by_minutes=True, hide_ungrouped=False,
+):
     """
     Gruppen mit ihren Arten für das Diagramm.
 
@@ -383,7 +389,8 @@ def group_activity(minutes, species, groups, lookup, by_minutes=True):
     Rückgabe: (Summe aller Minuten je Status, [(Gruppe, Minuten je Status,
     [(Art, Minuten je Status), …]), …]); Gruppen nach Minuten absteigend
     (by_minutes) oder in der Reihenfolge der Artenliste, „ohne Gruppe“
-    zuletzt.
+    zuletzt. hide_ungrouped: Arten ohne Gruppe fallen weg, auch aus der
+    Summe aller Minuten.
     """
 
     minutes = minutes[minutes["species"].isin(species)]
@@ -396,6 +403,10 @@ def group_activity(minutes, species, groups, lookup, by_minutes=True):
         scientific = lookup.get(name, name)
         for group in groups.get(species_key(scientific), []) or [NO_GROUP]:
             members.setdefault(group, []).append(name)
+
+    if hide_ungrouped:
+        ungrouped = set(members.pop(NO_GROUP, []))
+        minutes = minutes[~minutes["species"].isin(ungrouped)]
 
     result = []
 
@@ -855,6 +866,14 @@ class ChartSettingsDialog(QDialog):
         self.sun_checkbox.setChecked(settings.show_sun)
         display_layout.addRow("", self.sun_checkbox)
 
+        self.ungrouped_checkbox = QCheckBox("Arten ohne Gruppe ausblenden")
+        self.ungrouped_checkbox.setToolTip(
+            "Nur im Diagramm „Gruppe und Art“: Arten, die in keiner Gruppe der\n"
+            "Artenliste stehen, fallen weg, auch aus „Alle Arten“."
+        )
+        self.ungrouped_checkbox.setChecked(settings.hide_ungrouped)
+        display_layout.addRow("", self.ungrouped_checkbox)
+
         self.title_edit = QLineEdit(settings.title)
         self.title_edit.setPlaceholderText("ohne Titel")
         display_layout.addRow("Titel:", self.title_edit)
@@ -925,6 +944,7 @@ class ChartSettingsDialog(QDialog):
         groups = chart_type == "groups"
         self.counts_checkbox.setEnabled(not groups)
         self.sun_checkbox.setEnabled(not groups)
+        self.ungrouped_checkbox.setEnabled(groups)
 
     def accept(self):
 
@@ -975,6 +995,7 @@ class ChartSettingsDialog(QDialog):
         settings.names = self.names_combo.currentData()
         settings.show_counts = self.counts_checkbox.isChecked()
         settings.show_sun = self.sun_checkbox.isChecked()
+        settings.hide_ungrouped = self.ungrouped_checkbox.isChecked()
         # ohne Artenliste bleibt die gespeicherte Wahl erhalten
         settings.only_species_list = (
             self.species_list_checkbox.isChecked() if self.on_list is not None
@@ -1713,14 +1734,24 @@ class BirdNETChartWindow(QMainWindow):
                 species, key=lambda name: (-order.get(name, 0), german_sort_key(name))
             )
 
+        hide = self.settings.hide_ungrouped
         total, groups = group_activity(
             minutes, species, self.groups, self.scientific_names,
-            by_minutes=self.settings.sort == "count",
+            by_minutes=self.settings.sort == "count", hide_ungrouped=hide,
         )
+
+        if not groups:
+            self.canvas.setMinimumHeight(0)
+            self._show_message(
+                self.figure.add_subplot(111),
+                "Keine der gewählten Arten steht in einer Gruppe.",
+            )
+            return None
         scale = max(sum(total.values()), 1)
 
         # Zeilen: (Ebene, Beschriftung, Minuten je Status, Farbe)
-        rows = [(0, "Alle Arten", total, GROUP_TOTAL_COLOR)]
+        rows = [(0, "Alle Arten in Gruppen" if hide else "Alle Arten",
+                 total, GROUP_TOTAL_COLOR)]
         starts = []
         for index, (group, counts, members) in enumerate(groups):
             color = (
@@ -1830,10 +1861,23 @@ class BirdNETChartWindow(QMainWindow):
             "Minute, alle Balken im selben Maßstab.\n"
             "Ruft eine Art in mehreren Gruppen oder rufen mehrere Arten in derselben "
             "Minute, zählt die Minute bei jeder.\n"
-            f"Als falsch markierte Erkennungen zählen nicht. Gruppen: {self.groups_label or NO_GROUP}.",
+            f"Als falsch markierte Erkennungen zählen nicht. Gruppen: {self.groups_label or NO_GROUP}."
+            + self._ungrouped_note(minutes, groups),
             fontsize=7.5, color="#6b7280", loc="left", multialignment="left",
         )
         return ax_labels
+
+    def _ungrouped_note(self, minutes, groups):
+        """Hinweis auf ausgeblendete Arten ohne Gruppe (oder leer)."""
+
+        if not self.settings.hide_ungrouped:
+            return ""
+        shown = {name for _group, _counts, members in groups for name, _c in members}
+        hidden = len(set(minutes["species"]) - shown)
+        if not hidden:
+            return ""
+        noun = "Art" if hidden == 1 else "Arten"
+        return f"\n{hidden} {noun} ohne Gruppe ausgeblendet"
 
     def _draw_counts(self, ax, data, species, counts):
         """

@@ -682,7 +682,10 @@ gilt für die Balken im Diagramm „Aktivität je Gruppe und Art“:
     Gruppen stehen, und mehrere Arten können in derselben Minute rufen; die
     Minuten einer Gruppe sind deshalb nicht die Summe ihrer Arten. Bei
     „nach Anzahl“ sind Gruppen und Arten nach Minuten sortiert, sonst stehen
-    die Gruppen in der Reihenfolge der Artenliste. Zeitachse,
+    die Gruppen in der Reihenfolge der Artenliste. Mit **„Arten ohne Gruppe
+    ausblenden“** fallen Arten, die in keiner Gruppe stehen, weg, auch aus
+    der obersten Zeile („Alle Arten in Gruppen“); unter dem Diagramm steht,
+    wie viele Arten das betrifft. Zeitachse,
     Farbe, Anzahlspalte und Sonne gelten hier nicht.
 - **Aufnahmezeiten** – Zeiten, in denen kein Recorder aufgenommen hat, sind
   in allen Diagrammen schraffiert (bei den Rufzeiten z. B. der Tag zwischen

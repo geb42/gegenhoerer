@@ -299,6 +299,12 @@ def test_chart_groups(bp, player, examples):
     assert any(text.startswith("Eulen und Nachtschwalben") for text in texts)
     legend = window.figure.axes[2].get_legend()
     assert "bestätigt (1)" in [text.get_text() for text in legend.get_texts()]
+
+    settings.hide_ungrouped = True
+    player.show_chart(settings)
+    texts = [text.get_text() for ax in window.figure.axes for text in ax.texts]
+    assert "Alle Arten in Gruppen" in texts
+    assert not any(text.startswith(bp.NO_GROUP) for text in texts)
     player.close_chart_window()
 
 

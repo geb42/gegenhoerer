@@ -118,16 +118,19 @@ def load_species_groups(mode, files):
 
     if mode == PLAUSIBILITY_FILES:
         groups = {}
+        sources = []
         for path in files:
             try:
                 found = read_species_groups(path)
             except OSError:
                 continue
+            if found:
+                sources.append(os.path.basename(path))
             for key, names in found.items():
                 target = groups.setdefault(key, [])
                 target.extend(name for name in names if name not in target)
         if groups:
-            return groups, ", ".join(os.path.basename(path) for path in files)
+            return groups, ", ".join(sources)
 
     return builtin_species_groups(), BUILTIN_GROUPS_LABEL
 
