@@ -620,6 +620,17 @@ def test_example_group_lists(bp):
     # BirdNET-Name neben dem Namen der Roten Liste
     assert "curruca nisoria" in rote_liste and "sylvia nisoria" in rote_liste
 
+    deutschland = bp.read_species_groups(
+        os.path.join(folder, "Gruppe_RoteListe_Deutschland_Brutvoegel.txt")
+    )
+    counts = {}
+    for names in deutschland.values():
+        for group in names:
+            counts[group.split(" – ")[0]] = counts.get(group.split(" – ")[0], 0) + 1
+    # je Kategorie mindestens so viele Namen wie Arten auf der DDA-Seite
+    assert all(counts[f"RL Deutschland {code}"] >= n for code, n in
+               (("0", 14), ("1", 33), ("2", 18), ("3", 24), ("V", 21), ("R", 23)))
+
 
 def test_load_allowed_species_modes(bp, tmp_path):
     assert bp.load_allowed_species(bp.PLAUSIBILITY_OFF, [])[0] is None

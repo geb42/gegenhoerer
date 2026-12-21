@@ -526,6 +526,13 @@ In `examples/` liegen zwei Gruppenlisten:
   Nennt BirdNET eine Art anders (z. B. *Curruca nisoria* statt
   *Sylvia nisoria*), steht der BirdNET-Name aus `artnamen_de.csv` als zweite
   Zeile dabei.
+- `Gruppe_RoteListe_Deutschland_Brutvoegel.txt` – Rote Liste der Brutvögel
+  Deutschlands, 6. Fassung (Ryslavy et al. 2020, Kategorien 0, 1, 2, 3, R
+  und V) aus den Daten der
+  [DDA-Seite zur Roten Liste](https://www.dda-web.de/voegel/rote-liste-brutvoegel),
+  BirdNET-Namen wie bei der bayerischen Liste. Die bayerische Liste von 2016
+  ist die aktuelle Fassung für Bayern; die deutsche ist neuer, gilt aber
+  bundesweit.
 - `Gruppe_Gebaeudebrueter.txt` – häufige und gelegentliche Gebäudebrüter
   nach den [Artenporträts des LBV-Projekts „Gebäudebrüter in Oberbayern“](https://www.botschafter-spatz.de/gebaeudebrueter/artenportraets)
   (ohne Fledermäuse).

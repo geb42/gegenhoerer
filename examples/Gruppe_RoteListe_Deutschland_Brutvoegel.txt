@@ -1,0 +1,171 @@
+# Nur Gruppen
+# Rote Liste der Brutvögel Deutschlands, 6. Fassung, als Gruppen für das
+# Diagramm „Aktivität je Gruppe und Art“.
+# Quelle: T. Ryslavy, H.-G. Bauer, B. Gerlach, O. Hüppop, J. Stahmer, P. Südbeck & C. Sudfeldt (2020): Rote Liste der Brutvögel Deutschlands, 6. Fassung, 30. September 2020. Ber. Vogelschutz 57: 13-112
+# Daten: DDA, https://www.dda-web.de/voegel/rote-liste-brutvoegel
+# Ungefährdete und nicht klassifizierte Arten fehlen. Weicht der
+# wissenschaftliche Name von BirdNET ab, steht der Name aus artnamen_de.csv
+# als zusätzliche Zeile darunter.
+#
+# „# Nur Gruppen“: Die Liste liefert nur Gruppen und ändert die
+# Plausibilitätsprüfung nicht. Unter „Artenliste …“ zusammen mit einer
+# Artenliste für Ort und Woche wählen.
+
+# Gruppe: RL Deutschland 0 – erloschen oder verschollen
+Coracias garrulus_Blauracke
+Gallinago media_Doppelschnepfe
+Gyps fulvus_Gänsegeier
+Charadrius morinellus_Mornellregenpfeifer
+Fratercula arctica_Papageitaucher
+Sterna dougallii_Rosenseeschwalbe
+Alectoris rufa_Rothuhn
+Circaetus gallicus_Schlangenadler
+Lanius minor_Schwarzstirnwürger
+Petronia petronia_Steinsperling
+Arenaria interpres_Steinwälzer
+Geronticus eremita_Waldrapp
+Falco cherrug_Würgfalke
+Tetrax tetrax_Zwergtrappe
+
+# Gruppe: RL Deutschland 1 – vom Erlöschen bedroht
+Calidris alpina_Alpenstrandläufer
+Tetrao urogallus_Auerhuhn
+Gallinago gallinago_Bekassine
+Remiz pendulinus_Beutelmeise
+Anthus campestris_Brachpieper
+Numenius arquata_Brachvogel (Großer)
+Thalasseus sandvicensis_Brandseeschwalbe
+Tringa glareola_Bruchwasserläufer
+Pluvialis apricaria_Goldregenpfeifer
+Otis tarda_Großtrappe
+Galerida cristata_Haubenlerche
+Calidris pugnax_Kampfläufer
+Philomachus pugnax_Kampfläufer
+Spatula querquedula_Knäkente
+Anas querquedula_Knäkente
+Circus cyaneus_Kornweihe
+Sterna paradisaea_Küstenseeschwalbe
+Gelochelidon nilotica_Lachseeschwalbe
+Aythya nyroca_Moorente
+Hydroprogne caspia_Raubseeschwalbe
+Lanius excubitor_Raubwürger
+Lanius senator_Rotkopfwürger
+Charadrius hiaticula_Sandregenpfeifer
+Clanga pomarina_Schreiadler
+Charadrius alexandrinus_Seeregenpfeifer
+Acrocephalus paludicola_Seggenrohrsänger
+Sylvia nisoria_Sperbergrasmücke
+Curruca nisoria_Sperbergrasmücke
+Monticola saxatilis_Steinrötel
+Oenanthe oenanthe_Steinschmätzer
+Asio flammeus_Sumpfohreule
+Burhinus oedicnemus_Triel
+Limosa limosa_Uferschnepfe
+Crex crex_Wachtelkönig
+Emberiza cia_Zippammer
+Sternula albifrons_Zwergseeschwalbe
+
+# Gruppe: RL Deutschland 2 – stark gefährdet
+Lyrurus tetrix_Birkhuhn
+Tetrao tetrix_Birkhuhn
+Saxicola rubetra_Braunkehlchen
+Rissa tridactyla_Dreizehenmöwe
+Locustella naevia_Feldschwirl
+Sterna hirundo_Flussseeschwalbe
+Actitis hypoleucos_Flussuferläufer
+Picus canus_Grauspecht
+Tetrastes bonasia_Haselhuhn
+Bonasa bonasia_Haselhuhn
+Vanellus vanellus_Kiebitz
+Nycticorax nycticorax_Nachtreiher
+Emberiza hortulana_Ortolan
+Perdix perdix_Rebhuhn
+Tringa totanus_Rotschenkel
+Anas acuta_Spießente
+Streptopelia turtur_Turteltaube
+Dendrocopos leucotos_Weißrückenspecht
+Anthus pratensis_Wiesenpieper
+Circus pygargus_Wiesenweihe
+
+# Gruppe: RL Deutschland 3 – gefährdet
+Falco subbuteo_Baumfalke
+Linaria cannabina_Bluthänfling
+Carduelis cannabina_Bluthänfling
+Alauda arvensis_Feldlerche
+Pandion haliaetus_Fischadler
+Mergus merganser_Gänsesäger
+Ficedula albicollis_Halsbandschnäpper
+Dryobates minor_Kleinspecht
+Dendrocopos minor_Kleinspecht
+Porzana parva_Kleinsumpfhuhn
+Anas crecca_Krickente
+Cuculus canorus_Kuckuck
+Spatula clypeata_Löffelente
+Anas clypeata_Löffelente
+Delichon urbicum_Mehlschwalbe
+Delichon urbica_Mehlschwalbe
+Caprimulgus europaeus_Nachtschwalbe (Ziegenmelker)
+Botaurus stellaris_Rohrdommel
+Podiceps nigricollis_Schwarzhalstaucher
+Sturnus vulgaris_Star
+Ficedula hypoleuca_Trauerschnäpper
+Chlidonias niger_Trauerseeschwalbe
+Porzana porzana_Tüpfelsumpfhuhn
+Jynx torquilla_Wendehals
+Upupa epops_Wiedehopf
+Emberiza cirlus_Zaunammer
+Carduelis citrinella_Zitronenzeisig
+Ixobrychus minutus_Zwergdommel
+
+# Gruppe: RL Deutschland R – Arten mit geographischer Restriktion
+Prunella collaris_Alpenbraunelle
+Pyrrhocorax graculus_Alpendohle
+Lagopus muta_Alpenschneehuhn
+Morus bassanus_Basstölpel
+Aythya marila_Bergente
+Fulmarus glacialis_Eissturmvogel
+Phylloscopus trochiloides_Grünlaubsänger
+Strix uralensis_Habichtskauz
+Platalea leucorodia_Löffler
+Tichodroma muraria_Mauerläufer
+Podiceps auritus_Ohrentaucher
+Mareca penelope_Pfeifente
+Anas penelope_Pfeifente
+Ardea purpurea_Purpurreiher
+Montifringilla nivalis_Schneesperling
+Ardea alba_Silberreiher
+Casmerodius albus_Silberreiher
+Aquila chrysaetos_Steinadler
+Alectoris graeca_Steinhuhn
+Alca torda_Tordalk
+Uria aalge_Trottellumme
+Chlidonias hybrida_Weißbart-Seeschwalbe
+Chlidonias leucopterus_Weißflügel-Seeschwalbe
+Hydrocoloeus minutus_Zwergmöwe
+Larus minutus_Zwergmöwe
+Porzana pusilla_Zwergsumpfhuhn
+Zapornia pusilla_Zwergsumpfhuhn
+
+# Gruppe: RL Deutschland V – Vorwarnliste
+Anthus trivialis_Baumpieper
+Passer montanus_Feldsperling
+Charadrius dubius_Flussregenpfeifer
+Emberiza calandra_Grauammer
+Miliaria calandra_Grauammer
+Muscicapa striata_Grauschnäpper
+Lullula arborea_Heidelerche
+Carpodacus erythrinus_Karmingimpel
+Oriolus oriolus_Pirol
+Hirundo rustica_Rauchschwalbe
+Larus argentatus_Silbermöwe
+Luscinia luscinia_Sprosser
+Athene noctua_Steinkauz
+Recurvirostra avosetta_Säbelschnäbler
+Aythya ferina_Tafelente
+Gallinula chloropus_Teichhuhn
+Coturnix coturnix_Wachtel
+Scolopax rusticola_Waldschnepfe
+Rallus aquaticus_Wasserralle
+Ciconia ciconia_Weißstorch
+Pernis apivorus_Wespenbussard
+Ficedula parva_Zwergschnäpper
