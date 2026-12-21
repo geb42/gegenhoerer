@@ -1,0 +1,38 @@
+# Nur Gruppen
+# Gebäudebrüter (Vögel) als Gruppen für das Diagramm „Aktivität je Gruppe
+# und Art“.
+# Quelle: LBV, Projekt „Gebäudebrüter in Oberbayern“ (Botschafter Spatz),
+# Artenporträts: https://www.botschafter-spatz.de/gebaeudebrueter/artenportraets
+# Einteilung wie dort in häufige und gelegentliche Gebäudebrüter; die dort
+# ebenfalls genannten Fledermäuse fehlen hier (keine Vögel).
+#
+# „# Nur Gruppen“: Die Liste liefert nur Gruppen und ändert die
+# Plausibilitätsprüfung nicht. Unter „Artenliste …“ zusammen mit einer
+# Artenliste für Ort und Woche wählen.
+
+# Gruppe: Gebäudebrüter, häufig
+Tachymarptis melba_Alpensegler
+Motacilla alba_Bachstelze
+Corvus monedula_Dohle
+Coloeus monedula_Dohle
+Ptyonoprogne rupestris_Felsenschwalbe
+Muscicapa striata_Grauschnäpper
+Passer domesticus_Haussperling
+Phoenicurus ochruros_Hausrotschwanz
+Apus apus_Mauersegler
+Delichon urbicum_Mehlschwalbe
+Hirundo rustica_Rauchschwalbe
+Tyto alba_Schleiereule
+Falco tinnunculus_Turmfalke
+Falco peregrinus_Wanderfalke
+Ciconia ciconia_Weißstorch
+
+# Gruppe: Gebäudebrüter, gelegentlich
+Cyanistes caeruleus_Blaumeise
+Passer montanus_Feldsperling
+Certhia brachydactyla_Gartenbaumläufer
+Picus viridis_Grünspecht
+Sitta europaea_Kleiber
+Parus major_Kohlmeise
+Sturnus vulgaris_Star
+Strix aluco_Waldkauz

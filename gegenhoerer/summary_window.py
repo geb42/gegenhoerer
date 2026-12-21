@@ -46,6 +46,7 @@ from .summary import (
     SpeciesSummaryCache,
     builtin_species_groups,
     builtin_species_list,
+    is_groups_only,
     format_summary_value,
     read_species_groups,
     read_species_list,
@@ -96,7 +97,7 @@ def load_allowed_species(mode, files):
     label = ", ".join(os.path.basename(path) for path in files)
 
     if not keys:
-        if files and not errors:
+        if files and not errors and not all(map(is_groups_only, files)):
             errors.append("In den gewählten Dateien wurden keine Arten gefunden.")
         return None, label, errors
 

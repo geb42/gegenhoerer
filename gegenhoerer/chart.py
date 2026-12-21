@@ -371,7 +371,7 @@ def status_minutes(minutes):
     }
 
 
-def group_activity(minutes, species, groups, lookup):
+def group_activity(minutes, species, groups, lookup, by_minutes=True):
     """
     Gruppen mit ihren Arten für das Diagramm.
 
@@ -381,8 +381,9 @@ def group_activity(minutes, species, groups, lookup):
     in „ohne Gruppe“.
 
     Rückgabe: (Summe aller Minuten je Status, [(Gruppe, Minuten je Status,
-    [(Art, Minuten je Status), …]), …]); Gruppen nach Minuten absteigend,
-    „ohne Gruppe“ zuletzt.
+    [(Art, Minuten je Status), …]), …]); Gruppen nach Minuten absteigend
+    (by_minutes) oder in der Reihenfolge der Artenliste, „ohne Gruppe“
+    zuletzt.
     """
 
     minutes = minutes[minutes["species"].isin(species)]
@@ -406,8 +407,16 @@ def group_activity(minutes, species, groups, lookup):
             [(name, status_minutes(by_species[name])) for name in names],
         ))
 
-    result.sort(key=lambda item: (item[0] == NO_GROUP, -sum(item[1].values()),
-                                  german_sort_key(item[0])))
+    if by_minutes:
+        result.sort(key=lambda item: (item[0] == NO_GROUP, -sum(item[1].values()),
+                                      german_sort_key(item[0])))
+    else:
+        # Reihenfolge, in der die Gruppen in der Artenliste vorkommen
+        order = {}
+        for names in groups.values():
+            for group in names:
+                order.setdefault(group, len(order))
+        result.sort(key=lambda item: (item[0] == NO_GROUP, order.get(item[0], len(order))))
     return status_minutes(minutes), result
 
 
@@ -1705,7 +1714,8 @@ class BirdNETChartWindow(QMainWindow):
             )
 
         total, groups = group_activity(
-            minutes, species, self.groups, self.scientific_names
+            minutes, species, self.groups, self.scientific_names,
+            by_minutes=self.settings.sort == "count",
         )
         scale = max(sum(total.values()), 1)
 

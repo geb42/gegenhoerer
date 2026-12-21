@@ -1,0 +1,156 @@
+# Nur Gruppen
+# Rote Liste der Brutvögel Bayerns 2016 (Kategorien Stand 2015) als Gruppen
+# für das Diagramm „Aktivität je Gruppe und Art“.
+# Quelle: Bayerisches Landesamt für Umwelt (LfU), Rote Liste und Liste der
+# Brutvögel Bayerns 2016, Tabelle rl_brutvoegel_bayern_gesamt.xlsx,
+# https://www.lfu.bayern.de/natur/rote_listen_bayern/rote_liste_tiere/2016/
+# Spalte „RL BY 2015“. Nicht gefährdete (*) und nicht bewertete Arten (t, Neozoen)
+# fehlen. Weicht der wissenschaftliche Name von BirdNET ab, steht der Name aus
+# artnamen_de.csv als zusätzliche Zeile darunter.
+#
+# „# Nur Gruppen“: Die Liste liefert nur Gruppen und ändert die
+# Plausibilitätsprüfung nicht. Unter „Artenliste …“ zusammen mit einer
+# Artenliste für Ort und Woche wählen.
+
+# Gruppe: RL Bayern 0 – ausgestorben oder verschollen
+Anas penelope_Pfeifente
+Mareca penelope_Pfeifente
+Aythya nyroca_Moorente
+Geronticus eremita_Waldrapp
+Aquila pomarina_Schreiadler
+Circus cyaneus_Kornweihe
+Burhinus oedicnemus_Triel
+Lymnocryptes minimus_Zwergschnepfe
+Philomachus pugnax_Kampfläufer
+Calidris pugnax_Kampfläufer
+Gelochelidon nilotica_Lachseeschwalbe
+Chlidonias niger_Trauerseeschwalbe
+Asio flammeus_Sumpfohreule
+Coracias garrulus_Blauracke
+Lanius senator_Rotkopfwürger
+Lanius minor_Schwarzstirnwürger
+Petronia petronia_Steinsperling
+Anthus campestris_Brachpieper
+Emberiza cirlus_Zaunammer
+
+# Gruppe: RL Bayern 1 – vom Aussterben bedroht
+Anas querquedula_Knäkente
+Spatula querquedula_Knäkente
+Anas clypeata_Löffelente
+Spatula clypeata_Löffelente
+Tetrao tetrix_Birkhuhn
+Lyrurus tetrix_Birkhuhn
+Tetrao urogallus_Auerhuhn
+Botaurus stellaris_Rohrdommel
+Ixobrychus minutus_Zwergdommel
+Pandion haliaetus_Fischadler
+Grus grus_Kranich
+Porzana porzana_Tüpfelsumpfhuhn
+Limosa limosa_Uferschnepfe
+Gallinago gallinago_Bekassine
+Numenius arquata_Großer Brachvogel
+Tringa totanus_Rotschenkel
+Actitis hypoleucos_Flussuferläufer
+Caprimulgus europaeus_Ziegenmelker
+Apus melba_Alpensegler
+Tachymarptis melba_Alpensegler
+Upupa epops_Wiedehopf
+Jynx torquilla_Wendehals
+Lanius excubitor_Raubwürger
+Galerida cristata_Haubenlerche
+Sylvia nisoria_Sperbergrasmücke
+Curruca nisoria_Sperbergrasmücke
+Monticola saxatilis_Steinrötel
+Saxicola rubetra_Braunkehlchen
+Oenanthe oenanthe_Steinschmätzer
+Anthus pratensis_Wiesenpieper
+Carpodacus erythrinus_Karmingimpel
+Emberiza calandra_Grauammer
+Miliaria calandra_Grauammer
+Emberiza hortulana_Ortolan
+
+# Gruppe: RL Bayern 2 – stark gefährdet
+Perdix perdix_Rebhuhn
+Podiceps nigricollis_Schwarzhalstaucher
+Crex crex_Wachtelkönig
+Vanellus vanellus_Kiebitz
+Streptopelia turtur_Turteltaube
+Lullula arborea_Heidelerche
+Phylloscopus sibilatrix_Waldlaubsänger
+Ficedula parva_Zwergschnäpper
+Anthus trivialis_Baumpieper
+Carduelis cannabina_Bluthänfling
+Linaria cannabina_Bluthänfling
+
+# Gruppe: RL Bayern 3 – gefährdet
+Anas crecca_Krickente
+Coturnix coturnix_Wachtel
+Tetrastes bonasia_Haselhuhn
+Bonasa bonasia_Haselhuhn
+Rallus aquaticus_Wasserralle
+Charadrius dubius_Flussregenpfeifer
+Sterna hirundo_Flussseeschwalbe
+Tyto alba_Schleiereule
+Athene noctua_Steinkauz
+Apus apus_Mauersegler
+Alcedo atthis_Eisvogel
+Picus canus_Grauspecht
+Dendrocopos leucotos_Weißrückenspecht
+Alauda arvensis_Feldlerche
+Delichon urbicum_Mehlschwalbe
+Delichon urbica_Mehlschwalbe
+Acrocephalus arundinaceus_Drosselrohrsänger
+Hippolais icterina_Gelbspötter
+Sylvia curruca_Klappergrasmücke
+Curruca curruca_Klappergrasmücke
+Ficedula albicollis_Halsbandschnäpper
+Phoenicurus phoenicurus_Gartenrotschwanz
+
+# Gruppe: RL Bayern R – extrem selten
+Tadorna tadorna_Brandgans
+Alectoris graeca_Steinhuhn
+Lagopus muta_Alpenschneehuhn
+Nycticorax nycticorax_Nachtreiher
+Ardea purpurea_Purpurreiher
+Aquila chrysaetos_Steinadler
+Circus pygargus_Wiesenweihe
+Haliaeetus albicilla_Seeadler
+Tringa ochropus_Waldwasserläufer
+Larus melanocephalus_Schwarzkopfmöwe
+Ichthyaetus melanocephalus_Schwarzkopfmöwe
+Larus canus_Sturmmöwe
+Otus scops_Zwergohreule
+Strix uralensis_Habichtskauz
+Merops apiaster_Bienenfresser
+Ptyonoprogne rupestris_Felsenschwalbe
+Panurus biarmicus_Bartmeise
+Tichodroma muraria_Mauerläufer
+Montifringilla nivalis_Schneesperling
+Emberiza cia_Zippammer
+
+# Gruppe: RL Bayern V – Vorwarnliste
+Ardea cinerea_Graureiher
+Pernis apivorus_Wespenbussard
+Accipiter gentilis_Habicht
+Astur gentilis_Habicht
+Milvus milvus_Rotmilan
+Cuculus canorus_Kuckuck
+Dryobates minor_Kleinspecht
+Dendrocopos minor_Kleinspecht
+Oriolus oriolus_Pirol
+Lanius collurio_Neuntöter
+Coloeus monedula_Dohle
+Corvus monedula_Dohle
+Remiz pendulinus_Beutelmeise
+Riparia riparia_Uferschwalbe
+Hirundo rustica_Rauchschwalbe
+Locustella naevia_Feldschwirl
+Locustella fluviatilis_Schlagschwirl
+Sylvia communis_Dorngrasmücke
+Curruca communis_Dorngrasmücke
+Ficedula hypoleuca_Trauerschnäpper
+Saxicola rubicola_Schwarzkehlchen
+Saxicola torquatus_Schwarzkehlchen
+Passer domesticus_Haussperling
+Passer montanus_Feldsperling
+Carduelis carduelis_Stieglitz

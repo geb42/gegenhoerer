@@ -575,6 +575,51 @@ def test_activity_minutes_and_groups(bp):
     assert result[2][2][0][0] == "Waldkauz"
     assert sum(result[0][1].values()) == 3
 
+    # sonst Reihenfolge der Artenliste
+    _total, result = bp.group_activity(
+        minutes, ["Amsel", "Waldkauz"], groups, lookup, by_minutes=False
+    )
+    assert [name for name, _counts, _members in result] == [
+        "Singvögel", "Gartenvögel", bp.NO_GROUP,
+    ]
+
+
+def test_groups_only_list(bp, tmp_path):
+    groups_only = tmp_path / "rote_liste.txt"
+    groups_only.write_text(
+        "# Nur Gruppen\n# Gruppe: RL 1\nGeronticus eremita_Waldrapp\n", encoding="utf-8"
+    )
+    local = tmp_path / "ort.txt"
+    local.write_text("Strix aluco_Waldkauz\n", encoding="utf-8")
+
+    # Gruppenlisten ändern die Plausibilität nicht
+    assert bp.read_species_list(str(groups_only)) == set()
+    allowed, _label, errors = bp.load_allowed_species(
+        bp.PLAUSIBILITY_FILES, [str(local), str(groups_only)]
+    )
+    assert allowed == {"strix aluco"} and errors == []
+    allowed, _label, errors = bp.load_allowed_species(
+        bp.PLAUSIBILITY_FILES, [str(groups_only)]
+    )
+    assert allowed is None and errors == []
+
+    groups, _label = bp.load_species_groups(
+        bp.PLAUSIBILITY_FILES, [str(local), str(groups_only)]
+    )
+    assert groups == {"geronticus eremita": ["RL 1"]}
+
+
+def test_example_group_lists(bp):
+    from conftest import EXAMPLES as folder
+    gebaeude = bp.read_species_groups(os.path.join(folder, "Gruppe_Gebaeudebrueter.txt"))
+    rote_liste = bp.read_species_groups(
+        os.path.join(folder, "Gruppe_RoteListe_Bayern_Brutvoegel.txt")
+    )
+    assert gebaeude["apus apus"] == ["Gebäudebrüter, häufig"]
+    assert rote_liste["passer domesticus"] == ["RL Bayern V – Vorwarnliste"]
+    # BirdNET-Name neben dem Namen der Roten Liste
+    assert "curruca nisoria" in rote_liste and "sylvia nisoria" in rote_liste
+
 
 def test_load_allowed_species_modes(bp, tmp_path):
     assert bp.load_allowed_species(bp.PLAUSIBILITY_OFF, [])[0] is None

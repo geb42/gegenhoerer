@@ -512,6 +512,24 @@ Enthält keine der gewählten Listen Gruppen (oder ist die eingebaute Liste
 bzw. keine Prüfung gewählt), nimmt das Diagramm die Vogelgruppen aus
 `artnamen_de.csv`.
 
+**Gruppenlisten:** Steht in einer Datei die Zeile `# Nur Gruppen`, liefert
+sie nur Gruppen für das Diagramm und ändert die Plausibilitätsprüfung nicht.
+Sonst würde z. B. eine Rote Liste ausgestorbene Arten wie den Waldrapp
+plausibel machen. Gruppenlisten unter „Artenliste …“ zusammen mit einer
+Artenliste für Ort und Woche wählen; ohne eine solche bleibt die Prüfung aus.
+In `examples/` liegen zwei Gruppenlisten:
+
+- `Gruppe_RoteListe_Bayern_Brutvoegel.txt` – Rote Liste der Brutvögel
+  Bayerns 2016 (LfU, Kategorien 0, 1, 2, 3, R und V, Stand 2015) aus der
+  Tabelle `rl_brutvoegel_bayern_gesamt.xlsx` auf der
+  [LfU-Seite der Roten Listen](https://www.lfu.bayern.de/natur/rote_listen_bayern/rote_liste_tiere/2016/).
+  Nennt BirdNET eine Art anders (z. B. *Curruca nisoria* statt
+  *Sylvia nisoria*), steht der BirdNET-Name aus `artnamen_de.csv` als zweite
+  Zeile dabei.
+- `Gruppe_Gebaeudebrueter.txt` – häufige und gelegentliche Gebäudebrüter
+  nach den [Artenporträts des LBV-Projekts „Gebäudebrüter in Oberbayern“](https://www.botschafter-spatz.de/gebaeudebrueter/artenportraets)
+  (ohne Fledermäuse).
+
 ### Eigene Artenliste erzeugen
 
 BirdNET-Analyzer berechnet aus Koordinaten und Woche, welche Arten dort zu
@@ -656,7 +674,8 @@ gilt für die Balken im Diagramm „Aktivität je Gruppe und Art“:
     Arten ohne Gruppe stehen unter „ohne Gruppe“. Eine Art kann in mehreren
     Gruppen stehen, und mehrere Arten können in derselben Minute rufen; die
     Minuten einer Gruppe sind deshalb nicht die Summe ihrer Arten. Bei
-    „nach Anzahl“ sind Gruppen und Arten nach Minuten sortiert. Zeitachse,
+    „nach Anzahl“ sind Gruppen und Arten nach Minuten sortiert, sonst stehen
+    die Gruppen in der Reihenfolge der Artenliste. Zeitachse,
     Farbe, Anzahlspalte und Sonne gelten hier nicht.
 - **Aufnahmezeiten** – Zeiten, in denen kein Recorder aufgenommen hat, sind
   in allen Diagrammen schraffiert (bei den Rufzeiten z. B. der Tag zwischen

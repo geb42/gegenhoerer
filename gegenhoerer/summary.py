@@ -805,7 +805,9 @@ def read_species_list(path):
     ("Strix aluco_Waldkauz") und CSV-/Tabellendateien mit dem
     wissenschaftlichen Namen in der ersten Spalte (z. B. artnamen_de.csv).
     Kopfzeilen, Kommentare (#), BirdNET-Klassen ohne Tierart (Human vocal …)
-    und Zeilen ohne wissenschaftlichen Namen werden übersprungen.
+    und Zeilen ohne wissenschaftlichen Namen werden übersprungen. Eine
+    Gruppenliste (Zeile "# Nur Gruppen", z. B. Rote Liste) liefert nur Gruppen
+    für das Diagramm und keine Arten für die Plausibilität.
     """
 
     keys = set()
@@ -815,6 +817,9 @@ def read_species_list(path):
         for line in f:
 
             line = line.strip()
+
+            if GROUPS_ONLY.match(line):
+                return set()
 
             if not line or line.startswith("#"):
                 continue
@@ -826,6 +831,8 @@ def read_species_list(path):
     return keys
 
 
+# Gruppenliste: nur Gruppen fürs Diagramm, keine Arten für die Plausibilität
+GROUPS_ONLY = re.compile(r"#\s*nur\s+gruppen\s*$", re.IGNORECASE)
 # Überschrift einer Gruppe in einer Artenliste: "# Gruppe: Gebäudebrüter"
 GROUP_HEADING = re.compile(r"#\s*gruppe\s*:\s*(.+)", re.IGNORECASE)
 # Spalte mit Gruppen in einer Tabelle; mehrere Gruppen mit | getrennt
@@ -903,6 +910,16 @@ def builtin_species_groups():
         return read_species_groups(GERMAN_NAMES_FILE, plain_headings=True)
     except OSError:
         return {}
+
+
+def is_groups_only(path):
+    """Gruppenliste ("# Nur Gruppen"): liefert keine Arten für die Plausibilität."""
+
+    try:
+        with open(path, encoding="utf-8-sig", errors="replace") as f:
+            return any(GROUPS_ONLY.match(line.strip()) for line in f)
+    except OSError:
+        return False
 
 
 def builtin_species_list():
