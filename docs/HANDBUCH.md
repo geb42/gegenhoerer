@@ -1071,7 +1071,8 @@ Alle öffentlichen Namen stehen zusätzlich direkt im Paket
 ## Tests
 
 Die Tests laufen ohne Bildschirm unter macOS, Linux und Windows (auf GitHub
-für alle drei Systeme, siehe `.github/workflows/tests.yml`). Abgespielt wird
+im öffentlichen Repository für alle drei Systeme, sonst nur für Linux, siehe
+`.github/workflows/tests.yml`). Abgespielt wird
 in den Oberflächen-Tests nie etwas, ein Audiogerät ist nicht nötig. Einstellungen und Prüfdateien landen in
 temporären Ordnern, die echten Einstellungen des Gegenhörers bleiben unberührt.
 
