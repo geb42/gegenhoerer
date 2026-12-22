@@ -10,7 +10,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from conftest import TESTDATA, patch_everywhere
+from conftest import REPO, TESTDATA, patch_everywhere
 
 WALDKAUZ_WAV = os.path.join(
     TESTDATA, "MOTTE1", "20260227", "24E1440163FA459B_20260227_190100.WAV"
@@ -1375,3 +1375,75 @@ def test_call_image_keeps_call_and_drops_noise():
         on = int(np.argmin(np.abs(freqs - tone[i])))
         assert alpha[50 + i, on] > 0.5
         assert alpha[50 + i, on] > alpha[50 + i, on + 4]
+
+
+# ------------------------------------------------------------
+# Demo-Projekt (demo/)
+# ------------------------------------------------------------
+
+def load_demo_script():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "erzeuge_demo", os.path.join(REPO, "demo", "erzeuge_demo.py")
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_demo_csv_matches_script(monkeypatch, tmp_path):
+    # Die CSV im Repository ist die, die das Skript aus examples/ erzeugt
+    demo = load_demo_script()
+    monkeypatch.chdir(REPO)
+    chosen, det = demo.build()
+    monkeypatch.setattr(demo, "DEMO", str(tmp_path))
+    demo.write_tables(chosen, det)
+
+    for name in (demo.CSV_NAME, demo.LIST_NAME):
+        with open(os.path.join(REPO, "demo", name), encoding="utf-8") as stored:
+            assert stored.read() == (tmp_path / name).read_text(encoding="utf-8"), name
+
+
+def test_demo_reveals_no_location(bp):
+    demo = load_demo_script()
+    folder = os.path.join(REPO, "demo")
+    table = pd.read_csv(os.path.join(folder, demo.CSV_NAME))
+
+    # nur relative Pfade unter Demo-Namen, keine Gerätekennung
+    assert table["File"].str.match(r"^DEMO\d/\d{8}/DEMO\d_\d{8}_\d{6}\.WAV$").all()
+    assert not table["Scientific name"].isin(demo.EXCLUDED).any()
+    assert not glob.glob(os.path.join(folder, "*" + bp.LOCATION_FILE_SUFFIX))
+
+    with open(os.path.join(folder, demo.LIST_NAME), encoding="utf-8") as handle:
+        assert all(line.startswith("DEMO") for line in handle)
+
+    # jede Gruppe der Auswahl ist vertreten, Erkennungen liegen im Ausschnitt
+    wanted = {name for species in demo.SELECTION.values() for name in species}
+    assert wanted <= set(table["Scientific name"])
+    assert (table["Start (s)"] >= 0).all() and (table["Start (s)"] <= demo.PADDING).all()
+
+
+def test_demo_clip_from_original(tmp_path, monkeypatch):
+    # Ausschnitt einer „Originalaufnahme“ (testdata/): 48 kHz, Länge und
+    # Kommentar ohne Gerätekennung
+    import wave
+    from gegenhoerer.csv_import import read_wav_comment
+
+    demo = load_demo_script()
+    monkeypatch.chdir(REPO)
+    chosen, det = demo.build()
+    monkeypatch.setattr(demo, "DEMO", str(tmp_path))
+
+    key = "MOTTE2/20260227/243B1F0264879A49_20260227_213800.WAV"
+    rows = chosen[chosen["key"] == key]
+    assert len(rows) == 2                      # Uhu und Virginiauhu, ein Ausschnitt
+    assert demo.write_clips(rows, det, TESTDATA) == (1, 0)
+
+    path = tmp_path / "DEMO2" / "20260227" / "DEMO2_20260227_213800.WAV"
+    with wave.open(str(path), "rb") as wav:
+        assert wav.getframerate() == 48000
+        assert wav.getnframes() == 9 * 48000
+
+    comment = read_wav_comment(str(path))
+    assert comment == "Recorded at 21:38:00 27/02/2026 (UTC+1) by AudioMoth DEMO2."

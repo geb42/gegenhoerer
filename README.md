@@ -135,6 +135,21 @@ Die Tests (siehe unten) verwenden dieselben Dateien.
 
 Die BTO-Beispieldatei verweist auf Aufnahmen, die nicht in `testdata/` liegen.
 
+### Demo-Projekt
+
+Im Ordner `demo/` liegt ein kleines Projekt zum Ausprobieren: 99 Erkennungen
+von 62 Arten und Klassen, ausgewählt aus den Beispieldaten. Dabei sind
+besondere Rufe (Eulen, Nachtzug), häufige Arten, Lärm, Arten zur falschen
+Jahreszeit und Arten anderer Erdteile. Zu jeder Erkennung gehört ein kurzer
+Ausschnitt der Aufnahme. Ein Ort ist nicht bekannt: Die CSV enthält nur
+relative Pfade, die Recorder heißen DEMO1 und DEMO2.
+
+`demo/Demo BirdNET_CombinedTable.csv` öffnen; die Ausschnitte daneben werden
+von selbst gefunden. Sie liegen nicht im Repository und entstehen mit
+`python demo/erzeuge_demo.py` (künstlich) oder mit
+`--aufnahmen <Ordner>` aus den Originalaufnahmen. Einzelheiten stehen in
+[demo/README.md](demo/README.md).
+
 ## CSVs aus Excel
 
 Wurde eine Ergebnis-CSV in Excel bearbeitet und wieder als CSV gespeichert,
@@ -1073,7 +1088,7 @@ Copyright © 2026 Gregor Baumert
   veränderte Fassung weitergibt, muss sie ebenfalls unter der GPL mit
   Quellcode weitergeben. Die GPL passt zu PyQt5, das ebenfalls unter der GPL
   steht und in den fertigen Programmen mitgeliefert wird.
-- **Beispiel- und Testdaten** (`examples/`, die WAV-Dateien in `testdata/`,
+- **Beispiel- und Testdaten** (`examples/`, `demo/`, die WAV-Dateien in `testdata/`,
   die Diagramme in `docs/`): [CC0 1.0](LICENSE-CC0.txt), also ohne
   Einschränkungen nutzbar, auch ohne Namensnennung.
 
