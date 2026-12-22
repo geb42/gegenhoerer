@@ -1695,4 +1695,12 @@ def test_footer_and_about_dialog(bp, player, monkeypatch):
     dialog.show()
     label = dialog.text_label
     assert label.height() >= label.heightForWidth(label.width())
+    assert not dialog.icon_label.pixmap().isNull()
     dialog.close()
+
+
+def test_app_icon_has_all_sizes(qapp):
+    from gegenhoerer.system import app_icon
+
+    sizes = {size.width() for size in app_icon().availableSizes()}
+    assert {16, 32, 48, 256, 1024} <= sizes

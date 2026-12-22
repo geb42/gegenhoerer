@@ -1122,6 +1122,10 @@ Python-Installation läuft: für Linux eine einzelne Datei, für Windows
 `Gegenhoerer.exe`, für macOS `Gegenhoerer.app`. Jedes Programm wird
 nach dem Bau einmal ohne Bildschirm gestartet.
 
+Das Programmsymbol liegt in `icon/`: `gegenhoerer.ico` (Windows und Fenster)
+und `gegenhoerer.icns` (macOS), dazu die Vorlagen als SVG und PNG. Bis 64 Pixel
+zeigt es nur Kopf und Brust (`gegenhoerer_klein`), darüber den ganzen Vogel.
+
 - Von Hand: [*Actions → Build*](https://github.com/geb42/gegenhoerer/actions/workflows/build.yml) → *Run workflow*. Die drei Pakete liegen danach
   unten im Lauf unter *Artifacts*.
 - Die Versionsnummer steht als `VERSION` in `gegenhoerer/about.py` und

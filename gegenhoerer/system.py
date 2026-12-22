@@ -1,13 +1,13 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 Gregor Baumert
-"""Betriebssystem: Plattform, Emoji-Schrift, Dateimanager."""
+"""Betriebssystem: Plattform, Programmsymbol, Emoji-Schrift, Dateimanager."""
 
 import os
 import subprocess
 import sys
 
 from PyQt5.QtCore import QUrl
-from PyQt5.QtGui import QDesktopServices
+from PyQt5.QtGui import QDesktopServices, QIcon
 from PyQt5.QtWidgets import QApplication
 
 
@@ -38,6 +38,23 @@ elif IS_WINDOWS:
     FILE_MANAGER_NAME = "Explorer"
 else:
     FILE_MANAGER_NAME = "Dateimanager"
+
+# Programmsymbol: Die ICO-Datei enthält bis 64 Pixel nur Kopf und Brust, darüber
+# den ganzen Vogel; die PNG-Datei zeigt ihn in voller Auflösung.
+ICON_DIR = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "icon"
+)
+ICON_ICO = os.path.join(ICON_DIR, "gegenhoerer.ico")
+ICON_PNG = os.path.join(ICON_DIR, "gegenhoerer.png")
+
+
+def app_icon():
+    """Symbol für Fenster, Taskleiste und Dock (braucht eine QApplication)."""
+
+    icon = QIcon(ICON_ICO)
+    icon.addFile(ICON_PNG)
+    return icon
+
 
 # Bunte Symbole (📍, 📋, …) brauchen eine Emoji-Schrift. macOS und Windows
 # bringen eine mit, unter Linux fehlt sie manchmal (Paket fonts-noto-color-emoji);

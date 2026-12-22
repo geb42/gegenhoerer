@@ -54,6 +54,9 @@ jobs:
           pyinstaller --noconfirm --onefile --windowed --name Gegenhoerer
           --add-data "artnamen_de.csv${{ runner.os == 'Windows' && ';' || ':' }}."
           --add-data "LICENSE${{ runner.os == 'Windows' && ';' || ':' }}."
+          --add-data "icon/gegenhoerer.ico${{ runner.os == 'Windows' && ';' || ':' }}icon"
+          --add-data "icon/gegenhoerer.png${{ runner.os == 'Windows' && ';' || ':' }}icon"
+          --icon icon/gegenhoerer.ico
           gegenhoerer.py
 
       - name: "Bauen (macOS: App)"
@@ -62,6 +65,9 @@ jobs:
           pyinstaller --noconfirm --onedir --windowed --name Gegenhoerer
           --add-data "artnamen_de.csv:."
           --add-data "LICENSE:."
+          --add-data "icon/gegenhoerer.ico:icon"
+          --add-data "icon/gegenhoerer.png:icon"
+          --icon icon/gegenhoerer.icns
           gegenhoerer.py
 
       - name: Starttest

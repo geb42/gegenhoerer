@@ -33,7 +33,7 @@ from .constants import (
 from .location_dialog import tile_cache_directory
 from .reference import ReferenceSignals, XENO_CANTO_API_URL, reference_cache_directory
 from .spectrogram_widget import SpectrogramWidget
-from .system import FILE_MANAGER_NAME, IS_MACOS, with_emoji
+from .system import FILE_MANAGER_NAME, IS_MACOS, app_icon, with_emoji
 from .table import (
     BirdNETTableView,
     ConfidenceRangeWidget,
@@ -401,6 +401,7 @@ def main():
         QApplication.setAttribute(Qt.AA_UseHighDpiPixmaps, True)
 
     app = QApplication(sys.argv)
+    app.setWindowIcon(app_icon())
     window = Gegenhoerer()
     window.show()
     sys.exit(app.exec_())

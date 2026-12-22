@@ -3,7 +3,10 @@
 """Fußzeile und Dialog „Über den Gegenhörer“: wer dahintersteckt, Kontakt, Lizenz."""
 
 from PyQt5.QtCore import Qt
+from PyQt5.QtGui import QIcon
 from PyQt5.QtWidgets import QDialog, QDialogButtonBox, QLabel, QVBoxLayout
+
+from .system import ICON_PNG
 
 # Zum Release gehört ein gleichnamiges Tag: v1.0.1
 VERSION = "1.0.1"
@@ -32,6 +35,9 @@ ABOUT_PROGRAM = [
 
 # Breite des Texts im Dialog in Pixeln
 TEXT_WIDTH = 520
+
+# Kantenlänge des Programmsymbols im Dialog in Pixeln
+ICON_SIZE = 128
 
 FOOTER_TEXT = (
     f'Gegenhörer von <a href="{AUTHOR_WEBSITE}">{AUTHOR}</a>'
@@ -69,6 +75,11 @@ class AboutDialog(QDialog):
         self.setWindowTitle("Über den Gegenhörer")
 
         layout = QVBoxLayout(self)
+
+        self.icon_label = QLabel()
+        self.icon_label.setPixmap(QIcon(ICON_PNG).pixmap(ICON_SIZE, ICON_SIZE))
+        self.icon_label.setAlignment(Qt.AlignCenter)
+        layout.addWidget(self.icon_label)
 
         self.text_label = QLabel(about_html())
         self.text_label.setTextFormat(Qt.RichText)
