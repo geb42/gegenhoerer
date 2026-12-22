@@ -1482,8 +1482,35 @@ def test_demo_solution_matches_detections(bp):
 
     keys = bp.review_keys_from_dataframe(table)
     assert set(bp.review_keys_from_dataframe(review)) <= set(keys)
-    assert len(review) >= len(table) - 1
     assert set(review[bp.REVIEW_COLUMN]) == {"bestätigt", "falsch", "unsicher"}
 
     # die Demo-CSV selbst bleibt ungeprüft
     assert not os.path.exists(bp.review_file_path(os.path.join(REPO, "demo", demo.CSV_NAME)))
+
+
+def test_demo_solution_follows_clips(monkeypatch, tmp_path):
+    # Wird neu geschnitten, wandern die Bewertungen mit (Recorder, Uhrzeit, Art)
+    import shutil
+
+    demo = load_demo_script()
+    monkeypatch.chdir(REPO)
+    chosen, det = demo.build()
+    review_name = os.path.splitext(demo.SOLUTION_NAME)[0] + ".pruefung.csv"
+    stored = os.path.join(REPO, "demo", review_name)
+    shutil.copyfile(stored, tmp_path / review_name)
+    monkeypatch.setattr(demo, "DEMO", str(tmp_path))
+
+    # unverändert, wenn die Ausschnitte dieselben sind
+    demo.write_tables(chosen, det)
+    with open(stored, encoding="utf-8") as handle:
+        assert handle.read() == (tmp_path / review_name).read_text(encoding="utf-8")
+
+    # längere Ausschnitte: andere Dateinamen und Startzeiten, gleiche Bewertungen
+    monkeypatch.setattr(demo, "PADDING", 5)
+    chosen, det = demo.build()
+    table = demo.write_tables(chosen, det)
+    before, after = pd.read_csv(stored), pd.read_csv(tmp_path / review_name)
+    assert len(after) == len(before)
+    assert list(after["Prüfung"]) == list(before["Prüfung"])
+    assert set(after["File"]) <= set(table["File"])
+    assert set(after["File"]) != set(before["File"])

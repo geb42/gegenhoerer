@@ -8,3 +8,6 @@ __pycache__/
 
 # Lokaler xeno-canto-API-Schlüssel für die Entwicklung (nie committen)
 .xeno-canto-key
+
+# Die Ausschnitte des Demo-Projekts gehören ins Repository
+!demo/DEMO*/**/*.WAV

@@ -137,19 +137,19 @@ Die BTO-Beispieldatei verweist auf Aufnahmen, die nicht in `testdata/` liegen.
 
 ### Demo-Projekt
 
-Im Ordner `demo/` liegt ein kleines Projekt für Demo und Schulung: 66
-Erkennungen von 35 Arten und Klassen, ausgewählt aus den Beispieldaten, mit
+Im Ordner `demo/` liegt ein kleines Projekt für Demo und Schulung: 85
+Erkennungen von 38 Arten und Klassen, ausgewählt aus den Beispieldaten, mit
 Musterlösung (`Demo Musterloesung.csv`). Dabei
 sind gut zu hörende häufige Arten, schwierige Rufe (im Rauschen, schwache
-Erkennungen), besondere Rufe (Eulen, Nachtzug), Lärm, Arten zur falschen
+Erkennungen), besondere Rufe (Eulen, Nachtüberflug), Lärm, Arten zur falschen
 Jahreszeit und Arten anderer Erdteile. Zu jeder Erkennung gehört ein kurzer
 Ausschnitt der Aufnahme. Ein Ort ist nicht bekannt: Die CSV enthält nur
 relative Pfade, die Recorder heißen DEMO1 und DEMO2.
 
-`demo/Demo BirdNET_CombinedTable.csv` öffnen; die Ausschnitte daneben werden
-von selbst gefunden. Sie liegen nicht im Repository und entstehen mit
-`python demo/erzeuge_demo.py` (künstlich) oder mit
-`--aufnahmen <Ordner>` aus den Originalaufnahmen. Einzelheiten stehen in
+`demo/Demo BirdNET_CombinedTable.csv` öffnen; die Ausschnitte daneben
+(`DEMO1/`, `DEMO2/`) werden von selbst gefunden. Es sind echte Aufnahmen,
+geschnitten mit `python demo/erzeuge_demo.py --aufnahmen <Ordner>` aus den
+Originalen. Einzelheiten stehen in
 [demo/README.md](demo/README.md).
 
 ## CSVs aus Excel

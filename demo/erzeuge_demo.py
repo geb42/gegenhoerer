@@ -46,7 +46,8 @@ from gegenhoerer.wav_files import build_wav_index, find_in_wav_index     # noqa:
 DEMO = os.path.join(REPO, "demo")
 CSV_NAME = "Demo BirdNET_CombinedTable.csv"
 # Musterlösung: dieselben Erkennungen unter anderem Namen, daneben die
-# Prüfung (von Hand gepflegt). So bleibt die Demo-CSV ungeprüft.
+# Prüfung (von Hand gepflegt, siehe move_solution). So bleibt die Demo-CSV
+# ungeprüft.
 SOLUTION_NAME = "Demo Musterloesung.csv"
 LIST_NAME = "BirdNET_SelectionTable.list.txt"
 PARAMS_NAME = "BirdNET_analysis_params.csv"
@@ -60,12 +61,6 @@ RATE = 48000
 # Nie in der Demo, auch nicht am Rand eines Ausschnitts
 EXCLUDED = ("Human vocal",)
 
-# Beim Anhören aussortierte Stellen (Datei, Beginn, Ende in Sekunden): Sie
-# kommen wie EXCLUDED in keinem Ausschnitt vor
-REJECTED = (
-    ("MOTTE2/20260302/243B1F0264879A49_20260302_204300.WAV", 42.0, 45.0),   # Menschenlachen
-)
-
 # Lärmklassen von BirdNET: Ein Vogel, der gleichzeitig oder direkt daneben
 # gemeldet wird, ruft im Rauschen
 NOISE = ("Engine", "Siren", "Power tools", "Fireworks")
@@ -74,6 +69,9 @@ NOISE = ("Engine", "Siren", "Power tools", "Fireworks")
 #   "gut"      die sichersten Erkennungen der Art
 #   "rauschen" Erkennungen, in oder neben deren Abschnitt BirdNET Lärm meldet
 #   "schwach"  die unsichersten Erkennungen der Art
+#   "überflug" statt der Anzahl die Aufnahme (Datum_Uhrzeit): alle Erkennungen
+#              der Art darin, auf jedem Recorder, als ein langer Ausschnitt –
+#              ein Vogel, der rufend vorbeizieht
 SELECTION = {
     "Gut zu hören: häufige Arten": ("gut", {
         "Turdus merula": 1, "Erithacus rubecula": 1, "Parus major": 1,
@@ -94,9 +92,13 @@ SELECTION = {
         "Strix aluco": 2, "Tyto alba": 1, "Bubo bubo": 1, "Asio otus": 1,
         "Athene noctua": 1,
     }),
+    # Blässhuhn: um 02:57 Uhr gleichzeitig auf beiden Recordern
+    "Besondere Rufe: Nachtüberflug": ("überflug", {
+        "Fulica atra": "20260302_025700", "Anser anser": "20260302_011000",
+    }),
     "Besondere Rufe: Nachtzug und Wasservögel": ("gut", {
         "Scolopax rusticola": 1, "Grus grus": 1, "Numenius arquata": 1,
-        "Fulica atra": 1, "Anas crecca": 1, "Turdus iliacus": 1,
+        "Anas crecca": 1, "Turdus iliacus": 1,
     }),
     "Lärm": ("gut", {
         "Engine": 1, "Siren": 1, "Dog": 1, "Canis lupus": 1, "Fireworks": 1,
@@ -106,7 +108,7 @@ SELECTION = {
     }),
     "Arten anderer Erdteile": ("gut", {
         "Bubo virginianus": 1, "Ninox boobook": 1, "Antrostomus ridgwayi": 1,
-        "Parus minor": 1,
+        "Parus minor": 1, "Meleagris gallopavo": 1,
     }),
 }
 
@@ -153,8 +155,6 @@ def select(det):
     blocked = {}
     for _, row in det[det["Scientific name"].isin(EXCLUDED)].iterrows():
         blocked.setdefault(row["key"], []).append((row["Start (s)"], row["End (s)"]))
-    for key, start, end in REJECTED:
-        blocked.setdefault(key, []).append((start, end))
 
     def usable(row):
         first, last = window(row)
@@ -169,9 +169,15 @@ def select(det):
             if how == "rauschen":
                 candidates = candidates[candidates.index.isin(noisy.index)]
             candidates = candidates[candidates.apply(usable, axis=1)]
-            if len(candidates) < count:
+            if how == "überflug":
+                picked = candidates[candidates["key"].str.endswith(f"_{count}.WAV")]
+                if picked.empty:
+                    sys.exit(f"{group}, {name}: keine Erkennung in den Aufnahmen {count}")
+                picked = picked.assign(Folge=name)
+            elif len(candidates) < count:
                 sys.exit(f"{group}, {name}: nur {len(candidates)} Erkennungen, {count} verlangt")
-            picked = pick(candidates, count, weakest=(how == "schwach"))
+            else:
+                picked = pick(candidates, count, weakest=(how == "schwach"))
             taken.update(picked.index)
             chosen.append(picked.assign(Gruppe=group))
 
@@ -193,18 +199,26 @@ def select(det):
 def assign_clips(chosen):
     """
     Ausschnitte festlegen: Erkennungen derselben Datei, deren Ausschnitte sich
-    berühren, teilen sich einen. Ergänzt "clip_start", "clip_end" (Sekunden in
+    berühren, teilen sich einen; eine Folge bekommt einen durchgehenden. Ergänzt "clip_start", "clip_end" (Sekunden in
     der Originaldatei) und "File" (relativer Pfad des Ausschnitts).
     """
 
     chosen = chosen.sort_values(["key", "Start (s)"]).copy()
+    windows = pd.DataFrame([window(row) for _, row in chosen.iterrows()],
+                           index=chosen.index, columns=["begin", "end"])
+
+    # Eine Folge (Überflug) bleibt ein Ausschnitt, auch mit Pausen dazwischen
+    if "Folge" in chosen:
+        for _, rows in chosen[chosen["Folge"].notna()].groupby(["key", "Folge"]):
+            windows.loc[rows.index, "begin"] = windows.loc[rows.index, "begin"].min()
+            windows.loc[rows.index, "end"] = windows.loc[rows.index, "end"].max()
+
     starts, ends = [], []
 
     for _, rows in chosen.groupby("key", sort=False):
         first = last = None
         members = 0
-        for _, row in rows.iterrows():
-            begin, end = window(row)
+        for begin, end in windows.loc[rows.index].sort_values("begin").itertuples(index=False):
             if first is not None and begin <= last:
                 last = max(last, end)
                 members += 1
@@ -293,6 +307,49 @@ def write_clips(chosen, det, originals):
     return real, artificial
 
 
+def moment(file, start):
+    """Recorder und Uhrzeit einer Erkennung – gleich, wie auch immer geschnitten ist."""
+
+    recorder = os.path.basename(file).split("_")[0]
+    begin = pd.to_datetime(pd.Series(file).str.extract(r"_(\d{8}_\d{6})\.WAV$")[0], format="%Y%m%d_%H%M%S")[0]
+
+    return recorder, begin + timedelta(seconds=float(start))
+
+
+def move_solution(table):
+    """
+    Musterlösung an neu geschnittene Ausschnitte anpassen: Jede Bewertung
+    wandert zu der Erkennung mit demselben Recorder, derselben Uhrzeit und
+    Art. Bewertungen ohne Erkennung in der Auswahl entfallen.
+    """
+
+    path = os.path.splitext(os.path.join(DEMO, SOLUTION_NAME))[0] + ".pruefung.csv"
+
+    if not os.path.exists(path):
+        return
+
+    review = pd.read_csv(path, dtype=str, keep_default_na=False)
+    place = {
+        (*moment(row["File"], row["Start (s)"]), row["Scientific name"]): row
+        for _, row in table.iterrows()
+    }
+    kept = []
+
+    for _, row in review.iterrows():
+        target = place.get((*moment(row["File"], row["Start (s)"]), row["Scientific name"]))
+        if target is None:
+            print(f"Musterlösung: Bewertung entfällt ({row['Common name']}, {row['File']})")
+            continue
+        row = row.copy()
+        row["File"] = target["File"]
+        row["Start (s)"], row["End (s)"] = str(target["Start (s)"]), str(target["End (s)"])
+        kept.append(row)
+
+    order = {key: number for number, key in enumerate(zip(table["File"], table["Start (s)"].astype(str)))}
+    kept.sort(key=lambda row: order[(row["File"], row["Start (s)"])])
+    pd.DataFrame(kept, columns=review.columns).to_csv(path, index=False, lineterminator="\n")
+
+
 def write_tables(chosen, det):
     """CSV, Dateiliste und Analyseparameter in demo/ schreiben."""
 
@@ -304,6 +361,8 @@ def write_tables(chosen, det):
         table[["Start (s)", "End (s)", "Scientific name", "Common name", "Confidence", "File"]].to_csv(
             os.path.join(DEMO, name), index=False, lineterminator="\n"
         )
+
+    move_solution(table)
 
     # Dateiliste: wann die Recorder aufgenommen haben (alle ausgewerteten
     # Dateien der Beispieldaten unter Demo-Namen) und die Ausschnitte selbst

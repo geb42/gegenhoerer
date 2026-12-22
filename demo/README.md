@@ -1,7 +1,7 @@
 # Demo-Projekt
 
-Eine kleine Auswahl für Demo und Schulung: 66 Erkennungen von 35 Arten und
-Klassen in 45 kurzen Ausschnitten (meist 9 s, 48 kHz), aufgenommen von zwei
+Eine kleine Auswahl für Demo und Schulung: 85 Erkennungen von 38 Arten und
+Klassen in 48 kurzen Ausschnitten (meist 9 s, 48 kHz), aufgenommen von zwei
 Recordern in vier Nächten Ende Februar / Anfang März. Gut zu hörende
 Allerweltsarten stehen neben schwierigen Fällen, besonderen Rufen, Lärm und
 Fehlbestimmungen. Eine Musterlösung liegt bei.
@@ -22,11 +22,12 @@ zur Sonne bleiben deshalb leer, bis unter „Standort …“ ein Ort gewählt is
 | Schwierig: im Rauschen | 8 | Amsel (2), Kohlmeise, Singdrossel, Rotkehlchen, Ringeltaube, Rabenkrähe, Waldkauz |
 | Schwierig: schwache Erkennungen | 4 | Waldkauz, Schleiereule, Rotkehlchen, Blaumeise |
 | Besondere Rufe: Eulen | 6 | Waldkauz (2), Schleiereule, Uhu, Waldohreule, Steinkauz |
-| Besondere Rufe: Nachtzug und Wasservögel | 6 | Waldschnepfe, Kranich, Brachvogel, Blässhuhn, Krickente, Rotdrossel |
+| Besondere Rufe: Nachtüberflug | 18 | Blässhuhn um 02:57 Uhr, gleichzeitig auf beiden Recordern (je etwa 45 s), Graugans um 01:10 Uhr |
+| Besondere Rufe: Nachtzug und Wasservögel | 5 | Waldschnepfe, Kranich, Brachvogel, Krickente, Rotdrossel |
 | Lärm | 5 | Motor, Siren, Hund, Wolf, Feuerwerk |
 | Zur falschen Jahreszeit | 3 | Tüpfelsumpfhuhn, Mauersegler, Pirol |
-| Arten anderer Erdteile | 4 | Virginiauhu, Boobookkauz, Braunhals-Nachtschwalbe, Japankohlmeise |
-| Mitgemeldet | 20 | der Lärm zu den Rufen im Rauschen (Motor), dazu z. B. Uhu und Virginiauhu, Wolf und Siren, Japankohlmeise und Kohlmeise für denselben Ruf |
+| Arten anderer Erdteile | 5 | Virginiauhu, Boobookkauz, Braunhals-Nachtschwalbe, Japankohlmeise, Truthuhn |
+| Mitgemeldet | 21 | der Lärm zu den Rufen im Rauschen (Motor), dazu z. B. Uhu und Virginiauhu, Wolf und Siren, Japankohlmeise und Kohlmeise für denselben Ruf |
 
 So ist ausgewählt:
 
@@ -34,6 +35,8 @@ So ist ausgewählt:
 - **Im Rauschen:** Erkennungen, bei denen BirdNET im selben oder im direkt
   angrenzenden Abschnitt Motor, Sirene, Elektrowerkzeug oder Feuerwerk
   meldet. Der Lärm steht als eigene Zeile daneben.
+- **Nachtüberflug:** alle Erkennungen der Art in einer Aufnahme als ein
+  durchgehender Ausschnitt, so ist der ganze Vorbeiflug zu hören.
 - **Schwache Erkennungen:** je Art die Erkennung mit der niedrigsten
   Confidence (um 0,30).
 - **Mitgemeldet:** alles, was BirdNET im selben Abschnitt außerdem gemeldet
@@ -50,9 +53,10 @@ daneben liegt die Prüfung (`Demo Musterloesung.pruefung.csv`). Erst selbst
 die Demo-CSV durchhören, dann die Musterlösung öffnen und vergleichen; mit
 **„+ CSV …“** stehen beide nebeneinander in einer Tabelle.
 
-Von 66 Erkennungen sind 35 bestätigt, 24 falsch und 6 unsicher, eine
-(Steinkauz) ist nicht bewertet. Zu den falschen steht in „Korrigierte Art“,
-was tatsächlich zu hören ist. Einiges daraus:
+Bewertet sind 66 der 85 Erkennungen: 35 bestätigt, 25 falsch, 6 unsicher.
+Noch offen sind die Folgen von Blässhuhn und Graugans und der Steinkauz. Zu
+den falschen steht in „Korrigierte Art“, was tatsächlich zu hören ist.
+Einiges daraus:
 
 - Eine hohe Confidence schützt nicht: Der Waldkauz mit 0,99 ist ein Motor,
   der Uhu mit 0,85 eine Hupe, die Krickente mit 0,97 eine Amsel.
@@ -61,7 +65,7 @@ was tatsächlich zu hören ist. Einiges daraus:
 - Von den Eulen bleibt nur die Schleiereule (0,9988), dazu ein sehr leiser,
   unsicherer Ruf.
 - Die Arten anderer Erdteile sind alle falsch; hinter der Japankohlmeise
-  steckt die Kohlmeise.
+  steckt die Kohlmeise, hinter dem Truthuhn ein Lachen.
 
 Zum Ausprobieren:
 
@@ -106,11 +110,12 @@ Brummtönen); im WAV-Kommentar steht dann „kuenstlich erzeugt“.
 
 Die Musterlösung (`Demo Musterloesung.pruefung.csv`) wird nicht erzeugt,
 sondern von Hand gepflegt: `Demo Musterloesung.csv` im Gegenhörer öffnen und
-bewerten. Ändert sich die Auswahl, fehlt für neue Erkennungen die Bewertung.
+bewerten. Ändert sich die Auswahl oder der Zuschnitt, bleiben die
+Bewertungen bei ihren Erkennungen (gleicher Recorder, gleiche Uhrzeit,
+gleiche Art); neue Erkennungen sind unbewertet.
 
 Erkennungen der Klasse „Mensch Stimme“ und Ausschnitte, die eine solche
-berühren, sind ausgeschlossen, ebenso die beim Anhören aussortierten Stellen
-(`REJECTED` im Skript). **Vor dem Veröffentlichen trotzdem jeden
+berühren, sind ausgeschlossen. **Vor dem Veröffentlichen trotzdem jeden
 echten Ausschnitt anhören** – Stimmen oder andere Hinweise auf den Ort
 gehören nicht in die Demo.
 
