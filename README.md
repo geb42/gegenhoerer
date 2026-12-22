@@ -1,3 +1,5 @@
+<img src="icon/gegenhoerer.png" alt="Programmsymbol: Vogel mit Kopfhörer" width="128" align="right">
+
 # Gegenhörer
 
 Erkennungen aus akustischen Aufnahmen gegenhören: Der Gegenhörer liest die
