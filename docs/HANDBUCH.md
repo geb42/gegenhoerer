@@ -1136,8 +1136,8 @@ zeigt es nur Kopf und Brust (`gegenhoerer_klein`), darüber den ganzen Vogel.
   Paketen:
 
   ```bash
-  git tag v1.0.1
-  git push origin v1.0.1
+  git tag v1.0.2
+  git push origin v1.0.2
   ```
 
 Die Programme sind nicht signiert. Windows zeigt beim ersten Start einen

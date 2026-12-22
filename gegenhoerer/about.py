@@ -8,8 +8,8 @@ from PyQt5.QtWidgets import QDialog, QDialogButtonBox, QLabel, QVBoxLayout
 
 from .system import ICON_PNG
 
-# Zum Release gehört ein gleichnamiges Tag: v1.0.1
-VERSION = "1.0.1"
+# Zum Release gehört ein gleichnamiges Tag: v1.0.2
+VERSION = "1.0.2"
 
 AUTHOR = "Gregor Baumert"
 AUTHOR_WEBSITE = "https://gbaumert.de"
