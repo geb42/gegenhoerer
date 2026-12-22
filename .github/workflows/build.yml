@@ -20,7 +20,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
+          # Ältere Version mit Absicht: Das Programm läuft nur auf Systemen,
+          # deren glibc mindestens so neu ist wie die des Bausystems
+          - os: ubuntu-22.04
             name: linux
           - os: windows-latest
             name: windows

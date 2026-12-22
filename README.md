@@ -37,7 +37,8 @@ signiert, deshalb warnt das System beim ersten Start:
   Trotzdem ausführen*.
 - **macOS** (Apple-Chip): `Gegenhoerer.app` starten, Meldung schließen, dann
   *Systemeinstellungen → Datenschutz & Sicherheit → Dennoch öffnen*.
-- **Linux:** auspacken und `./Gegenhoerer` starten. Für den Ton:
+- **Linux** (ab Ubuntu 22.04 oder vergleichbar, glibc 2.35): auspacken und
+  `./Gegenhoerer` starten. Für den Ton:
   `sudo apt install libpulse-mainloop-glib0`.
 
 Oder aus dem Quellcode mit Python:
