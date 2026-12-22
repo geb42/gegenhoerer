@@ -48,8 +48,8 @@ erst das Gegenhören.
 
 ## Musterlösung
 
-Die Demo-CSV ist zum Teil schon geprüft (34 von 85 Erkennungen, jeder zweite
-Ausschnitt: 18 bestätigt, 13 falsch, 3 unsicher). So sind Fortschritt, Filter
+Die Demo-CSV ist zum Teil schon geprüft (45 von 85 Erkennungen, jeder zweite
+Ausschnitt: 28 bestätigt, 14 falsch, 3 unsicher). So sind Fortschritt, Filter
 nach Prüfung und Diagramme gleich zu sehen, und der Rest bleibt zum Üben.
 
 `Demo Musterloesung.csv` enthält dieselben Erkennungen, daneben liegt die
@@ -57,10 +57,12 @@ vollständige Prüfung (`Demo Musterloesung.pruefung.csv`). Erst selbst die
 offenen Erkennungen der Demo-CSV durchhören, dann die Musterlösung öffnen und
 vergleichen; mit **„+ CSV …“** stehen beide nebeneinander in einer Tabelle.
 
-Bewertet sind 66 der 85 Erkennungen: 35 bestätigt, 25 falsch, 6 unsicher.
-Noch offen sind die Folgen von Blässhuhn und Graugans und der Steinkauz. Zu
+Bewertet sind alle 85 Erkennungen: 52 bestätigt, 27 falsch, 6 unsicher. Zu
 den falschen steht in „Korrigierte Art“, was tatsächlich zu hören ist.
 Einiges daraus:
+
+- Die Nachtüberflüge sind echt: Das Blässhuhn ist auf beiden Recordern in
+  allen 15 Abschnitten bestätigt, die Graugans in allen drei.
 
 - Eine hohe Confidence schützt nicht: Der Waldkauz mit 0,99 ist ein Motor,
   der Uhu mit 0,85 eine Hupe, die Krickente mit 0,97 eine Amsel.
