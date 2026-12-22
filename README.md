@@ -1187,15 +1187,9 @@ Lizenz der jeweiligen Aufnahme (siehe [Lizenzen](#lizenzen) beim Referenzruf).
 
 ## Über mich
 
-Ich bin Gregor Baumert. Seit 2018 habe ich meine Leidenschaft für die Natur
-zum Beruf gemacht: als Bildungsreferent in der Umweltbildung und seit 2025
-auch als Gutachter im Artenschutz, mit Kartierungen (z. B. Vögel und
-Fledermäuse), Gutachten und Nisthilfen-Konzepten. Dazu kommen Führungen,
-Workshops und Seminare. Ehrenamtlich engagiere ich mich als Biberberater und
-bei der NAJU Bayern. Aktuelle Angebote stehen auf
-[gbaumert.de](https://gbaumert.de).
-
-Im Programm steht das auch unten rechts unter „Über …“.
+Ich bin Gregor Baumert und auf vielfältige Weise im Artenschutz tätig. Mehr
+steht auf [gbaumert.de](https://gbaumert.de). Wie der Gegenhörer entstanden
+ist, steht [ganz oben](#gegenhörer).
 
 ## Kontakt
 

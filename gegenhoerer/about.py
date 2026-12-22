@@ -12,12 +12,16 @@ PROJECT_URL = "https://github.com/geb42/gegenhoerer"
 
 # Absätze „Über mich“ (steht ähnlich auch in der README)
 ABOUT_AUTHOR = [
-    "Seit 2018 habe ich meine Leidenschaft für die Natur zum Beruf gemacht: "
-    "als Bildungsreferent in der Umweltbildung und seit 2025 auch als "
-    "Gutachter im Artenschutz, mit Kartierungen (z.\u00a0B. Vögel und "
-    "Fledermäuse), Gutachten und Nisthilfen-Konzepten. Dazu kommen "
-    "Führungen, Workshops und Seminare. Ehrenamtlich engagiere ich mich als "
-    "Biberberater und bei der NAJU Bayern.",
+    "Ich bin auf vielfältige Weise im Artenschutz tätig.",
+]
+
+# Absätze zum Programm
+ABOUT_PROGRAM = [
+    "Der Gegenhörer liest die Ergebnisse von BirdNET, der BTO Acoustic "
+    "Pipeline und Raven-Selection-Tables, spielt die Originalaufnahmen ab "
+    "und hilft, jede Erkennung als bestätigt, unsicher oder falsch zu "
+    "prüfen. Dazu kommen Plausibilität über eine Artenliste, Referenzrufe "
+    "von xeno-canto, Artenübersicht, Diagramme und Exporte für Berichte.",
     "Ich habe ein Werkzeug gesucht, mit dem ich BirdNET-Erkennungen bequem "
     "verifizieren kann. Daraus ist der Gegenhörer entstanden, und ich teile "
     "ihn gern mit allen.",
@@ -35,15 +39,16 @@ FOOTER_TEXT = (
 def about_html():
     """Inhalt des Dialogs."""
 
-    paragraphs = "".join(f"<p>{text}</p>" for text in ABOUT_AUTHOR)
+    author = "".join(f"<p>{text}</p>" for text in ABOUT_AUTHOR)
+    program = "".join(f"<p>{text}</p>" for text in ABOUT_PROGRAM)
 
     return (
         "<h2>Gegenhörer</h2>"
         "<p>Erkennungen aus akustischen Aufnahmen gegenhören und prüfen.</p>"
-        f"<h3>Über mich</h3><p><b>{AUTHOR}</b></p>{paragraphs}"
+        f"<h3>Über mich</h3><p><b>{AUTHOR}</b></p>{author}"
         f'<p>Website: <a href="{AUTHOR_WEBSITE}">gbaumert.de</a><br>'
         f'E-Mail: <a href="mailto:{AUTHOR_EMAIL}">{AUTHOR_EMAIL}</a></p>'
-        "<h3>Programm</h3>"
+        f"<h3>Zum Programm</h3>{program}"
         f'<p>Quellcode, Anleitung und neue Versionen: <a href="{PROJECT_URL}">'
         "github.com/geb42/gegenhoerer</a></p>"
         f"<p>Copyright © 2026 {AUTHOR}. Freie Software unter der GNU General "
