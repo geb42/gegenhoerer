@@ -17,7 +17,7 @@ unsicher oder falsch zu prüfen. Er läuft unter Windows, macOS und Linux.
 - **Spektrogramm** mit Rauschausgleich; beim Abhören Verstärkung,
   Frequenzfilter und langsameres Tempo.
 - **Referenzrufe von xeno-canto** zum Vergleich daneben oder als Overlay
-  (kostenloser API-Schlüssel nötig).
+  (kostenloser [API-Schlüssel](#6-anhören) nötig).
 - **Plausibilität:** Arten, die nicht auf der Artenliste stehen, sind mit ⚠
   markiert.
 - **Filter** nach Art, Prüfstatus, Confidence, Recorder, Nacht und Uhrzeit,
@@ -114,15 +114,29 @@ Filter über der Tabelle:
 ### 6. Anhören
 
 Ein Klick auf eine Zeile spielt sie ab, die **Leertaste** stoppt und startet
-die Wiedergabe. Unter der Tabelle zeigt das Spektrogramm den Ruf; die erkannte Stelle liegt zwischen den gestrichelten
-Linien. Wenn es schwierig wird:
+die Wiedergabe. Unter der Tabelle zeigt das Spektrogramm den Ruf; die
+erkannte Stelle liegt zwischen den gestrichelten Linien. Wenn es schwierig wird:
 
 - **Leiser Ruf:** „Verstärkung“ erhöhen.
 - **Wind oder Verkehr:** „Filter“ einschalten.
 - **Schnelle Strophe:** „Tempo“ auf ½× stellen.
 - **Unbekannter Ruf:** „Referenzruf von xeno-canto“ einschalten und mit **R**
-  abspielen. Dafür braucht es einen kostenlosen
-  [API-Schlüssel](docs/HANDBUCH.md#api-schlüssel).
+  abspielen. Dafür braucht es einmalig einen kostenlosen API-Schlüssel.
+
+**So bekommt man den API-Schlüssel für xeno-canto:**
+
+1. Auf [xeno-canto.org](https://xeno-canto.org) ein kostenloses Konto anlegen
+   und die E-Mail-Adresse über den Link in der Mail bestätigen.
+2. Anmelden und die Kontoseite
+   [xeno-canto.org/account](https://xeno-canto.org/account) öffnen. Dort steht
+   der API-Schlüssel („API key“); kopieren.
+3. Im Gegenhörer **„Referenzruf von xeno-canto“** einschalten. Beim ersten
+   Mal fragt er nach dem Schlüssel: einfügen und bestätigen. Später ändern
+   lässt er sich über **„🔑“**.
+
+Der Schlüssel ist persönlich, also nicht weitergeben. Ohne ihn funktioniert
+alles außer den Referenzrufen und der Artnamen-Prüfung beim
+xeno-canto-Export.
 
 ### 7. Bewerten
 
