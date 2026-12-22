@@ -282,7 +282,8 @@ R liegt direkt über F, der Zeigefinger erreicht es ohne die Hand zu bewegen.
 Andere Buchstaben lösen nichts aus, damit ein Vertipper nicht in eine andere
 Zeile springt. Im Filterfeld bleibt die Leertaste normale Texteingabe; Enter
 startet/stoppt auch dort die Wiedergabe. Beim Bearbeiten von „Korrigierte Art“
-und „Notiz“ bestätigt Enter die Eingabe.
+und „Notiz“ bestätigt Enter die Eingabe; eine laufende Wiedergabe spielt dabei
+weiter.
 
 **Vorlauf / Nachlauf:** Neben „Playback Loop“ lässt sich einstellen, wie viele
 Sekunden vor und nach dem erkannten Segment mit abgespielt werden

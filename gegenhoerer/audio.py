@@ -63,6 +63,12 @@ LIMIT_THRESHOLD = 0.8
 # (hörbar als Stocken am Übergang vom Vorlauf ins erkannte Segment).
 OUTPUT_BUFFER_SECONDS = 2.0
 
+# Loop: An der Nahtstelle wird so lange aus- und wieder eingeblendet
+# (gegen Knacken); kürzere Ausschnitte als LOOP_MIN_SECONDS wiederholt der
+# Datenstrom nicht selbst
+LOOP_FADE_SECONDS = 0.005
+LOOP_MIN_SECONDS = 0.05
+
 # Enthält QAudioOutput.processedUSecs() noch den Pufferinhalt? (siehe
 # QtAudioBackend.played_seconds; macOS/CoreAudio zählt erst beim Abspielen)
 PROCESSED_INCLUDES_BUFFER = sys.platform != "darwin"
@@ -224,8 +230,37 @@ class WavStream(QIODevice):
         self.output_frames = 0
         self.at_end = False
 
+        # Loop: Frames (erster, Ende), None = aus. wrapped: Seit dem letzten
+        # seek_seconds() wurde schon mindestens einmal von vorn begonnen.
+        self.loop = None
+        self.wrapped = False
+
         self.effects = PlaybackEffects()
         self.filter = None
+
+    def set_loop(self, start, end):
+        """
+        Bereich (Sekunden, Dateizeit) lückenlos wiederholen; gibt False
+        zurück, wenn er dafür zu kurz ist.
+        """
+
+        first = min(max(0, int(round(start * self.rate))), self.total_frames)
+        last = min(max(0, int(round(end * self.rate))), self.total_frames)
+        self.loop = (first, last) if last - first >= LOOP_MIN_SECONDS * self.rate else None
+
+        return self.loop is not None
+
+    def clear_loop(self):
+        self.loop = None
+
+    def end_frame(self):
+        """Hier endet der aktuelle Durchgang: Loop-Ende oder Dateiende."""
+        return self.total_frames if self.loop is None else self.loop[1]
+
+    def next_file_frame(self):
+        """Datei-Frame, an dem der nächste Lesevorgang beginnt."""
+        step = self.rate * self.effects.speed / self.output_rate
+        return self.start_frame + self.output_frames * step
 
     def set_effects(self, effects):
         """
@@ -250,6 +285,7 @@ class WavStream(QIODevice):
 
         self.start_frame = min(max(0, int(round(seconds * self.rate))), self.total_frames)
         self.output_frames = 0
+        self.wrapped = False
         self.at_end = self.start_frame >= self.total_frames
 
         if self.filter is not None:
@@ -275,7 +311,7 @@ class WavStream(QIODevice):
         while True:
 
             try:
-                frames = self._read_frames(count)
+                frames = self._read_looped(count)
             except (OSError, EOFError, ValueError, wave.Error) as e:
                 print("Audio error:", repr(e))
                 frames = None
@@ -283,8 +319,6 @@ class WavStream(QIODevice):
             if frames is None or not len(frames):
                 self.at_end = True
                 return b""
-
-            self.output_frames += len(frames)
 
             if self.filter is None:
                 break
@@ -304,20 +338,69 @@ class WavStream(QIODevice):
         pcm = np.clip(np.round(frames * 32767.0), -32768, 32767).astype("<i2")
         return pcm.tobytes()
 
+    def _read_looped(self, count):
+        """
+        Nächste count Frames; im Loop geht es am Ende des Bereichs ohne
+        Lücke am Anfang weiter.
+        """
+
+        if self.loop is None:
+            frames = self._read_frames(count)
+            self.output_frames += 0 if frames is None else len(frames)
+            return frames
+
+        parts = []
+
+        while count > 0:
+
+            frames = self._read_frames(count)
+
+            if frames is None or not len(frames):
+                if self.output_frames == 0 and self.start_frame == self.loop[0]:
+                    break  # nichts lesbar
+                self.start_frame = self.loop[0]
+                self.output_frames = 0
+                self.wrapped = True
+                continue
+
+            parts.append(self._fade_seam(frames))
+            self.output_frames += len(frames)
+            count -= len(frames)
+
+        return np.concatenate(parts, axis=0) if parts else None
+
+    def _fade_seam(self, frames):
+        """Vor dem Loop-Ende kurz aus-, nach dem Neubeginn kurz einblenden."""
+
+        fade = max(1.0, LOOP_FADE_SECONDS * self.output_rate)
+        step = self.rate * self.effects.speed / self.output_rate
+        k = self.output_frames + np.arange(len(frames)) + 0.5
+
+        gain = ((self.loop[1] - self.start_frame) / step - k) / fade
+        if self.wrapped:
+            gain = np.minimum(gain, k / fade)
+
+        if gain.min() >= 1.0:
+            return frames
+
+        return frames * np.clip(gain, 0.0, 1.0)[:, None]
+
     def _read_frames(self, count):
 
+        end = self.end_frame()
+
         if self.effects.speed != 1.0:
-            return self._read_stretched(count)
+            return self._read_stretched(count, end)
 
         if self.output_rate == self.rate:
             first = self.start_frame + self.output_frames
-            last = min(first + count, self.total_frames)
+            last = min(first + count, end)
             indices = None
         else:
             # Ausgabe-Frame k entspricht Datei-Frame k * rate / output_rate
             k = np.arange(self.output_frames, self.output_frames + count, dtype=np.int64)
             indices = self.start_frame + (k * self.rate) // self.output_rate
-            indices = indices[indices < self.total_frames]
+            indices = indices[indices < end]
             if not len(indices):
                 return None
             first, last = int(indices[0]), int(indices[-1]) + 1
@@ -335,7 +418,7 @@ class WavStream(QIODevice):
 
         return self._match_channels(frames)
 
-    def _read_stretched(self, count):
+    def _read_stretched(self, count, end):
         """
         Langsamer abspielen: Ausgabe-Frame k liegt bei Datei-Frame
         k · rate · speed / output_rate, dazwischen linear interpoliert.
@@ -344,14 +427,14 @@ class WavStream(QIODevice):
         step = self.rate * self.effects.speed / self.output_rate
         k = np.arange(self.output_frames, self.output_frames + count, dtype=np.float64)
         positions = self.start_frame + k * step
-        positions = positions[positions <= self.total_frames - 1]
+        positions = positions[positions <= end - 1]
 
         if not len(positions):
             return None
 
         base = np.floor(positions).astype(np.int64)
         first = int(base[0])
-        last = min(int(base[-1]) + 2, self.total_frames)
+        last = min(int(base[-1]) + 2, end)
 
         self.wav.setpos(first)
         block = pcm_to_frames(
@@ -564,7 +647,43 @@ class QtAudioBackend:
     def measured_position(self):
         """Position (Dateizeit) laut QAudioOutput, ohne Glättung."""
 
-        return self.offset + self.played_seconds() * self.speed
+        return self.file_position(self.played_seconds())
+
+    def file_position(self, played):
+        """Position in der Datei nach played Sekunden Wiedergabe (auch im Loop)."""
+
+        position = self.offset + played * self.speed
+
+        if self.stream.loop is not None:
+            start, end = (frame / self.stream.rate for frame in self.stream.loop)
+            if position >= end:
+                position = start + (position - end) % (end - start)
+
+        return min(position, self.duration)
+
+    def set_loop(self, segment):
+        """
+        Bereich (Start, Ende) in Sekunden lückenlos wiederholen, None = aus.
+        Während der Wiedergabe möglich; liegen schon Daten von hinter dem
+        Bereichsende im Puffer, setzt sie an derselben Stelle neu an.
+        """
+
+        position = self.position()
+
+        if segment is None:
+            restart = self.stream.wrapped
+            self.stream.clear_loop()
+        else:
+            self.stream.set_loop(*segment)
+            restart = (
+                self.stream.wrapped
+                or self.stream.at_end
+                or self.stream.next_file_frame() > self.stream.end_frame()
+            )
+
+        if restart and self.state == "playing":
+            self.seek(position)
+            self.play()
 
     def position(self):
 
@@ -573,7 +692,7 @@ class QtAudioBackend:
 
         running = self.output.state() == QAudio.ActiveState
         played = self.clock.update(self.played_seconds(), time.monotonic(), running)
-        return min(self.offset + played * self.speed, self.duration)
+        return self.file_position(played)
 
     def seek(self, seconds):
         """Neue Position; eine laufende Wiedergabe hält an (danach play())."""
@@ -713,7 +832,20 @@ class SegmentAudioPlayer(QObject):
 
     def set_loop(self, loop):
         """Loop auch während einer laufenden Wiedergabe ein-/ausschalten."""
+
         self.loop = bool(loop)
+
+        if self.player is None or not self._playing:
+            return
+
+        try:
+            self.player.set_loop(self._loop_segment())
+        except Exception as e:
+            self._error(repr(e))
+            self.release()
+
+    def _loop_segment(self):
+        return (self.start_offset, self.end_offset) if self.loop else None
 
     def set_effects(self, effects):
         """Verstärkung, Bandpass und Tempo – auch während der Wiedergabe."""
@@ -796,6 +928,7 @@ class SegmentAudioPlayer(QObject):
             self.end_offset = end
             self.loop = bool(loop)
 
+            self.player.set_loop(self._loop_segment())
             self.player.seek(start)
 
             if not self.player.play():
@@ -828,6 +961,8 @@ class SegmentAudioPlayer(QObject):
                 return
 
             if self.loop:
+                # Normalerweise wiederholt das Backend selbst ohne Lücke;
+                # hierher kommt nur ein dafür zu kurzer Ausschnitt.
                 self.player.seek(self.start_offset)
                 self.player.play()
                 self.positionChanged.emit(self.start_offset)

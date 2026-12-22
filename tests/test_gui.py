@@ -1556,3 +1556,63 @@ def test_raven_table_without_birdnet_csv_names_missing(bp, player, examples):
     assert "Ohne wissenschaftlichen Namen" in text
     assert "artnamen_de.csv" in text
     assert player.df.loc[player.df["Common name"] == "Waldkauz", "Scientific name"].eq("Strix aluco").all()
+
+
+def test_playback_continues_while_editing_species(bp, player, examples, monkeypatch):
+    """Doppelklick in „Korrigierte Art“ und Auswahl per Enter stoppen nichts."""
+
+    from PyQt5.QtWidgets import QApplication, QComboBox
+
+    load_motte1(player, examples)
+    row = rows_with_wav(bp, player, "Waldkauz")[0]
+    proxy_row = show_row(player, row)
+    player.activateWindow()
+
+    calls = []
+    for name in ("play_segment", "stop"):
+        original = getattr(player.audio, name)
+
+        def record(*args, name=name, original=original):
+            calls.append(name)
+            return original(*args)
+
+        monkeypatch.setattr(player.audio, name, record)
+
+    column = player.df.columns.get_loc(bp.CORRECTED_COLUMN)
+    index = player.proxy_model.index(proxy_row, column)
+    player.table.scrollTo(index)
+    viewport = player.table.viewport()
+    pos = player.table.visualRect(index).center()
+
+    QTest.mouseClick(viewport, Qt.LeftButton, pos=pos)
+    QTest.mouseDClick(viewport, Qt.LeftButton, pos=pos)
+    QTest.mouseRelease(viewport, Qt.LeftButton, pos=pos)
+    editor = viewport.findChild(QComboBox)
+    assert editor is not None
+
+    # Aus der aufgeklappten Liste mit Enter wählen
+    editor.showPopup()
+    QTest.qWait(300)
+    popup = QApplication.activePopupWidget()
+    assert popup is not None
+    QTest.keyClick(popup.windowHandle(), Qt.Key_Space)
+    QTest.keyClick(popup.windowHandle(), Qt.Key_Down)
+    QTest.keyClick(popup.windowHandle(), Qt.Key_Return)
+    QTest.qWait(50)
+    species = editor.currentText()
+    assert species
+    assert QApplication.activePopupWidget() is None
+
+    # und übernehmen
+    QTest.keyClick(player.windowHandle(), Qt.Key_Return)
+    QTest.qWait(50)
+    assert player.df.at[row, bp.CORRECTED_COLUMN] == species
+
+    assert calls == []
+    assert player.audio.is_playing()
+
+    # Ein Klick in eine andere Spalte spielt die Zeile weiterhin neu ab
+    other = player.proxy_model.index(proxy_row, player.df.columns.get_loc("Common name"))
+    player.table.scrollTo(other)
+    QTest.mouseClick(viewport, Qt.LeftButton, pos=player.table.visualRect(other).center())
+    assert calls == ["play_segment"]

@@ -287,6 +287,21 @@ class PlaybackMixin:
         if source_index.isValid():
             self.play_dataframe_row(source_index.row())
 
+    def table_clicked(self, proxy_index):
+        """
+        Klick in eine Zeile spielt sie ab. In einer bearbeitbaren Zelle
+        (Korrigierte Art, Notiz) der laufenden Zeile spielt sie einfach
+        weiter: Der Klick gehört zum Doppelklick, der den Editor öffnet.
+        """
+
+        row = self.proxy_model.mapToSource(proxy_index).row()
+        playing = self.audio.is_playing() or self.reference_audio.is_playing()
+
+        if playing and row == self.spectrogram_row and proxy_index.flags() & Qt.ItemIsEditable:
+            return
+
+        self.play_proxy_row(proxy_index.row())
+
     def play_current(self):
 
         current = self.table.currentIndex()
