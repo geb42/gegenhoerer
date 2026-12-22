@@ -137,9 +137,10 @@ Die BTO-Beispieldatei verweist auf Aufnahmen, die nicht in `testdata/` liegen.
 
 ### Demo-Projekt
 
-Im Ordner `demo/` liegt ein kleines Projekt zum Ausprobieren: 99 Erkennungen
-von 62 Arten und Klassen, ausgewählt aus den Beispieldaten. Dabei sind
-besondere Rufe (Eulen, Nachtzug), häufige Arten, Lärm, Arten zur falschen
+Im Ordner `demo/` liegt ein kleines Projekt für Demo und Schulung: 67
+Erkennungen von 36 Arten und Klassen, ausgewählt aus den Beispieldaten. Dabei
+sind gut zu hörende häufige Arten, schwierige Rufe (im Rauschen, schwache
+Erkennungen), besondere Rufe (Eulen, Nachtzug), Lärm, Arten zur falschen
 Jahreszeit und Arten anderer Erdteile. Zu jeder Erkennung gehört ein kurzer
 Ausschnitt der Aufnahme. Ein Ort ist nicht bekannt: Die CSV enthält nur
 relative Pfade, die Recorder heißen DEMO1 und DEMO2.

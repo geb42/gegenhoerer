@@ -3,10 +3,11 @@
 """
 Erzeugt das Demo-Projekt in demo/.
 
-Aus den Beispieldaten (examples/Card 1 und Card 2) wird eine kleine, bunte
-Auswahl an Erkennungen getroffen: besondere Rufe (Eulen, Nachtzug), häufige
-Arten, Lärm, Arten zur falschen Jahreszeit und Arten anderer Erdteile. Zu
-jeder Erkennung gehört ein kurzer Ausschnitt der Aufnahme.
+Aus den Beispieldaten (examples/Card 1 und Card 2) wird eine kleine Auswahl
+an Erkennungen für Demo und Schulung getroffen: gut zu hörende häufige
+Arten, schwierige Rufe (im Rauschen, schwache Erkennungen), besondere Rufe
+(Eulen, Nachtzug), Lärm, Arten zur falschen Jahreszeit und Arten anderer
+Erdteile. Zu jeder Erkennung gehört ein kurzer Ausschnitt der Aufnahme.
 
 Das Demo-Projekt verrät keinen Ort: Die CSV enthält nur relative Pfade, die
 Recorder heißen DEMO1 und DEMO2, die Gerätekennung steht weder im Dateinamen
@@ -56,45 +57,49 @@ RATE = 48000
 # Nie in der Demo, auch nicht am Rand eines Ausschnitts
 EXCLUDED = ("Human vocal",)
 
-# Auswahl: wissenschaftlicher Name (wie in der CSV) -> Anzahl Erkennungen.
-# Je Art die sicherste Erkennung, bei mehreren dazu schwächere (siehe pick).
-SELECTION = {
-    "Besondere Rufe: Eulen": {
-        "Strix aluco": 4, "Tyto alba": 3, "Bubo bubo": 2, "Asio otus": 1,
-        "Athene noctua": 1, "Aegolius funereus": 1,
-    },
-    "Besondere Rufe: Nachtzug und Wasservögel": {
-        "Scolopax rusticola": 2, "Grus grus": 2, "Numenius arquata": 2,
-        "Pluvialis apricaria": 1, "Fulica atra": 2, "Gallinula chloropus": 1,
-        "Rallus aquaticus": 1, "Anas crecca": 1, "Anser anser": 1,
-        "Ardea cinerea": 1, "Botaurus stellaris": 1, "Turdus iliacus": 2,
-    },
-    "Häufige Arten": {
-        "Turdus merula": 3, "Erithacus rubecula": 3, "Parus major": 2,
-        "Cyanistes caeruleus": 2, "Passer domesticus": 2, "Turdus philomelos": 2,
-        "Corvus corone": 2, "Troglodytes troglodytes": 1, "Fringilla coelebs": 1,
-        "Carduelis carduelis": 1, "Turdus pilaris": 1, "Corvus corax": 1,
-        "Dendrocopos major": 1, "Picus viridis": 1, "Dryocopus martius": 1,
-    },
-    "Lärm": {
-        "Engine": 3, "Siren": 2, "Dog": 2, "Canis lupus": 2,
-        "Fireworks": 1, "Power tools": 1,
-    },
-    "Zur falschen Jahreszeit": {
-        "Porzana porzana": 2, "Otus scops": 1, "Apus apus": 1,
-        "Oriolus oriolus": 1, "Caprimulgus europaeus": 1,
-        "Muscicapa striata": 1, "Ixobrychus minutus": 1,
-    },
-    "Arten anderer Erdteile": {
-        "Bubo virginianus": 2, "Ninox boobook": 1, "Megascops kennicottii": 1,
-        "Antrostomus ridgwayi": 1, "Crypturellus boucardi": 1,
-        "Icterus chrysater": 1, "Zoothera lunulata": 1,
-        "Eleoscytalopus indigoticus": 1, "Parus minor": 1,
-        "Poecile carolinensis": 1, "Gymnorhinus cyanocephalus": 1,
-        "Meleagris gallopavo": 1, "Rhyticeros cassidix": 1, "Hyliola regilla": 1,
-    },
-}
+# Lärmklassen von BirdNET: Ein Vogel, der gleichzeitig oder direkt daneben
+# gemeldet wird, ruft im Rauschen
+NOISE = ("Engine", "Siren", "Power tools", "Fireworks")
 
+# Auswahl: Gruppe -> (Art der Auswahl, {wissenschaftlicher Name: Anzahl}).
+#   "gut"      die sichersten Erkennungen der Art
+#   "rauschen" Erkennungen, in oder neben deren Abschnitt BirdNET Lärm meldet
+#   "schwach"  die unsichersten Erkennungen der Art
+SELECTION = {
+    "Gut zu hören: häufige Arten": ("gut", {
+        "Turdus merula": 1, "Erithacus rubecula": 1, "Parus major": 1,
+        "Cyanistes caeruleus": 1, "Passer domesticus": 1, "Turdus philomelos": 1,
+        "Troglodytes troglodytes": 1, "Fringilla coelebs": 1,
+        "Carduelis carduelis": 1, "Corvus corone": 1,
+    }),
+    "Schwierig: im Rauschen": ("rauschen", {
+        "Turdus merula": 2, "Parus major": 1, "Turdus philomelos": 1,
+        "Erithacus rubecula": 1, "Columba palumbus": 1, "Corvus corone": 1,
+        "Strix aluco": 1,
+    }),
+    "Schwierig: schwache Erkennungen": ("schwach", {
+        "Strix aluco": 1, "Tyto alba": 1, "Erithacus rubecula": 1,
+        "Cyanistes caeruleus": 1,
+    }),
+    "Besondere Rufe: Eulen": ("gut", {
+        "Strix aluco": 2, "Tyto alba": 1, "Bubo bubo": 1, "Asio otus": 1,
+        "Athene noctua": 1,
+    }),
+    "Besondere Rufe: Nachtzug und Wasservögel": ("gut", {
+        "Scolopax rusticola": 1, "Grus grus": 1, "Numenius arquata": 1,
+        "Fulica atra": 1, "Anas crecca": 1, "Turdus iliacus": 1,
+    }),
+    "Lärm": ("gut", {
+        "Engine": 1, "Siren": 1, "Dog": 1, "Canis lupus": 1, "Fireworks": 1,
+    }),
+    "Zur falschen Jahreszeit": ("gut", {
+        "Porzana porzana": 1, "Apus apus": 1, "Oriolus oriolus": 1,
+    }),
+    "Arten anderer Erdteile": ("gut", {
+        "Bubo virginianus": 1, "Ninox boobook": 1, "Antrostomus ridgwayi": 1,
+        "Parus minor": 1, "Meleagris gallopavo": 1,
+    }),
+}
 
 ALSO_REPORTED = "Im selben Abschnitt mitgemeldet"
 
@@ -105,18 +110,31 @@ def window(row):
     return max(0, int(row["Start (s)"]) - PADDING), int(np.ceil(row["End (s)"])) + PADDING
 
 
-def pick(candidates, count):
+def pick(candidates, count, weakest=False):
+    """Die count sichersten (oder unsichersten) Erkennungen einer Art."""
+
+    return candidates.sort_values(
+        ["Confidence", "key", "Start (s)"], ascending=[weakest, True, True]
+    ).head(count)
+
+
+def beside_noise(det):
     """
-    count Erkennungen einer Art: die sicherste, dazu in gleichen Schritten
-    schwächere bis ins untere Viertel – so kommen auch Zweifelsfälle vor.
+    Für jede Erkennung: Meldet BirdNET im selben oder in einem direkt
+    angrenzenden Abschnitt derselben Datei Lärm (NOISE)? Rückgabe: Zeilen von
+    det mit den Spalten der Erkennung und "noise_index" (Zeile des Lärms).
     """
 
-    ranked = candidates.sort_values(
-        ["Confidence", "key", "Start (s)"], ascending=[False, True, True]
+    noise = det[det["Scientific name"].isin(NOISE)].reset_index()
+    noise = noise.rename(columns={"index": "noise_index"})
+    pairs = det.reset_index().merge(
+        noise[["key", "Start (s)", "End (s)", "noise_index"]], on="key", suffixes=("", " Lärm")
     )
-    positions = np.linspace(0, (len(ranked) - 1) * 0.75, count).round().astype(int)
+    touching = (pairs["Start (s) Lärm"] <= pairs["End (s)"]) & (
+        pairs["End (s) Lärm"] >= pairs["Start (s)"]
+    )
 
-    return ranked.iloc[sorted(set(positions))]
+    return pairs[touching & (pairs["index"] != pairs["noise_index"])].set_index("index")
 
 
 def select(det):
@@ -131,23 +149,32 @@ def select(det):
         first, last = window(row)
         return all(end <= first or start >= last for start, end in blocked.get(row["key"], ()))
 
-    chosen = []
+    noisy = beside_noise(det)
+    chosen, taken = [], set()
 
-    for group, species in SELECTION.items():
+    for group, (how, species) in SELECTION.items():
         for name, count in species.items():
-            candidates = det[det["Scientific name"] == name]
+            candidates = det[(det["Scientific name"] == name) & ~det.index.isin(taken)]
+            if how == "rauschen":
+                candidates = candidates[candidates.index.isin(noisy.index)]
             candidates = candidates[candidates.apply(usable, axis=1)]
             if len(candidates) < count:
-                sys.exit(f"{name}: nur {len(candidates)} Erkennungen, {count} verlangt")
-            chosen.append(pick(candidates, count).assign(Gruppe=group))
+                sys.exit(f"{group}, {name}: nur {len(candidates)} Erkennungen, {count} verlangt")
+            picked = pick(candidates, count, weakest=(how == "schwach"))
+            taken.update(picked.index)
+            chosen.append(picked.assign(Gruppe=group))
 
     chosen = pd.concat(chosen)
 
     # Was BirdNET im selben Abschnitt außerdem gemeldet hat, gehört dazu
-    # (z. B. Uhu und Virginiauhu für denselben Ruf)
+    # (z. B. Uhu und Virginiauhu für denselben Ruf), bei den Rufen im
+    # Rauschen auch der Lärm im Abschnitt daneben
     segments = ["key", "Start (s)"]
     together = det.set_index(segments).index.isin(chosen.set_index(segments).index)
-    same = det[together & ~det.index.isin(chosen.index)].assign(Gruppe=ALSO_REPORTED)
+    in_noise = chosen.index[chosen["Gruppe"].map(lambda group: SELECTION[group][0] == "rauschen")]
+    together |= det.index.isin(noisy.loc[noisy.index.isin(in_noise), "noise_index"])
+    same = det[together & ~det.index.isin(chosen.index)]
+    same = same[same.apply(usable, axis=1)].assign(Gruppe=ALSO_REPORTED)
 
     return pd.concat([chosen, same])
 

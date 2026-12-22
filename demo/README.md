@@ -1,8 +1,10 @@
 # Demo-Projekt
 
-Eine kleine, bunte Auswahl zum Ausprobieren des Gegenhörers: 99 Erkennungen
-von 62 Arten und Klassen in 87 kurzen Ausschnitten (je etwa 9 s, 48 kHz),
-aufgenommen von zwei Recordern in vier Nächten Ende Februar / Anfang März.
+Eine kleine Auswahl für Demo und Schulung: 67 Erkennungen von 36 Arten und
+Klassen in 46 kurzen Ausschnitten (meist 9 s, 48 kHz), aufgenommen von zwei
+Recordern in vier Nächten Ende Februar / Anfang März. Gut zu hörende
+Allerweltsarten stehen neben schwierigen Fällen, besonderen Rufen, Lärm und
+Fehlbestimmungen.
 
 Öffnen: im Gegenhörer **„CSV öffnen …“** → `Demo BirdNET_CombinedTable.csv`.
 Die Ausschnitte liegen in `DEMO1/` und `DEMO2/` daneben und werden von selbst
@@ -16,18 +18,30 @@ zur Sonne bleiben deshalb leer, bis unter „Standort …“ ein Ort gewählt is
 
 | Gruppe | Erkennungen | Arten und Klassen |
 |--------|------------:|-------------------|
-| Besondere Rufe: Eulen | 12 | Waldkauz, Schleiereule, Uhu, Waldohreule, Steinkauz, Raufußkauz |
-| Besondere Rufe: Nachtzug und Wasservögel | 17 | Waldschnepfe, Kranich, Brachvogel, Goldregenpfeifer, Blässhuhn, Teichhuhn, Wasserralle, Krickente, Graugans, Graureiher, Rohrdommel, Rotdrossel |
-| Häufige Arten | 24 | Amsel, Rotkehlchen, Kohlmeise, Blaumeise, Haussperling, Singdrossel, Rabenkrähe, Zaunkönig, Buchfink, Stieglitz, Wacholderdrossel, Kolkrabe, Buntspecht, Grünspecht, Schwarzspecht |
-| Lärm | 11 | Motor, Siren, Hund, Wolf, Feuerwerk, Power tools |
-| Zur falschen Jahreszeit | 8 | Tüpfelsumpfhuhn, Zwergohreule, Mauersegler, Pirol, Nachtschwalbe, Grauschnäpper, Zwergdommel |
-| Arten anderer Erdteile | 15 | Virginiauhu, Boobookkauz, Westkreischeule, Braunhals-Nachtschwalbe, Graukehltinamu, Schwarzflügeltrupial, Tasmanerddrossel, Weißbrusttapaculo, Japankohlmeise, Carolinameise, Schlankschnabelhäher, Truthuhn, Helmhornvogel, Pacific Chorus Frog |
-| Im selben Abschnitt mitgemeldet | 12 | z. B. Uhu und Virginiauhu, Wolf und Siren, Japankohlmeise und Kohlmeise für denselben Ruf |
+| Gut zu hören: häufige Arten | 10 | Amsel, Rotkehlchen, Kohlmeise, Blaumeise, Haussperling, Singdrossel, Zaunkönig, Buchfink, Stieglitz, Rabenkrähe |
+| Schwierig: im Rauschen | 8 | Amsel (2), Kohlmeise, Singdrossel, Rotkehlchen, Ringeltaube, Rabenkrähe, Waldkauz |
+| Schwierig: schwache Erkennungen | 4 | Waldkauz, Schleiereule, Rotkehlchen, Blaumeise |
+| Besondere Rufe: Eulen | 6 | Waldkauz (2), Schleiereule, Uhu, Waldohreule, Steinkauz |
+| Besondere Rufe: Nachtzug und Wasservögel | 6 | Waldschnepfe, Kranich, Brachvogel, Blässhuhn, Krickente, Rotdrossel |
+| Lärm | 5 | Motor, Siren, Hund, Wolf, Feuerwerk |
+| Zur falschen Jahreszeit | 3 | Tüpfelsumpfhuhn, Mauersegler, Pirol |
+| Arten anderer Erdteile | 5 | Virginiauhu, Boobookkauz, Braunhals-Nachtschwalbe, Japankohlmeise, Truthuhn |
+| Mitgemeldet | 20 | der Lärm zu den Rufen im Rauschen (Motor), dazu z. B. Uhu und Virginiauhu, Wolf und Siren, Japankohlmeise und Kohlmeise für denselben Ruf |
 
-Je Art ist die sicherste Erkennung dabei, bei mehreren Erkennungen auch
-schwächere bis herab zu einer Confidence von etwa 0,3. Die Gruppen sind eine
-Vorauswahl nach den BirdNET-Ergebnissen, keine Prüfung: Ob der Waldkauz
-wirklich einer ist, zeigt erst das Gegenhören.
+So ist ausgewählt:
+
+- **Gut zu hören:** je Art die Erkennung mit der höchsten Confidence.
+- **Im Rauschen:** Erkennungen, bei denen BirdNET im selben oder im direkt
+  angrenzenden Abschnitt Motor, Sirene, Elektrowerkzeug oder Feuerwerk
+  meldet. Der Lärm steht als eigene Zeile daneben.
+- **Schwache Erkennungen:** je Art die Erkennung mit der niedrigsten
+  Confidence (um 0,30).
+- **Mitgemeldet:** alles, was BirdNET im selben Abschnitt außerdem gemeldet
+  hat.
+
+Die Gruppen sind eine Vorauswahl nach den BirdNET-Ergebnissen, keine Prüfung:
+Ob der Waldkauz wirklich einer ist und wie stark das Rauschen stört, zeigt
+erst das Gegenhören.
 
 Zum Ausprobieren:
 
@@ -49,7 +63,7 @@ Zum Ausprobieren:
 
 ## Neu erzeugen
 
-Die Auswahl steht oben in `erzeuge_demo.py` (`SELECTION`: Art → Anzahl) und
+Die Auswahl steht oben in `erzeuge_demo.py` (`SELECTION`: je Gruppe Art → Anzahl) und
 wird aus `examples/Card 1` und `Card 2` getroffen. Aufruf aus dem Hauptordner:
 
 ```bash

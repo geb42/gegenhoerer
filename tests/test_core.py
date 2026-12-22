@@ -1419,9 +1419,33 @@ def test_demo_reveals_no_location(bp):
         assert all(line.startswith("DEMO") for line in handle)
 
     # jede Gruppe der Auswahl ist vertreten, Erkennungen liegen im Ausschnitt
-    wanted = {name for species in demo.SELECTION.values() for name in species}
+    wanted = {name for _how, species in demo.SELECTION.values() for name in species}
     assert wanted <= set(table["Scientific name"])
-    assert (table["Start (s)"] >= 0).all() and (table["Start (s)"] <= demo.PADDING).all()
+    assert (table["Start (s)"] >= 0).all()
+
+
+def test_demo_selection_kinds():
+    # gut = sicherste Erkennung der Art, schwach = unsicherste, im Rauschen =
+    # BirdNET meldet im selben oder angrenzenden Abschnitt Lärm
+    demo = load_demo_script()
+    chosen, det = demo.build()
+
+    def rows(group, name):
+        return chosen[(chosen["Gruppe"] == group) & (chosen["Scientific name"] == name)]
+
+    blackbird = det[det["Scientific name"] == "Turdus merula"]["Confidence"]
+    assert rows("Gut zu hören: häufige Arten", "Turdus merula")["Confidence"].item() == blackbird.max()
+
+    weak = rows("Schwierig: schwache Erkennungen", "Tyto alba")["Confidence"].item()
+    assert weak < 0.31
+
+    for _, row in chosen[chosen["Gruppe"] == "Schwierig: im Rauschen"].iterrows():
+        clip = chosen[chosen["File"] == row["File"]]
+        noise = clip[clip["Scientific name"].isin(demo.NOISE)]
+        assert ((noise["Start (s)"] <= row["End (s)"]) & (noise["End (s)"] >= row["Start (s)"])).any()
+
+    # keine Erkennung doppelt
+    assert not chosen.duplicated(["key", "Start (s)", "Scientific name"]).any()
 
 
 def test_demo_clip_from_original(tmp_path, monkeypatch):
