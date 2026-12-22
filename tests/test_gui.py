@@ -1611,10 +1611,60 @@ def test_playback_continues_while_editing_species(bp, player, examples, monkeypa
     assert calls == []
     assert player.audio.is_playing()
 
-    # Ein Klick in eine andere Spalte spielt die Zeile weiterhin neu ab
-    other = player.proxy_model.index(proxy_row, player.df.columns.get_loc("Common name"))
-    player.table.scrollTo(other)
-    QTest.mouseClick(viewport, Qt.LeftButton, pos=player.table.visualRect(other).center())
+
+def test_click_on_playing_row_keeps_playing(bp, player, examples, monkeypatch):
+    """Klicks in die laufende Zeile und Sortieren stören die Wiedergabe nicht."""
+
+    load_motte1(player, examples)
+    first, second = rows_with_wav(bp, player, "Waldkauz")[:2]
+    show_row(player, first)
+    assert player.audio.is_playing()
+
+    calls = []
+    for name in ("play_segment", "stop"):
+        original = getattr(player.audio, name)
+
+        def record(*args, name=name, original=original):
+            calls.append(name)
+            return original(*args)
+
+        monkeypatch.setattr(player.audio, name, record)
+
+    def click(row, column):
+        source = player.proxy_model.sourceModel()
+        index = player.proxy_model.mapFromSource(source.index(row, column))
+        player.table.scrollTo(index)
+        QTest.mouseClick(
+            player.table.viewport(), Qt.LeftButton,
+            pos=player.table.visualRect(index).center(),
+        )
+        assert player.table.currentIndex() == index
+
+    columns = [
+        column for column in range(len(player.df.columns))
+        if not player.table.isColumnHidden(column)
+    ]
+    assert len(columns) > 5
+    for column in columns:
+        click(first, column)
+
+    # Auch nach dem Umsortieren ist es noch dieselbe Zeile
+    name_column = player.df.columns.get_loc("Common name")
+    player.table.sortByColumn(name_column, Qt.DescendingOrder)
+    click(first, name_column)
+
+    assert calls == []
+    assert player.audio.is_playing()
+
+    # Eine andere Zeile wird abgespielt
+    click(second, name_column)
+    assert calls == ["play_segment"]
+    assert player.spectrogram_row == second
+
+    # Nach dem Stoppen spielt ein Klick dieselbe Zeile wieder ab
+    player.stop_all()
+    calls.clear()
+    click(second, name_column)
     assert calls == ["play_segment"]
 
 

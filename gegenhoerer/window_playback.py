@@ -289,15 +289,19 @@ class PlaybackMixin:
 
     def table_clicked(self, proxy_index):
         """
-        Klick in eine Zeile spielt sie ab. In einer bearbeitbaren Zelle
-        (Korrigierte Art, Notiz) der laufenden Zeile spielt sie einfach
-        weiter: Der Klick gehört zum Doppelklick, der den Editor öffnet.
+        Klick in eine Zeile spielt sie ab. Läuft sie schon, spielt sie
+        ungestört weiter, egal in welche Spalte geklickt wird; neu starten
+        geht über den Abspielen-Knopf. Läuft ihr Referenzruf, wechselt der
+        Klick zur Erkennung – außer in einer bearbeitbaren Zelle (Korrigierte
+        Art, Notiz): Dort gehört er zum Doppelklick, der den Editor öffnet.
         """
 
         row = self.proxy_model.mapToSource(proxy_index).row()
-        playing = self.audio.is_playing() or self.reference_audio.is_playing()
 
-        if playing and row == self.spectrogram_row and proxy_index.flags() & Qt.ItemIsEditable:
+        if row == self.spectrogram_row and (
+            self.audio.is_playing()
+            or (self.reference_audio.is_playing() and proxy_index.flags() & Qt.ItemIsEditable)
+        ):
             return
 
         self.play_proxy_row(proxy_index.row())
