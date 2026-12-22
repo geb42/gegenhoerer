@@ -38,6 +38,9 @@ CHARTS = {
     "diagramm_nachweismatrix.png": dict(
         chart_type="nights", sort="count", title="Nachweismatrix Art × Nacht",
     ),
+    "diagramm_gruppen.png": dict(
+        chart_type="groups", sort="count", title="Aktivität je Gruppe und Art",
+    ),
 }
 
 

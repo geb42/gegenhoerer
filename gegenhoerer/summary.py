@@ -766,6 +766,37 @@ def write_summary_csv(summary, path):
     summary_as_text(summary).to_csv(path, sep=";", index=False, encoding="utf-8-sig")
 
 
+def _species_name(line):
+    """
+    Wissenschaftlicher Name aus einer Zeile einer Artenliste oder None.
+
+    BirdNET-Artenlisten ("Strix aluco_Waldkauz") und Tabellen mit dem
+    wissenschaftlichen Namen in der ersten Spalte; Kopfzeilen, BirdNET-Klassen
+    ohne Tierart (Human vocal …) und Zeilen ohne wissenschaftlichen Namen
+    ergeben None.
+    """
+
+    if "_" in line:
+        name = line.split("_", 1)[0]
+    else:
+        name = re.split(r"[,;\t]", line, maxsplit=1)[0]
+
+    name = " ".join(name.strip().strip('"').split())
+    parts = name.split()
+
+    if (
+        len(parts) < 2
+        or is_non_species(name)
+        or name.casefold() in ("scientific name", "wissenschaftlicher name")
+        or not parts[0][:1].isupper()
+        or not parts[1].replace("-", "").isalpha()
+        or not parts[1].islower()
+    ):
+        return None
+
+    return name
+
+
 def read_species_list(path):
     """
     Artenliste lesen -> Menge von species_key.
@@ -774,7 +805,9 @@ def read_species_list(path):
     ("Strix aluco_Waldkauz") und CSV-/Tabellendateien mit dem
     wissenschaftlichen Namen in der ersten Spalte (z. B. artnamen_de.csv).
     Kopfzeilen, Kommentare (#), BirdNET-Klassen ohne Tierart (Human vocal …)
-    und Zeilen ohne wissenschaftlichen Namen werden übersprungen.
+    und Zeilen ohne wissenschaftlichen Namen werden übersprungen. Eine
+    Gruppenliste (Zeile "# Nur Gruppen", z. B. Rote Liste) liefert nur Gruppen
+    für das Diagramm und keine Arten für die Plausibilität.
     """
 
     keys = set()
@@ -785,30 +818,108 @@ def read_species_list(path):
 
             line = line.strip()
 
+            if GROUPS_ONLY.match(line):
+                return set()
+
             if not line or line.startswith("#"):
                 continue
 
-            if "_" in line:
-                name = line.split("_", 1)[0]
-            else:
-                name = re.split(r"[,;\t]", line, maxsplit=1)[0]
-
-            name = " ".join(name.strip().strip('"').split())
-            parts = name.split()
-
-            if (
-                len(parts) < 2
-                or is_non_species(name)
-                or name.casefold() in ("scientific name", "wissenschaftlicher name")
-                or not parts[0][:1].isupper()
-                or not parts[1].replace("-", "").isalpha()
-                or not parts[1].islower()
-            ):
-                continue
-
-            keys.add(species_key(name))
+            name = _species_name(line)
+            if name:
+                keys.add(species_key(name))
 
     return keys
+
+
+# Gruppenliste: nur Gruppen fürs Diagramm, keine Arten für die Plausibilität
+GROUPS_ONLY = re.compile(r"#\s*nur\s+gruppen\s*$", re.IGNORECASE)
+# Überschrift einer Gruppe in einer Artenliste: "# Gruppe: Gebäudebrüter"
+GROUP_HEADING = re.compile(r"#\s*gruppe\s*:\s*(.+)", re.IGNORECASE)
+# Spalte mit Gruppen in einer Tabelle; mehrere Gruppen mit | getrennt
+GROUP_COLUMN = "gruppe"
+GROUP_SEPARATOR = "|"
+
+
+def read_species_groups(path, plain_headings=False):
+    """
+    Gruppen einer Artenliste lesen -> {species_key: [Gruppe, …]}.
+
+    Eine Art gehört zur Gruppe der letzten Überschrift "# Gruppe: …" über
+    ihr und zu den Gruppen in einer Spalte „Gruppe“ (Kopfzeile nötig, mehrere
+    Gruppen mit | getrennt). Eine Art kann in mehreren Gruppen stehen, auch
+    mehrfach in der Datei. plain_headings: jede Kommentarzeile gilt als
+    Überschrift (artnamen_de.csv: „# Eulen und Nachtschwalben“).
+    """
+
+    groups = {}
+    heading = None
+    column = None
+    delimiter = None
+
+    def add(key, group):
+        group = " ".join(group.split())
+        if group and group not in groups.setdefault(key, []):
+            groups[key].append(group)
+
+    with open(path, encoding="utf-8-sig", errors="replace") as f:
+
+        for line in f:
+
+            line = line.strip()
+
+            if not line:
+                continue
+
+            if line.startswith("#"):
+                match = GROUP_HEADING.match(line)
+                if match:
+                    heading = match.group(1).strip()
+                elif plain_headings:
+                    heading = line.lstrip("#").strip()
+                continue
+
+            name = _species_name(line)
+
+            if name is None:
+                # Kopfzeile einer Tabelle: Spalte „Gruppe“ suchen
+                for sep in ("\t", ";", ","):
+                    cells = [c.strip().strip('"').casefold() for c in line.split(sep)]
+                    if GROUP_COLUMN in cells:
+                        column, delimiter = cells.index(GROUP_COLUMN), sep
+                        break
+                continue
+
+            key = species_key(name)
+
+            if heading:
+                add(key, heading)
+
+            if column is not None:
+                cells = line.split(delimiter)
+                if column < len(cells):
+                    for group in cells[column].strip().strip('"').split(GROUP_SEPARATOR):
+                        add(key, group)
+
+    return groups
+
+
+def builtin_species_groups():
+    """Eingebaute Gruppen: Abschnitte von artnamen_de.csv (Taxonomie)."""
+
+    try:
+        return read_species_groups(GERMAN_NAMES_FILE, plain_headings=True)
+    except OSError:
+        return {}
+
+
+def is_groups_only(path):
+    """Gruppenliste ("# Nur Gruppen"): liefert keine Arten für die Plausibilität."""
+
+    try:
+        with open(path, encoding="utf-8-sig", errors="replace") as f:
+            return any(GROUPS_ONLY.match(line.strip()) for line in f)
+    except OSError:
+        return False
 
 
 def builtin_species_list():

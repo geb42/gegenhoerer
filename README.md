@@ -497,6 +497,63 @@ Die eingebaute Liste erkennt Arten aus anderen Erdteilen. Ob eine europäische
 Art an diesem Ort und zu dieser Jahreszeit zu erwarten ist (z. B. das
 Tüpfelsumpfhuhn im Februar), kann nur eine Liste für Ort und Woche beurteilen.
 
+### Gruppen in der Artenliste
+
+Für das Diagramm „Aktivität je Gruppe und Art“ lassen sich Arten in einer
+eigenen Artenliste zu Gruppen zusammenfassen, z. B. planungsrelevante Arten,
+Gebäudebrüter oder Rote Liste. Zwei Schreibweisen, auch gemischt:
+
+- **Überschrift** `# Gruppe: …` – alle Arten darunter gehören zu dieser
+  Gruppe, bis zur nächsten Überschrift. Andere Kommentarzeilen (z. B. der Kopf
+  einer BirdNET-Liste) sind keine Gruppen. Eine Art darf unter mehreren
+  Überschriften stehen.
+
+  ```text
+  # Gruppe: Gebäudebrüter
+  Passer domesticus_Haussperling
+  Apus apus_Mauersegler
+  # Gruppe: Rote Liste
+  Passer domesticus_Haussperling
+  ```
+
+- **Spalte „Gruppe“** in einer CSV mit Kopfzeile (Trennzeichen Komma,
+  Semikolon oder Tabulator); mehrere Gruppen mit `|` trennen:
+
+  ```text
+  Wissenschaftlicher Name;Deutscher Name;Gruppe
+  Passer domesticus;Haussperling;Gebäudebrüter | Rote Liste
+  Strix aluco;Waldkauz;Eulen
+  ```
+
+Enthält keine der gewählten Listen Gruppen (oder ist die eingebaute Liste
+bzw. keine Prüfung gewählt), nimmt das Diagramm die Vogelgruppen aus
+`artnamen_de.csv`.
+
+**Gruppenlisten:** Steht in einer Datei die Zeile `# Nur Gruppen`, liefert
+sie nur Gruppen für das Diagramm und ändert die Plausibilitätsprüfung nicht.
+Sonst würde z. B. eine Rote Liste ausgestorbene Arten wie den Waldrapp
+plausibel machen. Gruppenlisten unter „Artenliste …“ zusammen mit einer
+Artenliste für Ort und Woche wählen; ohne eine solche bleibt die Prüfung aus.
+In `examples/` liegen zwei Gruppenlisten:
+
+- `Gruppe_RoteListe_Bayern_Brutvoegel.txt` – Rote Liste der Brutvögel
+  Bayerns 2016 (LfU, Kategorien 0, 1, 2, 3, R und V, Stand 2015) aus der
+  Tabelle `rl_brutvoegel_bayern_gesamt.xlsx` auf der
+  [LfU-Seite der Roten Listen](https://www.lfu.bayern.de/natur/rote_listen_bayern/rote_liste_tiere/2016/).
+  Nennt BirdNET eine Art anders (z. B. *Curruca nisoria* statt
+  *Sylvia nisoria*), steht der BirdNET-Name aus `artnamen_de.csv` als zweite
+  Zeile dabei.
+- `Gruppe_RoteListe_Deutschland_Brutvoegel.txt` – Rote Liste der Brutvögel
+  Deutschlands, 6. Fassung (Ryslavy et al. 2020, Kategorien 0, 1, 2, 3, R
+  und V) aus den Daten der
+  [DDA-Seite zur Roten Liste](https://www.dda-web.de/voegel/rote-liste-brutvoegel),
+  BirdNET-Namen wie bei der bayerischen Liste. Die bayerische Liste von 2016
+  ist die aktuelle Fassung für Bayern; die deutsche ist neuer, gilt aber
+  bundesweit.
+- `Gruppe_Gebaeudebrueter.txt` – häufige und gelegentliche Gebäudebrüter
+  nach den [Artenporträts des LBV-Projekts „Gebäudebrüter in Oberbayern“](https://www.botschafter-spatz.de/gebaeudebrueter/artenportraets)
+  (ohne Fledermäuse).
+
 ### Eigene Artenliste erzeugen
 
 BirdNET-Analyzer berechnet aus Koordinaten und Woche, welche Arten dort zu
@@ -591,7 +648,10 @@ mit schraffierten Lücken am Tag.
 | ![Heatmap Art × Stunde](docs/diagramm_heatmap.png) | ![Nachweismatrix Art × Nacht](docs/diagramm_nachweismatrix.png) |
 
 Die Beispieldaten sind ungeprüft, daher ist die Nachweismatrix einheitlich
-grau; nach dem Prüfen zeigt sie je Nacht den besten Prüfstatus.
+grau; nach dem Prüfen zeigt sie je Nacht den besten Prüfstatus. Dasselbe
+gilt für die Balken im Diagramm „Aktivität je Gruppe und Art“:
+
+![Aktivität je Gruppe und Art](docs/diagramm_gruppen.png)
 
 - **Arten** – mit Suchfeld; abgewählte Arten (z. B. Motor, Siren) bleiben
   auch für andere CSV-Dateien abgewählt.
@@ -623,6 +683,27 @@ grau; nach dem Prüfen zeigt sie je Nacht den besten Prüfstatus.
     („05.03.–19.03.“) zusammengefasst und zählen bei der Stetigkeit nicht
     mit. Bei wenigen Nächten sind die Spalten höchstens
     0,8 Zoll breit, die Legende steht dann rechts daneben.
+  - **Aktivität je Gruppe und Art (Minuten)** – eingerückte Liste: alle
+    Arten, darunter jede Gruppe und ihre Arten, rechts die Minuten mit
+    Rufaktivität. Eine Minute zählt je Recorder (Ordner der WAV-Datei)
+    einmal, auch wenn darin mehrfach gerufen wurde. Alle Balken haben
+    denselben Maßstab (alle Minuten = volle Breite). Jeder Balken ist nach
+    dem besten Prüfstatus der Minute geteilt: bestätigt in der Farbe der
+    Gruppe, unsicher blass, ungeprüft grau; als falsch markierte
+    Erkennungen zählen nicht. So zeigt das Diagramm auf einen Blick, wie
+    viel der Aktivität schon abgesichert ist. Die Gruppen kommen aus der
+    gewählten Artenliste (siehe
+    [Gruppen in der Artenliste](#gruppen-in-der-artenliste)), sonst sind es
+    die Vogelgruppen aus `artnamen_de.csv` (Eulen, Singvögel, Limikolen …).
+    Arten ohne Gruppe stehen unter „ohne Gruppe“. Eine Art kann in mehreren
+    Gruppen stehen, und mehrere Arten können in derselben Minute rufen; die
+    Minuten einer Gruppe sind deshalb nicht die Summe ihrer Arten. Bei
+    „nach Anzahl“ sind Gruppen und Arten nach Minuten sortiert, sonst stehen
+    die Gruppen in der Reihenfolge der Artenliste. Mit **„Arten ohne Gruppe
+    ausblenden“** fallen Arten, die in keiner Gruppe stehen, weg, auch aus
+    der obersten Zeile („Alle Arten in Gruppen“); unter dem Diagramm steht,
+    wie viele Arten das betrifft. Zeitachse,
+    Farbe, Anzahlspalte und Sonne gelten hier nicht.
 - **Aufnahmezeiten** – Zeiten, in denen kein Recorder aufgenommen hat, sind
   in allen Diagrammen schraffiert (bei den Rufzeiten z. B. der Tag zwischen
   zwei Nachtaufnahmen, in der Heatmap Stunden ganz ohne Aufnahme). So lässt

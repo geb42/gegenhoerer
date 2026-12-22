@@ -44,8 +44,11 @@ from .summary import (
     SUMMARY_COLUMNS,
     SUMMARY_TOOLTIPS,
     SpeciesSummaryCache,
+    builtin_species_groups,
     builtin_species_list,
+    is_groups_only,
     format_summary_value,
+    read_species_groups,
     read_species_list,
     summary_as_text,
     write_summary_csv,
@@ -94,11 +97,42 @@ def load_allowed_species(mode, files):
     label = ", ".join(os.path.basename(path) for path in files)
 
     if not keys:
-        if files and not errors:
+        if files and not errors and not all(map(is_groups_only, files)):
             errors.append("In den gewählten Dateien wurden keine Arten gefunden.")
         return None, label, errors
 
     return keys, label, errors
+
+
+BUILTIN_GROUPS_LABEL = "Vogelgruppen aus artnamen_de.csv"
+
+
+def load_species_groups(mode, files):
+    """
+    Gruppen für das Diagramm „Aktivität je Gruppe und Art“.
+
+    Rückgabe: ({species_key: [Gruppe, …]}, Bezeichnung). Gruppen aus den
+    gewählten Artenlisten („# Gruppe: …“ oder Spalte „Gruppe“); haben sie
+    keine, die Abschnitte von artnamen_de.csv (Vogelgruppen).
+    """
+
+    if mode == PLAUSIBILITY_FILES:
+        groups = {}
+        sources = []
+        for path in files:
+            try:
+                found = read_species_groups(path)
+            except OSError:
+                continue
+            if found:
+                sources.append(os.path.basename(path))
+            for key, names in found.items():
+                target = groups.setdefault(key, [])
+                target.extend(name for name in names if name not in target)
+        if groups:
+            return groups, ", ".join(sources)
+
+    return builtin_species_groups(), BUILTIN_GROUPS_LABEL
 
 
 class SpeciesListDialog(QDialog):

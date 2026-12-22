@@ -3,6 +3,7 @@
 """Diagramm: Datenauswahl, Einstellungen und Diagrammfenster."""
 
 import math
+import os
 import re
 
 import numpy as np
@@ -12,7 +13,7 @@ from matplotlib import ticker
 from matplotlib.backends.backend_qt5agg import FigureCanvasQTAgg as FigureCanvas
 from matplotlib.collections import LineCollection
 from matplotlib.colors import LinearSegmentedColormap, ListedColormap, LogNorm
-from matplotlib.patches import Patch
+from matplotlib.patches import Patch, Rectangle
 from PyQt5.QtCore import QTimer, Qt, pyqtSignal
 from PyQt5.QtWidgets import (
     QAction,
@@ -64,7 +65,7 @@ from .recordings import (
     day_start_hour,
     gaps_between,
 )
-from .summary import is_non_species, scientific_lookup
+from .summary import is_non_species, scientific_lookup, species_key
 from .system import with_emoji
 from .table import ConfidenceRangeWidget
 
@@ -84,6 +85,7 @@ CHART_COLUMNS = [
     CORRECTED_COLUMN,
     SUNSET_COLUMN,
     SUNRISE_COLUMN,
+    "File",
 ]
 
 # Nacht (Sonnenuntergang bis -aufgang) im Diagramm
@@ -101,6 +103,7 @@ class ChartSettings:
         "timeline": "Rufzeiten je Art",
         "hours": "Heatmap Art × Stunde (alle Nächte zusammen)",
         "nights": "Nachweismatrix Art × Nacht",
+        "groups": "Aktivität je Gruppe und Art (Minuten)",
     }
 
     TIME_AXES = {
@@ -147,6 +150,8 @@ class ChartSettings:
         self.min_count = 1
         self.show_counts = False
         self.show_sun = True
+        # Diagramm „Gruppe und Art“: Arten ohne Gruppe weglassen
+        self.hide_ungrouped = False
         self.title = "BirdNET – Rufaktivität"
         # Abgewählte Arten bleiben für alle CSV-Dateien abgewählt
         self.excluded_species = set()
@@ -179,6 +184,7 @@ class ChartSettings:
             ("min_count", int),
             ("show_counts", bool),
             ("show_sun", bool),
+            ("hide_ungrouped", bool),
             ("only_species_list", bool),
             ("title", str),
         ):
@@ -210,6 +216,7 @@ class ChartSettings:
         qsettings.setValue("chart/min_count", int(self.min_count))
         qsettings.setValue("chart/show_counts", self.show_counts)
         qsettings.setValue("chart/show_sun", self.show_sun)
+        qsettings.setValue("chart/hide_ungrouped", self.hide_ungrouped)
         qsettings.setValue("chart/only_species_list", self.only_species_list)
         qsettings.setValue("chart/title", self.title)
         qsettings.setValue(
@@ -287,6 +294,10 @@ def chart_detections(df, settings, allowed=None):
         "confidence": df["Confidence"][mask].astype(float),
         "sunset": sun(SUNSET_COLUMN),
         "sunrise": sun(SUNRISE_COLUMN),
+        "file": (
+            df["File"][mask].astype(str) if "File" in df.columns
+            else pd.Series("", index=df.index)[mask]
+        ),
     })
 
 
@@ -310,6 +321,114 @@ def chart_species(data, sort="alpha", min_count=1, start_hour=DEFAULT_DAY_START)
         species.sort(key=lambda name: median[name])
 
     return species, counts
+
+
+# Diagramm „Aktivität je Gruppe und Art“: Balkenteile nach bestem Prüfstatus
+# der Minute, von links nach rechts
+GROUP_STATUSES = (STATUS_CONFIRMED, STATUS_UNCERTAIN, STATUS_NONE)
+NO_GROUP = "ohne Gruppe"
+
+
+def activity_minutes(data):
+    """
+    Minuten mit Rufaktivität je Art, aufgeteilt nach dem besten Prüfstatus
+    der Minute (bestätigt vor unsicher vor ungeprüft). Als falsch markierte
+    Erkennungen zählen nicht.
+
+    Eine Minute ist eine Kalenderminute an einem Recorder: Erkennungen aus
+    verschiedenen Ordnern (Recordern, Speicherkarten) zur selben Zeit zählen
+    getrennt, wie verschiedene Standorte.
+
+    Rückgabe: DataFrame mit den Spalten "species", "minute" (Schlüssel) und
+    "status", eine Zeile je Art und Minute.
+    """
+
+    data = data[data["status"].isin(GROUP_STATUSES)]
+
+    if data.empty:
+        return pd.DataFrame(columns=["species", "minute", "status"])
+
+    folder = data["file"].map(
+        lambda path: os.path.dirname(path.replace("\\", "/"))
+    )
+    rank = data["status"].map({s: i for i, s in enumerate(GROUP_STATUSES)})
+    minutes = pd.DataFrame({
+        "species": data["species"],
+        "minute": folder + "|" + data["time"].dt.floor("min").astype(str),
+        "rank": rank,
+    })
+    best = minutes.groupby(["species", "minute"], sort=False)["rank"].min().reset_index()
+    best["status"] = best["rank"].map(dict(enumerate(GROUP_STATUSES)))
+    return best[["species", "minute", "status"]]
+
+
+def status_minutes(minutes):
+    """Anzahl der Minuten je Prüfstatus (bester Status jeder Minute)."""
+
+    if minutes.empty:
+        return {status: 0 for status in GROUP_STATUSES}
+
+    rank = minutes["status"].map({s: i for i, s in enumerate(GROUP_STATUSES)})
+    best = rank.groupby(minutes["minute"]).min()
+    return {
+        status: int((best == i).sum()) for i, status in enumerate(GROUP_STATUSES)
+    }
+
+
+def group_activity(
+    minutes, species, groups, lookup, by_minutes=True, hide_ungrouped=False,
+):
+    """
+    Gruppen mit ihren Arten für das Diagramm.
+
+    minutes: activity_minutes(), species: Arten in Darstellungsreihenfolge,
+    groups: {species_key: [Gruppe, …]}, lookup: deutscher -> wissenschaftlicher
+    Name. Eine Art kann in mehreren Gruppen stehen; Arten ohne Gruppe kommen
+    in „ohne Gruppe“.
+
+    Rückgabe: (Summe aller Minuten je Status, [(Gruppe, Minuten je Status,
+    [(Art, Minuten je Status), …]), …]); Gruppen nach Minuten absteigend
+    (by_minutes) oder in der Reihenfolge der Artenliste, „ohne Gruppe“
+    zuletzt. hide_ungrouped: Arten ohne Gruppe fallen weg, auch aus der
+    Summe aller Minuten.
+    """
+
+    minutes = minutes[minutes["species"].isin(species)]
+    by_species = {name: part for name, part in minutes.groupby("species", sort=False)}
+    members = {}
+
+    for name in species:
+        if name not in by_species:
+            continue
+        scientific = lookup.get(name, name)
+        for group in groups.get(species_key(scientific), []) or [NO_GROUP]:
+            members.setdefault(group, []).append(name)
+
+    if hide_ungrouped:
+        ungrouped = set(members.pop(NO_GROUP, []))
+        minutes = minutes[~minutes["species"].isin(ungrouped)]
+
+    result = []
+
+    for group, names in members.items():
+        part = pd.concat([by_species[name] for name in names])
+        result.append((
+            group,
+            status_minutes(part),
+            [(name, status_minutes(by_species[name])) for name in names],
+        ))
+
+    if by_minutes:
+        result.sort(key=lambda item: (item[0] == NO_GROUP, -sum(item[1].values()),
+                                      german_sort_key(item[0])))
+    else:
+        # Reihenfolge, in der die Gruppen in der Artenliste vorkommen
+        order = {}
+        for names in groups.values():
+            for group in names:
+                order.setdefault(group, len(order))
+        result.sort(key=lambda item: (item[0] == NO_GROUP, order.get(item[0], len(order))))
+    return status_minutes(minutes), result
 
 
 def night_hours(times, start_hour=DEFAULT_DAY_START):
@@ -705,7 +824,10 @@ class ChartSettingsDialog(QDialog):
             "Rufzeiten: jede Erkennung als Strich auf der Zeitachse.\n"
             "Heatmap: Erkennungen je Art und Stunde, alle Nächte zusammengezählt.\n"
             "Nachweismatrix: in welcher Nacht die Art nachgewiesen wurde,\n"
-            "Farbe = bester Prüfstatus, Zahl = Erkennungen in der Nacht."
+            "Farbe = bester Prüfstatus, Zahl = Erkennungen in der Nacht.\n"
+            "Gruppe und Art: Minuten mit Rufaktivität je Gruppe und Art,\n"
+            "Balkenteile nach Prüfstatus; Gruppen aus der Artenliste\n"
+            "(„# Gruppe: …“ oder Spalte „Gruppe“), sonst Vogelgruppen."
         )
         display_layout.addRow("Diagramm:", self.chart_type_combo)
 
@@ -743,6 +865,14 @@ class ChartSettingsDialog(QDialog):
         )
         self.sun_checkbox.setChecked(settings.show_sun)
         display_layout.addRow("", self.sun_checkbox)
+
+        self.ungrouped_checkbox = QCheckBox("Arten ohne Gruppe ausblenden")
+        self.ungrouped_checkbox.setToolTip(
+            "Nur im Diagramm „Gruppe und Art“: Arten, die in keiner Gruppe der\n"
+            "Artenliste stehen, fallen weg, auch aus „Alle Arten“."
+        )
+        self.ungrouped_checkbox.setChecked(settings.hide_ungrouped)
+        display_layout.addRow("", self.ungrouped_checkbox)
 
         self.title_edit = QLineEdit(settings.title)
         self.title_edit.setPlaceholderText("ohne Titel")
@@ -806,9 +936,15 @@ class ChartSettingsDialog(QDialog):
 
     def _update_display_options(self):
         # Zeitachse und Farbe gibt es nur bei den Rufzeiten
-        timeline = self.chart_type_combo.currentData() == "timeline"
+        chart_type = self.chart_type_combo.currentData()
+        timeline = chart_type == "timeline"
         self.time_axis_combo.setEnabled(timeline)
         self.color_combo.setEnabled(timeline)
+        # Gruppen: Zahlen stehen immer rechts, keine Zeitachse
+        groups = chart_type == "groups"
+        self.counts_checkbox.setEnabled(not groups)
+        self.sun_checkbox.setEnabled(not groups)
+        self.ungrouped_checkbox.setEnabled(groups)
 
     def accept(self):
 
@@ -859,6 +995,7 @@ class ChartSettingsDialog(QDialog):
         settings.names = self.names_combo.currentData()
         settings.show_counts = self.counts_checkbox.isChecked()
         settings.show_sun = self.sun_checkbox.isChecked()
+        settings.hide_ungrouped = self.ungrouped_checkbox.isChecked()
         # ohne Artenliste bleibt die gespeicherte Wahl erhalten
         settings.only_species_list = (
             self.species_list_checkbox.isChecked() if self.on_list is not None
@@ -880,6 +1017,17 @@ CHART_STATUS_COLORS = {
     STATUS_NONE: "#8c96a3",
     STATUS_REJECTED: REVIEW_COLORS[STATUS_REJECTED],
 }
+# Diagramm „Aktivität je Gruppe und Art“
+GROUP_COLORS = [
+    "#3e8e5a", "#6d4c9f", "#2f7fa3", "#b5476b", "#c0782b",
+    "#2f5fb3", "#8a5a3c", "#4a7a7a", "#a33b3b", "#7a8a2e",
+]
+GROUP_NONE_COLOR = "#6b7280"
+GROUP_TOTAL_COLOR = "#4a5568"
+GROUP_LEGEND_COLOR = "#4a5568"
+GROUP_UNCHECKED_COLOR = "#c3c8cf"
+GROUP_TRACK_COLOR = "#eeece6"
+GROUP_UNCERTAIN_ALPHA = 0.4
 CHART_STATUS_DRAW_ORDER = [STATUS_NONE, STATUS_REJECTED, STATUS_UNCERTAIN, STATUS_CONFIRMED]
 
 SINGLE_COLOR = "#2b6cb0"
@@ -1030,6 +1178,7 @@ class BirdNETChartWindow(QMainWindow):
         self.settings = ChartSettings()
         self.allowed = None
         self.list_label = ""
+        self.groups, self.groups_label = {}, ""
         self.periods = None
         self.start_hour = DEFAULT_DAY_START
         self.scientific_names = {}
@@ -1070,10 +1219,15 @@ class BirdNETChartWindow(QMainWindow):
         self.canvas.setContextMenuPolicy(Qt.CustomContextMenu)
         self.canvas.customContextMenuRequested.connect(self.show_context_menu)
 
-    def set_data(self, dataframe, settings, allowed=None, list_label="", periods=None):
+    def set_data(
+        self, dataframe, settings, allowed=None, list_label="", periods=None,
+        groups=None,
+    ):
         """
         allowed: Artenliste (species_key-Schlüssel, None = keine),
         list_label: Name der Artenliste,
+        groups: ({species_key: [Gruppe, …]}, Bezeichnung) für das Diagramm
+        „Aktivität je Gruppe und Art“ oder None,
         periods: Aufnahmezeiträume (DataFrame "start", "end", siehe
         recordings) oder None, wenn sie unbekannt sind.
         """
@@ -1082,6 +1236,7 @@ class BirdNETChartWindow(QMainWindow):
         self.settings = settings
         self.allowed = allowed
         self.list_label = list_label
+        self.groups, self.groups_label = groups or ({}, "")
         self.periods = periods if periods is not None and not periods.empty else None
 
         # auch für korrigierte Arten, die BirdNET nie gemeldet hat
@@ -1151,6 +1306,35 @@ class BirdNETChartWindow(QMainWindow):
         columns = night_columns(all_nights)
         data = data[data["species"].isin(species)]
 
+        if settings.chart_type == "groups":
+            ax = self._draw_groups(data, species)
+            if ax is None:
+                return
+        else:
+            ax = self._draw_species_chart(data, species, counts, columns)
+
+        if hidden:
+            ax.set_xlabel(
+                ax.get_xlabel() + "\n"
+                + (f"{hidden} Art" if hidden == 1 else f"{hidden} Arten")
+                + f" mit weniger als {settings.min_count} Erkennungen ausgeblendet"
+            )
+
+        if settings.only_species_list and self.allowed is not None:
+            ax.set_xlabel(
+                ax.get_xlabel() + "\n"
+                + f"nur Arten der Artenliste ({self.list_label or 'Artenliste'})"
+            )
+
+        if settings.title:
+            ax.set_title(settings.title, loc="left")
+
+        self.canvas.draw()
+
+    def _draw_species_chart(self, data, species, counts, columns):
+        """Rufzeiten, Heatmap und Nachweismatrix: eine Zeile je Art."""
+
+        settings = self.settings
         self._fit_height(len(species))
 
         ax, ax_counts = self._make_axes(
@@ -1186,23 +1370,7 @@ class BirdNETChartWindow(QMainWindow):
         if ax_counts is not None:
             self._draw_counts(ax_counts, data, species, counts)
 
-        if hidden:
-            ax.set_xlabel(
-                ax.get_xlabel() + "\n"
-                + (f"{hidden} Art" if hidden == 1 else f"{hidden} Arten")
-                + f" mit weniger als {settings.min_count} Erkennungen ausgeblendet"
-            )
-
-        if settings.only_species_list and self.allowed is not None:
-            ax.set_xlabel(
-                ax.get_xlabel() + "\n"
-                + f"nur Arten der Artenliste ({self.list_label or 'Artenliste'})"
-            )
-
-        if settings.title:
-            ax.set_title(settings.title, loc="left")
-
-        self.canvas.draw()
+        return ax
 
     def _figure_width(self):
         """Breite, die das Diagramm bekommt (Zoll), auch vor dem ersten Anzeigen."""
@@ -1539,6 +1707,177 @@ class BirdNETChartWindow(QMainWindow):
         )
 
         return mesh
+
+    def _draw_groups(self, data, species):
+        """
+        Aktivität je Gruppe und Art: eingerückte Liste (alle → Gruppe → Art)
+        mit Balken auf gemeinsamem Maßstab, geteilt nach bestem Prüfstatus
+        der Minute (bestätigt kräftig, unsicher blass, ungeprüft grau).
+        Rückgabe: die Achse für Fußzeilen und Titel oder None.
+        """
+
+        minutes = activity_minutes(data)
+
+        if minutes.empty:
+            self.canvas.setMinimumHeight(0)
+            self._show_message(
+                self.figure.add_subplot(111),
+                "Keine Erkennungen für die gewählten Einstellungen "
+                "(als falsch markierte zählen hier nicht).",
+            )
+            return None
+
+        if self.settings.sort == "count":
+            # nach Minuten statt nach Erkennungen
+            order = minutes["species"].value_counts()
+            species = sorted(
+                species, key=lambda name: (-order.get(name, 0), german_sort_key(name))
+            )
+
+        hide = self.settings.hide_ungrouped
+        total, groups = group_activity(
+            minutes, species, self.groups, self.scientific_names,
+            by_minutes=self.settings.sort == "count", hide_ungrouped=hide,
+        )
+
+        if not groups:
+            self.canvas.setMinimumHeight(0)
+            self._show_message(
+                self.figure.add_subplot(111),
+                "Keine der gewählten Arten steht in einer Gruppe.",
+            )
+            return None
+        scale = max(sum(total.values()), 1)
+
+        # Zeilen: (Ebene, Beschriftung, Minuten je Status, Farbe)
+        rows = [(0, "Alle Arten in Gruppen" if hide else "Alle Arten",
+                 total, GROUP_TOTAL_COLOR)]
+        starts = []
+        for index, (group, counts, members) in enumerate(groups):
+            color = (
+                GROUP_NONE_COLOR if group == NO_GROUP
+                else GROUP_COLORS[index % len(GROUP_COLORS)]
+            )
+            starts.append(len(rows))
+            noun = "Art" if len(members) == 1 else "Arten"
+            rows.append((1, f"{group}  ·  {len(members)} {noun}", counts, color))
+            rows.extend(
+                (2, self.species_label(name), member, color)
+                for name, member in members
+            )
+
+        self._fit_height(len(rows) + 0.6 * len(groups))
+
+        labels = [label for _level, label, _counts, _color in rows]
+        label_width = max(len(re.sub(r"\$[^$]*\$", "xx", label)) for label in labels)
+        label_width = label_width * 0.062 + 0.5
+        bars_width = max(self._figure_width() - label_width - 1.0, label_width, 3.0)
+        ax_labels, ax, ax_counts = self.figure.subplots(
+            1, 3, sharey=True,
+            gridspec_kw={"width_ratios": [label_width, bars_width, 0.6], "wspace": 0.0},
+        )
+
+        # Lücke vor jeder Gruppe: y-Positionen mit Abstand
+        positions = []
+        y = 0.0
+        for index in range(len(rows)):
+            if index in starts:
+                y += 0.6
+            positions.append(y)
+            y += 1.0
+
+        fonts = {0: 10, 1: 9, 2: 8.5}
+        heights = {0: 0.62, 1: 0.55, 2: 0.42}
+
+        for (level, label, counts, color), y in zip(rows, positions):
+            weight = "bold" if level < 2 else "normal"
+            ax_labels.text(
+                0.02 + 0.06 * level, y, label, fontsize=fonts[level],
+                weight=weight, va="center", ha="left",
+                transform=ax_labels.get_yaxis_transform(),
+            )
+            height = heights[level]
+            ax.add_patch(Rectangle(
+                (0, y - height / 2), 1, height, facecolor=GROUP_TRACK_COLOR,
+                edgecolor="none", transform=ax.get_yaxis_transform(), zorder=1,
+            ))
+            left = 0.0
+            for status in GROUP_STATUSES:
+                value = counts[status] / scale
+                if not value:
+                    continue
+                if status == STATUS_NONE:
+                    face, alpha = GROUP_UNCHECKED_COLOR, 1.0
+                else:
+                    face = color
+                    alpha = 1.0 if status == STATUS_CONFIRMED else GROUP_UNCERTAIN_ALPHA
+                ax.add_patch(Rectangle(
+                    (left, y - height / 2), value, height, facecolor=face, alpha=alpha,
+                    edgecolor="none", transform=ax.get_yaxis_transform(), zorder=2,
+                ))
+                left += value
+            ax_counts.text(
+                0.95, y, str(sum(counts.values())), fontsize=fonts[level],
+                weight=weight, ha="right", va="center",
+                color="#1f2328" if level == 0 else color,
+                transform=ax_counts.get_yaxis_transform(),
+            )
+
+        # Trennlinien vor jeder Gruppe über die volle Breite
+        for start in starts:
+            y = positions[start] - 0.8
+            for axes in (ax_labels, ax, ax_counts):
+                axes.axhline(y, color=ROW_SEPARATOR_COLOR, linewidth=0.6, zorder=3)
+
+        for axes in (ax_labels, ax, ax_counts):
+            axes.set_xlim(0, 1)
+            axes.set_axis_off()
+        ax.set_ylim(positions[-1] + 0.7, -0.7)
+
+        # Legende: Minuten je Status über alles
+        handles = [
+            Patch(facecolor=GROUP_LEGEND_COLOR, label=f"bestätigt ({total[STATUS_CONFIRMED]})"),
+            Patch(facecolor=GROUP_LEGEND_COLOR, alpha=GROUP_UNCERTAIN_ALPHA,
+                  label=f"unsicher ({total[STATUS_UNCERTAIN]})"),
+            Patch(facecolor=GROUP_UNCHECKED_COLOR, label=f"ungeprüft ({total[STATUS_NONE]})"),
+        ]
+        legend = ax_counts.legend(
+            handles=handles, loc="lower right", bbox_to_anchor=(1.0, 1.0),
+            ncol=3, frameon=False, fontsize=8,
+            handletextpad=0.4, columnspacing=1.2, borderaxespad=0.2,
+        )
+        # Die Legende ragt über die Balken nach links; sie soll die Spalten
+        # im constrained layout nicht schmaler machen
+        legend.set_in_layout(False)
+
+        # Fußzeile über die Beschriftungsachse (set_axis_off blendet xlabel aus)
+        ax_labels.set_axis_on()
+        for spine in ax_labels.spines.values():
+            spine.set_visible(False)
+        ax_labels.set_xticks([])
+        ax_labels.set_yticks([])
+        ax_labels.set_xlabel(
+            "Minuten mit Rufaktivität je Recorder; Balkenteil = bester Prüfstatus der "
+            "Minute, alle Balken im selben Maßstab.\n"
+            "Ruft eine Art in mehreren Gruppen oder rufen mehrere Arten in derselben "
+            "Minute, zählt die Minute bei jeder.\n"
+            f"Als falsch markierte Erkennungen zählen nicht. Gruppen: {self.groups_label or NO_GROUP}."
+            + self._ungrouped_note(minutes, groups),
+            fontsize=7.5, color="#6b7280", loc="left", multialignment="left",
+        )
+        return ax_labels
+
+    def _ungrouped_note(self, minutes, groups):
+        """Hinweis auf ausgeblendete Arten ohne Gruppe (oder leer)."""
+
+        if not self.settings.hide_ungrouped:
+            return ""
+        shown = {name for _group, _counts, members in groups for name, _c in members}
+        hidden = len(set(minutes["species"]) - shown)
+        if not hidden:
+            return ""
+        noun = "Art" if hidden == 1 else "Arten"
+        return f"\n{hidden} {noun} ohne Gruppe ausgeblendet"
 
     def _draw_counts(self, ax, data, species, counts):
         """

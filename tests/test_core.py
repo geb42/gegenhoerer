@@ -241,12 +241,14 @@ def test_chart_settings_roundtrip(bp, tmp_path):
     settings.color_by = "confidence"
     settings.sort = "time"
     settings.min_count = 5
+    settings.hide_ungrouped = True
     settings.save(qsettings)
 
     loaded = bp.ChartSettings.load(qsettings)
     assert (loaded.chart_type, loaded.color_by, loaded.sort, loaded.min_count) == (
         "hours", "confidence", "time", 5
     )
+    assert loaded.hide_ungrouped is True
 
     # Unbekannte Werte fallen auf den Standard zurück
     qsettings.setValue("chart/chart_type", "torte")
@@ -503,6 +505,141 @@ def test_read_species_list_formats(bp, tmp_path):
     assert allowed == {"strix aluco", "turdus merula", "bubo bubo", "athene noctua"}
     assert label == "birdnet.txt, eigene.txt, fehlt.txt"
     assert len(errors) == 1 and errors[0].startswith("fehlt.txt")
+
+
+def test_read_species_groups(bp, tmp_path):
+    # Kommentare ohne „Gruppe:“ (Kopf einer BirdNET-Liste) sind keine Gruppen
+    birdnet = tmp_path / "gruppen.txt"
+    birdnet.write_text(
+        "# Artenliste Raum München\nStrix aluco_Waldkauz\n"
+        "# Gruppe: Gebäudebrüter\nPasser domesticus_Haussperling\nApus apus_Mauersegler\n"
+        "# gruppe: Rote Liste\nPasser domesticus_Haussperling\n",
+        encoding="utf-8",
+    )
+    assert bp.read_species_groups(str(birdnet)) == {
+        "passer domesticus": ["Gebäudebrüter", "Rote Liste"],
+        "apus apus": ["Gebäudebrüter"],
+    }
+
+    table = tmp_path / "gruppen.csv"
+    table.write_text(
+        "Wissenschaftlicher Name;Deutscher Name;Gruppe\n"
+        "Passer domesticus;Haussperling;Gebäudebrüter | Rote Liste\n"
+        "Turdus merula;Amsel;\n",
+        encoding="utf-8",
+    )
+    assert bp.read_species_groups(str(table)) == {
+        "passer domesticus": ["Gebäudebrüter", "Rote Liste"],
+    }
+
+    # Gruppen aus den Listen, sonst die Vogelgruppen aus artnamen_de.csv
+    groups, label = bp.load_species_groups(bp.PLAUSIBILITY_FILES, [str(birdnet)])
+    assert label == "gruppen.txt" and "apus apus" in groups
+    groups, label = bp.load_species_groups(bp.PLAUSIBILITY_FILES, [str(tmp_path / "fehlt.txt")])
+    assert groups["strix aluco"] == ["Eulen und Nachtschwalben"]
+    assert label == bp.BUILTIN_GROUPS_LABEL
+    assert bp.load_species_groups(bp.PLAUSIBILITY_OFF, [])[0]["turdus merula"] == ["Singvögel"]
+
+
+def test_activity_minutes_and_groups(bp):
+    data = pd.DataFrame({
+        "species": ["Amsel", "Amsel", "Amsel", "Amsel", "Waldkauz", "Waldkauz", "Amsel"],
+        "time": pd.to_datetime([
+            "2026-03-01 06:30:05", "2026-03-01 06:30:40",   # eine Minute
+            "2026-03-01 06:31:00", "2026-03-01 06:30:10",   # 06:30 an Recorder 2
+            "2026-03-01 06:30:20", "2026-03-01 22:00:00",
+            "2026-03-01 23:00:00",                          # falsch: zählt nicht
+        ]),
+        "status": [
+            bp.STATUS_NONE, bp.STATUS_CONFIRMED, bp.STATUS_UNCERTAIN, bp.STATUS_NONE,
+            bp.STATUS_UNCERTAIN, bp.STATUS_NONE, bp.STATUS_REJECTED,
+        ],
+        "file": ["/a/M1/x.WAV"] * 3 + ["C:\\b\\M2\\y.WAV"] + ["/a/M1/x.WAV"] * 3,
+    })
+
+    minutes = bp.activity_minutes(data)
+    amsel = minutes[minutes["species"] == "Amsel"]
+    assert len(amsel) == 3
+    assert bp.status_minutes(amsel) == {
+        bp.STATUS_CONFIRMED: 1, bp.STATUS_UNCERTAIN: 1, bp.STATUS_NONE: 1,
+    }
+
+    groups = {"turdus merula": ["Singvögel", "Gartenvögel"]}
+    lookup = {"Amsel": "Turdus merula", "Waldkauz": "Strix aluco"}
+    total, result = bp.group_activity(minutes, ["Amsel", "Waldkauz"], groups, lookup)
+
+    # Amsel und Waldkauz in derselben Minute (M1, 06:30) zählen dort einmal
+    assert sum(total.values()) == 4
+    assert total[bp.STATUS_CONFIRMED] == 1
+    assert [name for name, _counts, _members in result] == [
+        "Gartenvögel", "Singvögel", bp.NO_GROUP,
+    ]
+    assert result[2][2][0][0] == "Waldkauz"
+    assert sum(result[0][1].values()) == 3
+
+    # Arten ohne Gruppe ausblenden: auch nicht in der Summe
+    total, result = bp.group_activity(
+        minutes, ["Amsel", "Waldkauz"], groups, lookup, hide_ungrouped=True
+    )
+    assert [name for name, _counts, _members in result] == ["Gartenvögel", "Singvögel"]
+    assert sum(total.values()) == 3
+
+    # sonst Reihenfolge der Artenliste
+    _total, result = bp.group_activity(
+        minutes, ["Amsel", "Waldkauz"], groups, lookup, by_minutes=False
+    )
+    assert [name for name, _counts, _members in result] == [
+        "Singvögel", "Gartenvögel", bp.NO_GROUP,
+    ]
+
+
+def test_groups_only_list(bp, tmp_path):
+    groups_only = tmp_path / "rote_liste.txt"
+    groups_only.write_text(
+        "# Nur Gruppen\n# Gruppe: RL 1\nGeronticus eremita_Waldrapp\n", encoding="utf-8"
+    )
+    local = tmp_path / "ort.txt"
+    local.write_text("Strix aluco_Waldkauz\n", encoding="utf-8")
+
+    # Gruppenlisten ändern die Plausibilität nicht
+    assert bp.read_species_list(str(groups_only)) == set()
+    allowed, _label, errors = bp.load_allowed_species(
+        bp.PLAUSIBILITY_FILES, [str(local), str(groups_only)]
+    )
+    assert allowed == {"strix aluco"} and errors == []
+    allowed, _label, errors = bp.load_allowed_species(
+        bp.PLAUSIBILITY_FILES, [str(groups_only)]
+    )
+    assert allowed is None and errors == []
+
+    groups, label = bp.load_species_groups(
+        bp.PLAUSIBILITY_FILES, [str(local), str(groups_only)]
+    )
+    assert groups == {"geronticus eremita": ["RL 1"]}
+    assert label == "rote_liste.txt"   # nur Dateien, die Gruppen liefern
+
+
+def test_example_group_lists(bp):
+    from conftest import EXAMPLES as folder
+    gebaeude = bp.read_species_groups(os.path.join(folder, "Gruppe_Gebaeudebrueter.txt"))
+    rote_liste = bp.read_species_groups(
+        os.path.join(folder, "Gruppe_RoteListe_Bayern_Brutvoegel.txt")
+    )
+    assert gebaeude["apus apus"] == ["Gebäudebrüter, häufig"]
+    assert rote_liste["passer domesticus"] == ["RL Bayern V – Vorwarnliste"]
+    # BirdNET-Name neben dem Namen der Roten Liste
+    assert "curruca nisoria" in rote_liste and "sylvia nisoria" in rote_liste
+
+    deutschland = bp.read_species_groups(
+        os.path.join(folder, "Gruppe_RoteListe_Deutschland_Brutvoegel.txt")
+    )
+    counts = {}
+    for names in deutschland.values():
+        for group in names:
+            counts[group.split(" – ")[0]] = counts.get(group.split(" – ")[0], 0) + 1
+    # je Kategorie mindestens so viele Namen wie Arten auf der DDA-Seite
+    assert all(counts[f"RL Deutschland {code}"] >= n for code, n in
+               (("0", 14), ("1", 33), ("2", 18), ("3", 24), ("V", 21), ("R", 23)))
 
 
 def test_load_allowed_species_modes(bp, tmp_path):
