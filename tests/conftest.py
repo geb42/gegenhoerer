@@ -56,6 +56,7 @@ class SilentAudioPlayer:
         self.position_seconds = 0.0
         self.playing = False
         self.effects = None
+        self.loop = None
         with wave.open(path, "rb") as wav:
             self.duration = wav.getnframes() / wav.getframerate()
         SilentAudioPlayer.instances.append(self)
@@ -84,6 +85,9 @@ class SilentAudioPlayer:
 
     def set_effects(self, effects):
         self.effects = effects
+
+    def set_loop(self, segment):
+        self.loop = segment
 
 
 @pytest.fixture(scope="session")

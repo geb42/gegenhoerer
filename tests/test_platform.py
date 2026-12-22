@@ -319,3 +319,124 @@ def test_segment_player_passes_effects(bp, qapp, monkeypatch, tmp_path):
     audio.set_effects(slower)
     assert audio.player.effects == slower
     audio.release()
+
+
+# Loop ohne Lücke im Datenstrom
+# ------------------------------------------------------------
+
+def looped_stream(bp, path, seconds, rate=8000, start=0.25, end=0.75, seek=None, **effects):
+    stream = bp.WavStream(str(path), rate, 1)
+    stream.set_effects(bp.PlaybackEffects(**effects))
+    assert stream.set_loop(start, end)
+    stream.seek_seconds(start if seek is None else seek)
+    data = b""
+    while len(data) < 2 * rate * seconds:
+        chunk = stream.readData(1000)
+        # Im Loop ist jeder Lesevorgang voll, der Strom endet nie
+        # (nur das Einschwingen des Filters kürzt den ersten)
+        assert len(chunk) == 1000 or (not data and stream.filter is not None)
+        data += chunk
+    assert not stream.at_end
+    stream.close()
+    return np.frombuffer(data, dtype="<i2") / 32767.0
+
+
+@pytest.mark.parametrize("file_rate, speed", [(8000, 1.0), (16000, 1.0), (8000, 0.5)])
+def test_wav_stream_loops_without_gap(bp, tmp_path, file_rate, speed):
+    path = tmp_path / "rampe.wav"
+    write_wav(path, np.arange(file_rate) / file_rate, file_rate)
+
+    pcm = looped_stream(bp, path, 3, seek=0.5, speed=speed)
+
+    # Erster Durchgang ab 0,5 s, danach immer 0,25 … 0,75 s
+    t = np.arange(len(pcm)) / 8000 * speed + 0.25
+    expected = 0.25 + t % 0.5
+    seam = np.minimum(t % 0.5, 0.5 - t % 0.5) < 0.006
+    assert np.abs(pcm - expected)[~seam].max() < 0.002
+
+    # An der Naht wird nur wenige Millisekunden ausgeblendet
+    quiet = np.flatnonzero(pcm < 0.02)
+    assert len(quiet) and np.all(seam[quiet])
+
+
+def test_wav_stream_loop_with_filter(bp, tmp_path):
+    path, _high = two_tones(tmp_path, rate=8000)
+
+    pcm = looped_stream(bp, path, 3, low_hz=300)
+
+    # Pegel bleibt über alle Durchgänge gleich, 2 kHz bleibt, 100 Hz ist weg
+    blocks = pcm[800: 800 + 400 * 50].reshape(-1, 400)
+    levels = np.sqrt((blocks ** 2).mean(axis=1))
+    assert levels.min() > 0.8 * levels.max()
+
+
+def test_wav_stream_short_range_is_not_looped(bp, tmp_path):
+    path = tmp_path / "stille.wav"
+    write_wav(path, np.zeros(8000), 8000)
+    stream = bp.WavStream(str(path), 8000, 1)
+    assert not stream.set_loop(0.5, 0.51)
+    assert stream.loop is None
+    stream.close()
+
+
+class LoopOutput:
+    """Audioausgabe, die nur Starts zählt."""
+
+    def __init__(self):
+        from PyQt5.QtMultimedia import QAudio
+        self.audio = QAudio
+        self.starts = 0
+        self.seconds = 0.0
+
+    def start(self, _stream):
+        self.starts += 1
+        self.seconds = 0.0
+
+    def stop(self):
+        pass
+
+    def error(self):
+        return self.audio.NoError
+
+    def state(self):
+        return self.audio.ActiveState
+
+
+def test_backend_loop_position_and_toggle(bp, monkeypatch, tmp_path):
+    from gegenhoerer import audio
+
+    path = tmp_path / "stille.wav"
+    write_wav(path, np.zeros(80000), 8000)
+
+    backend = audio.QtAudioBackend.__new__(audio.QtAudioBackend)
+    backend.stream = bp.WavStream(str(path), 8000, 1)
+    backend.output = LoopOutput()
+    backend.duration, backend.offset, backend.state = 10.0, 0.0, "stopped"
+    backend.clock = bp.PlaybackClock()
+    monkeypatch.setattr(backend, "played_seconds", lambda: backend.output.seconds)
+
+    backend.set_loop((2.0, 5.0))
+    backend.seek(4.0)
+    backend.play()
+
+    for played, expected in ((0.5, 4.5), (1.5, 2.5), (3.5, 4.5), (4.5, 2.5)):
+        assert backend.file_position(played) == pytest.approx(expected)
+    assert backend.output.starts == 1
+
+    # Aus, bevor der Puffer die Naht erreicht: läuft ohne Neustart weiter
+    backend.set_loop(None)
+    assert backend.output.starts == 1
+
+    # Wieder an, aber schon über das Ende hinaus gepuffert: neu ansetzen
+    for _ in range(2):
+        backend.stream.readData(20000)
+    backend.set_loop((2.0, 5.0))
+    assert backend.output.starts == 2
+    assert backend.offset == pytest.approx(4.0)
+
+    # Aus nach dem Umlauf: der gepufferte Anfang darf nicht mehr kommen
+    backend.stream.readData(20000)
+    assert backend.stream.wrapped
+    backend.set_loop(None)
+    assert backend.output.starts == 3
+    backend.stream.close()

@@ -306,7 +306,7 @@ class Gegenhoerer(
         self.table.rowActivated.connect(self.play_proxy_row)
         self.table.reviewKeyPressed.connect(self.set_review_status)
         self.table.referenceKeyPressed.connect(self.toggle_reference_playback)
-        self.table.clicked.connect(lambda index: self.play_proxy_row(index.row()))
+        self.table.clicked.connect(self.table_clicked)
 
         # Spektrogramm unter der Tabelle, Höhe per Trennlinie verstellbar
         self.spectrogram = SpectrogramWidget()

@@ -10,6 +10,7 @@ from PyQt5.QtCore import (
     QEvent,
     QItemSelectionModel,
     QModelIndex,
+    QObject,
     Qt,
     pyqtSignal,
 )
@@ -1031,12 +1032,32 @@ class EditorDelegate(QStyledItemDelegate):
         return super().eventFilter(editor, event)
 
 
+class PopupKeyFilter(QObject):
+    """
+    Enter, Leertaste und Escape gehören in der aufgeklappten Auswahlliste
+    der Liste, nicht dem Fenster-Kürzel für die Wiedergabe.
+    """
+
+    def eventFilter(self, _view, event):
+
+        if (
+            event.type() == QEvent.ShortcutOverride
+            and event.key() in EditorDelegate.EDITOR_KEYS
+        ):
+            # Nur annehmen, nicht verschlucken: Qt übernimmt bei diesem
+            # Ereignis den gewählten Eintrag und schließt die Liste.
+            event.accept()
+
+        return False
+
+
 class SpeciesDelegate(EditorDelegate):
     """Auswahlliste mit den Arten der CSV; freie Eingabe ist möglich."""
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.species = []
+        self.popup_key_filter = PopupKeyFilter(self)
 
     def createEditor(self, parent, option, index):
 
@@ -1045,6 +1066,7 @@ class SpeciesDelegate(EditorDelegate):
         editor.setInsertPolicy(QComboBox.NoInsert)
         editor.addItem("")
         editor.addItems(self.species)
+        editor.view().installEventFilter(self.popup_key_filter)
 
         return editor
 
