@@ -31,6 +31,14 @@ TESTDATA = os.path.join(REPO, "testdata")
 
 sys.path.insert(0, REPO)
 
+
+def pytest_sessionstart(session):
+    """Die künstlichen Test-WAVs liegen nicht im Repository: fehlende erzeugen."""
+
+    sys.path.insert(0, TESTDATA)
+    import erzeuge_testdaten
+    erzeuge_testdaten.ensure()
+
 MOTTE1_CSV = os.path.join("Card 1", "Motte 1 BirdNET_CombinedTable.csv")
 MOTTE2_CSV = os.path.join("Card 2", "Motte 2 BirdNET_CombinedTable.csv")
 

@@ -11,6 +11,9 @@ alle anderen Arten als kurze Pfeiftöne. Die Ergebnisse sind reproduzierbar.
 
 Aufruf aus dem Hauptordner:  python testdata/erzeuge_testdaten.py
 
+Die WAV-Dateien liegen nicht im Repository. Die Tests erzeugen fehlende
+Dateien selbst (tests/conftest.py).
+
 demo/erzeuge_demo.py nutzt dieselben Funktionen für künstliche Demo-Aufnahmen.
 """
 
@@ -92,10 +95,44 @@ def read_examples():
     det['key'] = det['File'].str.extract(r'(MOTTE\d/\d+/[^/\\]+\.WAV)$', flags=re.I)[0]
     return det
 
-if __name__ == "__main__":
-    os.chdir(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-    det = read_examples()
-    for path in sorted(glob.glob('testdata/*/*/*.WAV')):
-        key = '/'.join(path.split(os.sep)[-3:])
+# Die Test-WAVs (liegen nicht im Repository, sie entstehen hier)
+FILES = (
+    "MOTTE1/20260227/24E1440163FA459B_20260227_190000.WAV",
+    "MOTTE1/20260227/24E1440163FA459B_20260227_190100.WAV",
+    "MOTTE1/20260227/24E1440163FA459B_20260227_213800.WAV",
+    "MOTTE1/20260228/24E1440163FA459B_20260228_062000.WAV",
+    "MOTTE1/20260301/24E1440163FA459B_20260301_211500.WAV",
+    "MOTTE1/20260301/24E1440163FA459B_20260301_221100.WAV",
+    "MOTTE1/20260302/24E1440163FA459B_20260302_063600.WAV",
+    "MOTTE2/20260227/243B1F0264879A49_20260227_190000.WAV",
+    "MOTTE2/20260227/243B1F0264879A49_20260227_190100.WAV",
+    "MOTTE2/20260227/243B1F0264879A49_20260227_213800.WAV",
+    "MOTTE2/20260301/243B1F0264879A49_20260301_211500.WAV",
+    "MOTTE2/20260301/243B1F0264879A49_20260301_221100.WAV",
+    "MOTTE2/20260302/243B1F0264879A49_20260302_063600.WAV",
+)
+
+
+def ensure(folder=None, force=False):
+    """Fehlende Test-WAVs in testdata/ erzeugen (force: alle neu). Rückgabe: Anzahl erzeugter Dateien."""
+    repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    folder = folder or os.path.join(repo, "testdata")
+    missing = [key for key in FILES if force or not os.path.exists(os.path.join(folder, *key.split("/")))]
+    if not missing:
+        return 0
+    here = os.getcwd()
+    os.chdir(repo)
+    try:
+        det = read_examples()
+    finally:
+        os.chdir(here)
+    for key in missing:
+        path = os.path.join(folder, *key.split("/"))
+        os.makedirs(os.path.dirname(path), exist_ok=True)
         write_audiomoth_wav(path, synthesize(key, det[det['key'] == key]).tobytes())
         print(key, (det['key'] == key).sum(), 'Rufe')
+    return len(missing)
+
+
+if __name__ == "__main__":
+    ensure(force=True)

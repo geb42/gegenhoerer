@@ -46,8 +46,8 @@ from gegenhoerer.wav_files import build_wav_index, find_in_wav_index     # noqa:
 DEMO = os.path.join(REPO, "demo")
 CSV_NAME = "Demo BirdNET_CombinedTable.csv"
 # Musterlösung: dieselben Erkennungen unter anderem Namen, daneben die
-# Prüfung (von Hand gepflegt, siehe move_solution). So bleibt die Demo-CSV
-# ungeprüft.
+# Prüfung (von Hand gepflegt, siehe move_solution). Die Demo-CSV bekommt
+# daraus nur einen Teil (siehe write_partial_review).
 SOLUTION_NAME = "Demo Musterloesung.csv"
 LIST_NAME = "BirdNET_SelectionTable.list.txt"
 PARAMS_NAME = "BirdNET_analysis_params.csv"
@@ -350,6 +350,26 @@ def move_solution(table):
     pd.DataFrame(kept, columns=review.columns).to_csv(path, index=False, lineterminator="\n")
 
 
+def write_partial_review(table):
+    """
+    Prüfdatei der Demo-CSV: die Bewertungen der Musterlösung für jeden zweiten
+    Ausschnitt. So ist die Demo teils geprüft (bestätigt, falsch, unsicher),
+    teils offen.
+    """
+
+    solution = os.path.splitext(os.path.join(DEMO, SOLUTION_NAME))[0] + ".pruefung.csv"
+
+    if not os.path.exists(solution):
+        return
+
+    review = pd.read_csv(solution, dtype=str, keep_default_na=False)
+    reviewed = sorted(set(table["File"]))[::2]
+    review[review["File"].isin(reviewed)].to_csv(
+        os.path.splitext(os.path.join(DEMO, CSV_NAME))[0] + ".pruefung.csv",
+        index=False, lineterminator="\n",
+    )
+
+
 def write_tables(chosen, det):
     """CSV, Dateiliste und Analyseparameter in demo/ schreiben."""
 
@@ -363,6 +383,7 @@ def write_tables(chosen, det):
         )
 
     move_solution(table)
+    write_partial_review(table)
 
     # Dateiliste: wann die Recorder aufgenommen haben (alle ausgewerteten
     # Dateien der Beispieldaten unter Demo-Namen) und die Ausschnitte selbst

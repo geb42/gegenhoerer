@@ -48,10 +48,14 @@ erst das Gegenhören.
 
 ## Musterlösung
 
-`Demo Musterloesung.csv` enthält dieselben Erkennungen wie die Demo-CSV,
-daneben liegt die Prüfung (`Demo Musterloesung.pruefung.csv`). Erst selbst
-die Demo-CSV durchhören, dann die Musterlösung öffnen und vergleichen; mit
-**„+ CSV …“** stehen beide nebeneinander in einer Tabelle.
+Die Demo-CSV ist zum Teil schon geprüft (34 von 85 Erkennungen, jeder zweite
+Ausschnitt: 18 bestätigt, 13 falsch, 3 unsicher). So sind Fortschritt, Filter
+nach Prüfung und Diagramme gleich zu sehen, und der Rest bleibt zum Üben.
+
+`Demo Musterloesung.csv` enthält dieselben Erkennungen, daneben liegt die
+vollständige Prüfung (`Demo Musterloesung.pruefung.csv`). Erst selbst die
+offenen Erkennungen der Demo-CSV durchhören, dann die Musterlösung öffnen und
+vergleichen; mit **„+ CSV …“** stehen beide nebeneinander in einer Tabelle.
 
 Bewertet sind 66 der 85 Erkennungen: 35 bestätigt, 25 falsch, 6 unsicher.
 Noch offen sind die Folgen von Blässhuhn und Graugans und der Steinkauz. Zu
@@ -78,7 +82,8 @@ Zum Ausprobieren:
 
 ## Dateien
 
-- `Demo BirdNET_CombinedTable.csv` – die Erkennungen (diese Datei öffnen)
+- `Demo BirdNET_CombinedTable.csv` – die Erkennungen (diese Datei öffnen),
+  mit `Demo BirdNET_CombinedTable.pruefung.csv` zum Teil geprüft
 - `Demo Musterloesung.csv`, `Demo Musterloesung.pruefung.csv` – dieselben
   Erkennungen mit der Musterlösung
 - `BirdNET_SelectionTable.list.txt` – alle ausgewerteten Aufnahmen (für die
@@ -112,7 +117,9 @@ Die Musterlösung (`Demo Musterloesung.pruefung.csv`) wird nicht erzeugt,
 sondern von Hand gepflegt: `Demo Musterloesung.csv` im Gegenhörer öffnen und
 bewerten. Ändert sich die Auswahl oder der Zuschnitt, bleiben die
 Bewertungen bei ihren Erkennungen (gleicher Recorder, gleiche Uhrzeit,
-gleiche Art); neue Erkennungen sind unbewertet.
+gleiche Art); neue Erkennungen sind unbewertet. Die Prüfdatei der Demo-CSV
+entsteht bei jedem Lauf neu aus der Musterlösung; wer in der Demo-CSV
+weitergeprüft hat, verliert das dabei.
 
 Erkennungen der Klasse „Mensch Stimme“ und Ausschnitte, die eine solche
 berühren, sind ausgeschlossen. **Vor dem Veröffentlichen trotzdem jeden

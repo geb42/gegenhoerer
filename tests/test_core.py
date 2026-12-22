@@ -1621,8 +1621,13 @@ def test_demo_solution_matches_detections(bp):
     assert set(bp.review_keys_from_dataframe(review)) <= set(keys)
     assert set(review[bp.REVIEW_COLUMN]) == {"bestätigt", "falsch", "unsicher"}
 
-    # die Demo-CSV selbst bleibt ungeprüft
-    assert not os.path.exists(bp.review_file_path(os.path.join(REPO, "demo", demo.CSV_NAME)))
+    # die Demo-CSV ist nur zum Teil geprüft: dieselben Bewertungen, aber
+    # nicht alle, und von jedem Prüfstatus etwas
+    partial = bp.read_review_file(bp.review_file_path(os.path.join(REPO, "demo", demo.CSV_NAME)))
+    assert 0.3 * len(review) < len(partial) < 0.7 * len(review)
+    assert set(partial[bp.REVIEW_COLUMN]) == {"bestätigt", "falsch", "unsicher"}
+    merged = partial.merge(review, how="left", indicator=True)
+    assert (merged["_merge"] == "both").all()
 
 
 def test_demo_solution_follows_clips(monkeypatch, tmp_path):

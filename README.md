@@ -118,15 +118,15 @@ erzeugte Artenliste für den Raum München und die Woche der Beispieldaten (sieh
 
 ### Testdaten (WAV)
 
-Im Ordner `testdata/` liegen 13 **künstlich erzeugte** WAV-Dateien (je 55 s,
-96 kHz, zusammen etwa 130 MB) in derselben Ordnerstruktur und mit denselben
-Namen wie auf der Speicherkarte (`MOTTE1/20260227/…WAV`). Echte Aufnahmen
-liegen bewusst nicht im Repository. Jede Datei enthält rosa Rauschen und an
+Für Tests gibt es 13 **künstlich erzeugte** WAV-Dateien (je 55 s, 96 kHz,
+zusammen etwa 130 MB) in derselben Ordnerstruktur und mit denselben Namen wie
+auf der Speicherkarte (`MOTTE1/20260227/…WAV`). Sie liegen nicht im
+Repository: `python testdata/erzeuge_testdaten.py` legt sie in `testdata/`
+an, die Tests erzeugen fehlende Dateien selbst. Jede Datei enthält rosa Rauschen und an
 den Stellen der Erkennungen einen künstlichen Ruf: Eulen als tiefe Huhlaute,
 Motor als Brummen, alle anderen Arten als kurze Pfeiftöne. Wie bei einem
 AudioMoth stehen Zeit, Zeitzone und Gerät im WAV-Kommentar. Zu den Dateien
-gehören 61 Erkennungen von Motte 1 und 27 von Motte 2. Neu erzeugen mit
-`python testdata/erzeuge_testdaten.py`.
+gehören 61 Erkennungen von Motte 1 und 27 von Motte 2.
 
 Zum Ausprobieren eine Beispiel-CSV öffnen. Liegen die Originalaufnahmen nicht
 unter den Pfaden aus der CSV, fragt der Gegenhörer nach dem WAV-Ordner: dann
