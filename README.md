@@ -50,13 +50,45 @@ pip install -r requirements.txt
 python gegenhoerer.py
 ```
 
-## Loslegen
+## Schritt für Schritt
 
-1. **„CSV öffnen …“** und die Ergebnistabelle wählen. Zum Ausprobieren liegt
-   in [`demo/`](demo/README.md) ein kleines Projekt mit Musterlösung:
-   `Demo BirdNET_CombinedTable.csv`.
-2. Liegen die Aufnahmen woanders, fragt der Gegenhörer nach dem WAV-Ordner.
-3. Erkennungen anhören und bewerten:
+Zum Ausprobieren liegt in [`demo/`](demo/README.md) ein kleines Projekt mit
+Aufnahmen und Musterlösung: in Schritt 2 einfach
+`Demo BirdNET_CombinedTable.csv` öffnen, Schritt 3 entfällt dann.
+
+1. **Aufnahmen auswerten.** Der Gegenhörer erkennt selbst keine Arten. Die
+   Aufnahmen (WAV) vorher mit BirdNET-Analyzer oder der BTO Acoustic Pipeline
+   auswerten und das Ergebnis als CSV oder Raven-Selection-Table speichern.
+2. **Ergebnis öffnen.** **„CSV öffnen …“** klicken und die Tabelle wählen,
+   auch mehrere auf einmal. **„+ CSV …“** fügt später weitere hinzu.
+3. **Aufnahmen zuordnen.** Findet der Gegenhörer die WAV-Dateien nicht, fragt
+   er nach ihrem Ordner. Unterordner durchsucht er mit. Ändern lässt sich der
+   Ordner über **„WAV-Ordner …“**.
+4. **Standort und Artenliste wählen** (optional). Mit **„📍 Standort …“** zeigt
+   die Tabelle den Abstand zu Sonnenauf- und -untergang. Unter
+   **„Artenliste …“** lässt sich eine
+   [Liste für Ort und Jahreszeit](docs/HANDBUCH.md#eigene-artenliste-erzeugen)
+   einstellen; Arten, die nicht darauf stehen, bekommen ein ⚠.
+5. **Auswahl eingrenzen** (optional). Bei vielen Erkennungen hilft
+   **„🏆 je Art“**: Es zeigt nur die Erkennungen mit der höchsten Confidence
+   je Art, z. B. die besten 3. Mit **„⚠ nur unplausible“** lassen sich
+   wahrscheinliche Fehlbestimmungen gesammelt durchgehen.
+6. **Anhören.** Eine Zeile anklicken und die **Leertaste** drücken. Das
+   Spektrogramm zeigt den Ruf zwischen den gestrichelten Linien. Bei leisen
+   Rufen helfen **Verstärkung** und **Filter**, zum Vergleich ein
+   [Referenzruf von xeno-canto](docs/HANDBUCH.md#referenzruf-von-xeno-canto).
+7. **Bewerten.** **S**, **D** oder **F** drücken, der Gegenhörer springt dann
+   zur nächsten Erkennung und spielt sie ab. Ist eine andere Art zu hören,
+   per Doppelklick in **„Korrigierte Art“** eintragen; ebenso geht eine
+   **„Notiz“**.
+8. **Ergebnis ausgeben.** **„📋 Artenübersicht“** liefert die Tabelle für den
+   Bericht, **„📊 Diagramm“** die Abbildungen, **„📁 Exportieren …“** die
+   Aufnahmen oder kurze Ausschnitte davon.
+
+Gespeichert wird automatisch, in `<CSV-Name>.pruefung.csv` neben der CSV. Zum
+Weiterarbeiten einfach dieselbe CSV wieder öffnen.
+
+### Tasten
 
 | Taste | Funktion |
 |---|---|
