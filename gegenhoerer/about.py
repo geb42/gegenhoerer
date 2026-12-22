@@ -5,6 +5,9 @@
 from PyQt5.QtCore import Qt
 from PyQt5.QtWidgets import QDialog, QDialogButtonBox, QLabel, QVBoxLayout
 
+# Zum Release gehört ein gleichnamiges Tag: v1.0
+VERSION = "1.0"
+
 AUTHOR = "Gregor Baumert"
 AUTHOR_WEBSITE = "https://gbaumert.de"
 AUTHOR_EMAIL = "servus@gbaumert.de"
@@ -43,7 +46,7 @@ def about_html():
     program = "".join(f"<p>{text}</p>" for text in ABOUT_PROGRAM)
 
     return (
-        "<h2>Gegenhörer</h2>"
+        f"<h2>Gegenhörer {VERSION}</h2>"
         "<p>Erkennungen aus akustischen Aufnahmen gegenhören und prüfen.</p>"
         f"<h3>Über mich</h3><p><b>{AUTHOR}</b></p>{author}"
         f'<p>Website: <a href="{AUTHOR_WEBSITE}">gbaumert.de</a><br>'

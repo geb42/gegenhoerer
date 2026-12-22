@@ -1124,7 +1124,9 @@ nach dem Bau einmal ohne Bildschirm gestartet.
 
 - Von Hand: [*Actions → Build*](https://github.com/geb42/gegenhoerer/actions/workflows/build.yml) → *Run workflow*. Die drei Pakete liegen danach
   unten im Lauf unter *Artifacts*.
-- Mit einem Versions-Tag entsteht statt der Artifacts ein
+- Die Versionsnummer steht als `VERSION` in `gegenhoerer/about.py` und
+  erscheint im Dialog „Über den Gegenhörer“. Mit dem passenden Versions-Tag
+  entsteht statt der Artifacts ein
   [GitHub-Release](https://github.com/geb42/gegenhoerer/releases) mit den drei
   Paketen:
 

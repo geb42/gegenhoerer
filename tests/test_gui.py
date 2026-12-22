@@ -1687,7 +1687,7 @@ def test_footer_and_about_dialog(bp, player, monkeypatch):
     assert opened == [bp.AUTHOR_WEBSITE]
 
     player.footer_label.linkActivated.emit("about")
-    for text in (bp.AUTHOR, bp.AUTHOR_EMAIL, "GPL-3.0-or-later", *bp.ABOUT_AUTHOR, *bp.ABOUT_PROGRAM):
+    for text in (f"Gegenhörer {bp.VERSION}", bp.AUTHOR, bp.AUTHOR_EMAIL, "GPL-3.0-or-later", *bp.ABOUT_AUTHOR, *bp.ABOUT_PROGRAM):
         assert text in opened[1]
 
     # Der Text ist ganz zu sehen
