@@ -137,8 +137,9 @@ Die BTO-Beispieldatei verweist auf Aufnahmen, die nicht in `testdata/` liegen.
 
 ### Demo-Projekt
 
-Im Ordner `demo/` liegt ein kleines Projekt für Demo und Schulung: 67
-Erkennungen von 36 Arten und Klassen, ausgewählt aus den Beispieldaten. Dabei
+Im Ordner `demo/` liegt ein kleines Projekt für Demo und Schulung: 66
+Erkennungen von 35 Arten und Klassen, ausgewählt aus den Beispieldaten, mit
+Musterlösung (`Demo Musterloesung.csv`). Dabei
 sind gut zu hörende häufige Arten, schwierige Rufe (im Rauschen, schwache
 Erkennungen), besondere Rufe (Eulen, Nachtzug), Lärm, Arten zur falschen
 Jahreszeit und Arten anderer Erdteile. Zu jeder Erkennung gehört ein kurzer

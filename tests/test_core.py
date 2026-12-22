@@ -1400,7 +1400,7 @@ def test_demo_csv_matches_script(monkeypatch, tmp_path):
     monkeypatch.setattr(demo, "DEMO", str(tmp_path))
     demo.write_tables(chosen, det)
 
-    for name in (demo.CSV_NAME, demo.LIST_NAME):
+    for name in (demo.CSV_NAME, demo.SOLUTION_NAME, demo.LIST_NAME):
         with open(os.path.join(REPO, "demo", name), encoding="utf-8") as stored:
             assert stored.read() == (tmp_path / name).read_text(encoding="utf-8"), name
 
@@ -1471,3 +1471,19 @@ def test_demo_clip_from_original(tmp_path, monkeypatch):
 
     comment = read_wav_comment(str(path))
     assert comment == "Recorded at 21:38:00 27/02/2026 (UTC+1) by AudioMoth DEMO2."
+
+
+def test_demo_solution_matches_detections(bp):
+    # Jede Zeile der Musterlösung gehört zu einer Erkennung der Demo
+    demo = load_demo_script()
+    csv = os.path.join(REPO, "demo", demo.SOLUTION_NAME)
+    table = pd.read_csv(csv)
+    review = bp.read_review_file(bp.review_file_path(csv))
+
+    keys = bp.review_keys_from_dataframe(table)
+    assert set(bp.review_keys_from_dataframe(review)) <= set(keys)
+    assert len(review) >= len(table) - 1
+    assert set(review[bp.REVIEW_COLUMN]) == {"bestätigt", "falsch", "unsicher"}
+
+    # die Demo-CSV selbst bleibt ungeprüft
+    assert not os.path.exists(bp.review_file_path(os.path.join(REPO, "demo", demo.CSV_NAME)))

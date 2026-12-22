@@ -45,6 +45,9 @@ from gegenhoerer.wav_files import build_wav_index, find_in_wav_index     # noqa:
 
 DEMO = os.path.join(REPO, "demo")
 CSV_NAME = "Demo BirdNET_CombinedTable.csv"
+# Musterlösung: dieselben Erkennungen unter anderem Namen, daneben die
+# Prüfung (von Hand gepflegt). So bleibt die Demo-CSV ungeprüft.
+SOLUTION_NAME = "Demo Musterloesung.csv"
 LIST_NAME = "BirdNET_SelectionTable.list.txt"
 PARAMS_NAME = "BirdNET_analysis_params.csv"
 
@@ -56,6 +59,12 @@ RATE = 48000
 
 # Nie in der Demo, auch nicht am Rand eines Ausschnitts
 EXCLUDED = ("Human vocal",)
+
+# Beim Anhören aussortierte Stellen (Datei, Beginn, Ende in Sekunden): Sie
+# kommen wie EXCLUDED in keinem Ausschnitt vor
+REJECTED = (
+    ("MOTTE2/20260302/243B1F0264879A49_20260302_204300.WAV", 42.0, 45.0),   # Menschenlachen
+)
 
 # Lärmklassen von BirdNET: Ein Vogel, der gleichzeitig oder direkt daneben
 # gemeldet wird, ruft im Rauschen
@@ -97,7 +106,7 @@ SELECTION = {
     }),
     "Arten anderer Erdteile": ("gut", {
         "Bubo virginianus": 1, "Ninox boobook": 1, "Antrostomus ridgwayi": 1,
-        "Parus minor": 1, "Meleagris gallopavo": 1,
+        "Parus minor": 1,
     }),
 }
 
@@ -144,6 +153,8 @@ def select(det):
     blocked = {}
     for _, row in det[det["Scientific name"].isin(EXCLUDED)].iterrows():
         blocked.setdefault(row["key"], []).append((row["Start (s)"], row["End (s)"]))
+    for key, start, end in REJECTED:
+        blocked.setdefault(key, []).append((start, end))
 
     def usable(row):
         first, last = window(row)
@@ -289,9 +300,10 @@ def write_tables(chosen, det):
     for column in ("Start (s)", "End (s)"):
         table[column] = table[column] - table["clip_start"]
     table = table.sort_values(["File", "Start (s)", "Confidence"], ascending=[True, True, False])
-    table[["Start (s)", "End (s)", "Scientific name", "Common name", "Confidence", "File"]].to_csv(
-        os.path.join(DEMO, CSV_NAME), index=False, lineterminator="\n"
-    )
+    for name in (CSV_NAME, SOLUTION_NAME):
+        table[["Start (s)", "End (s)", "Scientific name", "Common name", "Confidence", "File"]].to_csv(
+            os.path.join(DEMO, name), index=False, lineterminator="\n"
+        )
 
     # Dateiliste: wann die Recorder aufgenommen haben (alle ausgewerteten
     # Dateien der Beispieldaten unter Demo-Namen) und die Ausschnitte selbst
