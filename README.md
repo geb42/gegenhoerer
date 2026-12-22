@@ -52,41 +52,105 @@ python gegenhoerer.py
 
 ## Schritt für Schritt
 
-Zum Ausprobieren liegt in [`demo/`](demo/README.md) ein kleines Projekt mit
-Aufnahmen und Musterlösung: in Schritt 2 einfach
-`Demo BirdNET_CombinedTable.csv` öffnen, Schritt 3 entfällt dann.
+Der Gegenhörer braucht zwei Dinge:
 
-1. **Aufnahmen auswerten.** Der Gegenhörer erkennt selbst keine Arten. Die
-   Aufnahmen (WAV) vorher mit BirdNET-Analyzer oder der BTO Acoustic Pipeline
-   auswerten und das Ergebnis als CSV oder Raven-Selection-Table speichern.
-2. **Ergebnis öffnen.** **„CSV öffnen …“** klicken und die Tabelle wählen,
-   auch mehrere auf einmal. **„+ CSV …“** fügt später weitere hinzu.
-3. **Aufnahmen zuordnen.** Findet der Gegenhörer die WAV-Dateien nicht, fragt
-   er nach ihrem Ordner. Unterordner durchsucht er mit. Ändern lässt sich der
-   Ordner über **„WAV-Ordner …“**.
-4. **Standort und Artenliste wählen** (optional). Mit **„📍 Standort …“** zeigt
-   die Tabelle den Abstand zu Sonnenauf- und -untergang. Unter
-   **„Artenliste …“** lässt sich eine
-   [Liste für Ort und Jahreszeit](docs/HANDBUCH.md#eigene-artenliste-erzeugen)
-   einstellen; Arten, die nicht darauf stehen, bekommen ein ⚠.
-5. **Auswahl eingrenzen** (optional). Bei vielen Erkennungen hilft
-   **„🏆 je Art“**: Es zeigt nur die Erkennungen mit der höchsten Confidence
-   je Art, z. B. die besten 3. Mit **„⚠ nur unplausible“** lassen sich
-   wahrscheinliche Fehlbestimmungen gesammelt durchgehen.
-6. **Anhören.** Eine Zeile anklicken und die **Leertaste** drücken. Das
-   Spektrogramm zeigt den Ruf zwischen den gestrichelten Linien. Bei leisen
-   Rufen helfen **Verstärkung** und **Filter**, zum Vergleich ein
-   [Referenzruf von xeno-canto](docs/HANDBUCH.md#referenzruf-von-xeno-canto).
-7. **Bewerten.** **S**, **D** oder **F** drücken, der Gegenhörer springt dann
-   zur nächsten Erkennung und spielt sie ab. Ist eine andere Art zu hören,
-   per Doppelklick in **„Korrigierte Art“** eintragen; ebenso geht eine
-   **„Notiz“**.
-8. **Ergebnis ausgeben.** **„📋 Artenübersicht“** liefert die Tabelle für den
-   Bericht, **„📊 Diagramm“** die Abbildungen, **„📁 Exportieren …“** die
-   Aufnahmen oder kurze Ausschnitte davon.
+- die **Ergebnisdatei**, also die CSV-Datei, die BirdNET nach der Analyse
+  schreibt. Darin steht je Erkennung eine Zeile mit Art, Confidence,
+  Zeitpunkt und Name der Aufnahme, aber kein Ton.
+- die **Aufnahmen** (WAV-Dateien), aus denen sie entstanden ist.
 
-Gespeichert wird automatisch, in `<CSV-Name>.pruefung.csv` neben der CSV. Zum
-Weiterarbeiten einfach dieselbe CSV wieder öffnen.
+**Erst einmal ausprobieren?** In [`demo/`](demo/README.md) liegt beides
+bereit: das Repository über *Code → Download ZIP* laden, entpacken, in
+Schritt 2 `demo/Demo BirdNET_CombinedTable.csv` öffnen und bei Schritt 5
+weitermachen.
+
+### 1. Aufnahmen mit BirdNET auswerten
+
+Der Gegenhörer erkennt selbst keine Arten, das macht vorher BirdNET-Analyzer.
+Dort als Ausgabeformat **CSV** wählen und die Ergebnisse zu einer Tabelle
+zusammenfassen lassen. Die passende Datei heißt dann
+`BirdNET_CombinedTable.csv` und enthält alle Aufnahmen des Ordners.
+
+Ebenfalls lesbar sind die Raven-Selection-Table von BirdNET
+(`BirdNET_SelectionTable.txt`) und der CSV-Export der BTO Acoustic Pipeline.
+`BirdNET_analysis_params.csv` enthält nur die Einstellungen der Analyse und
+ist nicht die richtige Datei.
+
+### 2. CSV-Datei öffnen
+
+Oben links auf **„CSV öffnen …“** klicken und die Ergebnisdatei wählen. Jede
+Erkennung erscheint als Zeile in der Tabelle. Bei mehreren Recordern lassen
+sich mehrere Dateien zugleich wählen oder später mit **„+ CSV …“** ergänzen.
+
+### 3. Aufnahmen zuordnen
+
+Liegen die WAV-Dateien noch dort, wo BirdNET sie ausgewertet hat, oder im
+Ordner der CSV-Datei, findet der Gegenhörer sie selbst. Sonst fragt er nach
+dem Ordner, z. B. auf einer externen Festplatte. Es genügt der oberste
+Ordner, Unterordner werden mit durchsucht. Später ändern lässt er sich über
+**„WAV-Ordner …“**.
+
+### 4. Standort und Artenliste einstellen (optional)
+
+- **„📍 Standort …“**: Koordinaten eintippen oder in die Karte klicken. Die
+  Tabelle zeigt dann, wie lange vor oder nach Sonnenauf- oder -untergang
+  gerufen wurde.
+- **„Artenliste …“**: Arten, die nicht auf der Liste stehen, bekommen ein ⚠.
+  Voreingestellt ist eine Liste für Europa. Genauer ist eine
+  [eigene Liste für Ort und Jahreszeit](docs/HANDBUCH.md#eigene-artenliste-erzeugen).
+
+### 5. Auswählen, was geprüft wird
+
+Ohne Filter zeigt die Tabelle alles. Bei vielen Erkennungen helfen die
+Filter über der Tabelle:
+
+- **„🏆 je Art“** auf „beste 3“: nur die drei Erkennungen mit der höchsten
+  Confidence je Art. So ist schnell klar, welche Arten sicher dabei sind.
+- **„Common name“**: nur eine Art, z. B. `Waldkauz`.
+- **„⚠ nur unplausible“**: Arten, die nicht auf der Artenliste stehen, meist
+  Fehlbestimmungen.
+- **„Prüfung“** auf „Ungeprüft“: nur, was noch offen ist.
+
+### 6. Anhören
+
+Ein Klick auf eine Zeile spielt sie ab, die **Leertaste** stoppt und startet
+die Wiedergabe. Unter der Tabelle zeigt das Spektrogramm den Ruf; die erkannte Stelle liegt zwischen den gestrichelten
+Linien. Wenn es schwierig wird:
+
+- **Leiser Ruf:** „Verstärkung“ erhöhen.
+- **Wind oder Verkehr:** „Filter“ einschalten.
+- **Schnelle Strophe:** „Tempo“ auf ½× stellen.
+- **Unbekannter Ruf:** „Referenzruf von xeno-canto“ einschalten und mit **R**
+  abspielen. Dafür braucht es einen kostenlosen
+  [API-Schlüssel](docs/HANDBUCH.md#api-schlüssel).
+
+### 7. Bewerten
+
+Ist die Art zu hören, die in der Zeile steht?
+
+- **S**: ja, bestätigt
+- **D**: unsicher
+- **F**: nein, falsch
+
+Danach springt der Gegenhörer zur nächsten Erkennung und spielt sie ab.
+Meist reicht also eine Taste je Erkennung. Vertippt? **Strg+Z** (Mac: **⌘Z**)
+nimmt die letzte Bewertung zurück.
+
+Ist eine andere Art zu hören, sie per Doppelklick in die Spalte
+**„Korrigierte Art“** eintragen. In **„Notiz“** ist Platz für Bemerkungen.
+
+Gespeichert wird automatisch in einer zweiten Datei neben der CSV, z. B.
+`BirdNET_CombinedTable.pruefung.csv`. Die Datei von BirdNET bleibt
+unverändert. Zum Weiterarbeiten wieder die ursprüngliche CSV öffnen, die
+Bewertungen sind dann da. Beide Dateien sollten im selben Ordner bleiben.
+
+### 8. Ergebnisse weiterverwenden
+
+- **„📋 Artenübersicht“**: eine Zeile je Art für den Bericht, zum Kopieren in
+  Word oder Excel.
+- **„📊 Diagramm“**: Rufzeiten und Nachweise als Bild (PNG).
+- **„📁 Exportieren …“**: Aufnahmen ausgewählter Arten oder kurze Ausschnitte
+  davon in einen neuen Ordner kopieren.
 
 ### Tasten
 
