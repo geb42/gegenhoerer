@@ -26,6 +26,7 @@ Die Module nach Thema (jedes importiert nur, was es braucht):
     summary_window      Dialog Artenliste, Fenster Artenübersicht
     location_dialog     Karte (OpenStreetMap) und Standortdialog
     flow_layout         Umbrechende Bedienzeilen des Hauptfensters
+    about               Fußzeile und Dialog „Über den Gegenhörer“
     main_window         Hauptfenster und main()
     window_*            Teile des Hauptfensters als Mixin-Klassen
                         (sources, locations, review, wav_folder,
@@ -60,4 +61,5 @@ from .xc_batch import *  # noqa: E402,F401,F403
 from .chart import *  # noqa: E402,F401,F403
 from .summary_window import *  # noqa: E402,F401,F403
 from .location_dialog import *  # noqa: E402,F401,F403
+from .about import *  # noqa: E402,F401,F403
 from .main_window import *  # noqa: E402,F401,F403

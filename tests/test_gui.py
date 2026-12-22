@@ -1616,3 +1616,33 @@ def test_playback_continues_while_editing_species(bp, player, examples, monkeypa
     player.table.scrollTo(other)
     QTest.mouseClick(viewport, Qt.LeftButton, pos=player.table.visualRect(other).center())
     assert calls == ["play_segment"]
+
+
+def test_footer_and_about_dialog(bp, player, monkeypatch):
+    from gegenhoerer import main_window
+
+    opened = []
+    monkeypatch.setattr(
+        main_window.QDesktopServices, "openUrl",
+        staticmethod(lambda url: opened.append(url.toString())),
+    )
+    monkeypatch.setattr(
+        main_window.AboutDialog, "exec_",
+        lambda dialog: opened.append(dialog.text_label.text()),
+    )
+
+    assert bp.AUTHOR in player.footer_label.text()
+
+    player.footer_label.linkActivated.emit(bp.AUTHOR_WEBSITE)
+    assert opened == [bp.AUTHOR_WEBSITE]
+
+    player.footer_label.linkActivated.emit("about")
+    for text in (bp.AUTHOR, bp.AUTHOR_EMAIL, "GPL-3.0-or-later", *bp.ABOUT_AUTHOR):
+        assert text in opened[1]
+
+    # Der Text ist ganz zu sehen
+    dialog = bp.AboutDialog(player)
+    dialog.show()
+    label = dialog.text_label
+    assert label.height() >= label.heightForWidth(label.width())
+    dialog.close()

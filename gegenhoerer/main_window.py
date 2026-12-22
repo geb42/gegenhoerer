@@ -5,11 +5,13 @@
 import sys
 
 import pandas as pd
-from PyQt5.QtCore import QSettings, QTimer, Qt
+from PyQt5.QtCore import QSettings, QTimer, QUrl, Qt
+from PyQt5.QtGui import QDesktopServices
 from PyQt5.QtWidgets import (
     QApplication,
     QCheckBox,
     QComboBox,
+    QHBoxLayout,
     QLabel,
     QLineEdit,
     QMainWindow,
@@ -19,6 +21,7 @@ from PyQt5.QtWidgets import (
     QWidget,
 )
 
+from .about import FOOTER_TEXT, AboutDialog
 from .audio import SegmentAudioPlayer
 from .flow_layout import flow_row, widget_group
 from .constants import (
@@ -332,7 +335,16 @@ class Gegenhoerer(
         """Aktuelle WAV-Datei und Statuszeile."""
 
         # Aktuelle Datei
-        main_layout.addWidget(QLabel("Aktuelle WAV-Datei:"))
+        file_row = QHBoxLayout()
+        file_row.addWidget(QLabel("Aktuelle WAV-Datei:"))
+        file_row.addStretch(1)
+
+        # Rechts: von wem das Programm ist, „Über …“
+        self.footer_label = QLabel(FOOTER_TEXT)
+        self.footer_label.setTextInteractionFlags(Qt.LinksAccessibleByMouse)
+        self.footer_label.linkActivated.connect(self.footer_link_clicked)
+        file_row.addWidget(self.footer_label)
+        main_layout.addLayout(file_row)
 
         self.current_file_label = QLabel("—")
         self.current_file_label.setTextInteractionFlags(Qt.TextBrowserInteraction)
@@ -344,6 +356,13 @@ class Gegenhoerer(
         # Status
         self.status_label = QLabel("Keine Datei geladen.")
         main_layout.addWidget(self.status_label)
+
+    def footer_link_clicked(self, link):
+
+        if link == "about":
+            AboutDialog(self).exec_()
+        else:
+            QDesktopServices.openUrl(QUrl(link))
 
     # --------------------------------------------------------
     # Beim Schließen Prüfungen speichern, Audio stoppen

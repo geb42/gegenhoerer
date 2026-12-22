@@ -2,7 +2,7 @@ name: Build
 
 # Baut das Programm für Linux, Windows und macOS.
 # - Von Hand: Actions → Build → „Run workflow“ (Ergebnis unter „Artifacts“)
-# - Bei einem Versions-Tag (z. B. v1.0): zusätzlich als GitHub-Release
+# - Bei einem Versions-Tag (z. B. v1.0): als GitHub-Release
 # - Bei Änderungen an dieser Datei, damit ein Fehler im Bau gleich auffällt
 on:
   workflow_dispatch:
@@ -90,8 +90,15 @@ jobs:
             macOS)   ditto -c -k --keepParent Gegenhoerer.app ../Gegenhoerer-macos.zip ;;
           esac
 
+      # Artifacts zählen auf den Speicher des GitHub-Kontos (bei privaten
+      # Repositories), Release-Dateien nicht: deshalb kurz aufbewahren und bei
+      # einem Release gar nicht erst anlegen.
       - uses: actions/upload-artifact@v4
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
         with:
+          retention-days: 7
+          compression-level: 0
+          if-no-files-found: error
           name: Gegenhoerer-${{ matrix.name }}
           path: Gegenhoerer-${{ matrix.name }}.*
 

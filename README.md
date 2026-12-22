@@ -27,7 +27,7 @@ macOS und Linux:
   [Actions → Build](https://github.com/geb42/gegenhoerer/actions/workflows/build.yml),
   den obersten erfolgreichen Lauf öffnen und unten unter *Artifacts* das
   Paket laden. GitHub verpackt es noch einmal als ZIP, darin liegt das
-  eigentliche Paket. Artifacts werden nach 90 Tagen gelöscht.
+  eigentliche Paket. Artifacts werden nach 7 Tagen gelöscht.
 
 Auspacken und starten:
 
@@ -35,8 +35,9 @@ Auspacken und starten:
   Start, weil das Programm nicht signiert ist: *Weitere Informationen →
   Trotzdem ausführen*.
 - **macOS:** `Gegenhoerer.app` in den Programme-Ordner ziehen. Beim ersten
-  Start blockiert macOS die nicht signierte App: Rechtsklick → *Öffnen*, oder
-  *Systemeinstellungen → Datenschutz & Sicherheit → Trotzdem öffnen*. Die App
+  Start blockiert macOS die nicht signierte App: Meldung schließen, dann
+  *Systemeinstellungen → Datenschutz & Sicherheit → Dennoch öffnen* (bis
+  macOS 14 geht auch Rechtsklick → *Öffnen*). Die App
   läuft auf Macs mit Apple-Chip.
 - **Linux:** auspacken (`tar -xzf Gegenhoerer-linux.tar.gz`) und `./Gegenhoerer`
   starten. Für den Ton braucht es die PulseAudio-Bibliothek, siehe unten.
@@ -1058,12 +1059,16 @@ Abhängigkeiten laufen von oben nach unten (keine Zyklen).
 | `audio.py`              | Wiedergabe über QtMultimedia, Abspielposition, Verstärkung, Filter, Tempo |
 | `spectrogram.py`        | Spektrogramm berechnen und zeichnen, PNG-Export               |
 | `reference.py`          | Referenzrufe von xeno-canto, Dialog für den API-Schlüssel     |
+| `recordings.py`         | Aufnahmezeiten und Aufnahmelücken für das Diagramm           |
+| `quality.py`            | Störabstand dB(ISO/ITU), Qualität A–E für xeno-canto          |
 | `spectrogram_widget.py` | Spektrogramm mit Referenz und Overlay unter der Tabelle       |
 | `export.py`             | Datensatz-Export                                              |
 | `xc_batch.py`           | Export als xeno-canto-Batch: Ausschnitte, CSV nach Vorlage, Dialog |
 | `chart.py`              | Diagramm-Einstellungen und Diagrammfenster                    |
 | `summary_window.py`     | Dialog Artenliste, Fenster Artenübersicht                     |
 | `location_dialog.py`    | Karte (OpenStreetMap) und Standortdialog                      |
+| `flow_layout.py`        | umbrechende Bedienzeilen des Hauptfensters                    |
+| `about.py`              | Fußzeile und Dialog „Über den Gegenhörer“                     |
 | `main_window.py`        | Hauptfenster (`Gegenhoerer`): Aufbau, Schließen, `main()`   |
 
 Das Hauptfenster selbst ist auf Mixin-Klassen verteilt, eine je Aufgabe.
@@ -1141,7 +1146,7 @@ nach dem Bau einmal ohne Bildschirm gestartet.
 
 - Von Hand: [*Actions → Build*](https://github.com/geb42/gegenhoerer/actions/workflows/build.yml) → *Run workflow*. Die drei Pakete liegen danach
   unten im Lauf unter *Artifacts*.
-- Mit einem Versions-Tag entsteht zusätzlich ein
+- Mit einem Versions-Tag entsteht statt der Artifacts ein
   [GitHub-Release](https://github.com/geb42/gegenhoerer/releases) mit den drei
   Paketen:
 
@@ -1152,7 +1157,8 @@ nach dem Bau einmal ohne Bildschirm gestartet.
 
 Die Programme sind nicht signiert. Windows zeigt beim ersten Start einen
 SmartScreen-Hinweis (*Weitere Informationen → Trotzdem ausführen*), macOS
-öffnet die App erst nach Rechtsklick → *Öffnen*. Die macOS-App ist für Macs
+öffnet die App erst nach Freigabe unter *Datenschutz & Sicherheit* (siehe
+[Fertige Programme](#fertige-programme)). Die macOS-App ist für Macs
 mit Apple-Chip gebaut.
 
 Das Linux-Paket ist größer als die anderen. Unter Windows und macOS gehören
@@ -1178,6 +1184,18 @@ Copyright © 2026 Gregor Baumert
 
 Referenzrufe von xeno-canto gehören nicht zum Gegenhörer; für sie gilt die
 Lizenz der jeweiligen Aufnahme (siehe [Lizenzen](#lizenzen) beim Referenzruf).
+
+## Über mich
+
+Ich bin Gregor Baumert. Seit 2018 habe ich meine Leidenschaft für die Natur
+zum Beruf gemacht: als Bildungsreferent in der Umweltbildung und seit 2025
+auch als Gutachter im Artenschutz, mit Kartierungen (z. B. Vögel und
+Fledermäuse), Gutachten und Nisthilfen-Konzepten. Dazu kommen Führungen,
+Workshops und Seminare. Ehrenamtlich engagiere ich mich als Biberberater und
+bei der NAJU Bayern. Aktuelle Angebote stehen auf
+[gbaumert.de](https://gbaumert.de).
+
+Im Programm steht das auch unten rechts unter „Über …“.
 
 ## Kontakt
 
