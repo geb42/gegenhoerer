@@ -5,8 +5,8 @@
 from PyQt5.QtCore import Qt
 from PyQt5.QtWidgets import QDialog, QDialogButtonBox, QLabel, QVBoxLayout
 
-# Zum Release gehört ein gleichnamiges Tag: v1.0
-VERSION = "1.0"
+# Zum Release gehört ein gleichnamiges Tag: v1.0.1
+VERSION = "1.0.1"
 
 AUTHOR = "Gregor Baumert"
 AUTHOR_WEBSITE = "https://gbaumert.de"

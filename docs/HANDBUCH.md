@@ -1131,8 +1131,8 @@ nach dem Bau einmal ohne Bildschirm gestartet.
   Paketen:
 
   ```bash
-  git tag v1.0
-  git push origin v1.0
+  git tag v1.0.1
+  git push origin v1.0.1
   ```
 
 Die Programme sind nicht signiert. Windows zeigt beim ersten Start einen
@@ -1140,6 +1140,9 @@ SmartScreen-Hinweis (*Weitere Informationen → Trotzdem ausführen*), macOS
 öffnet die App erst nach Freigabe unter *Datenschutz & Sicherheit* (siehe
 [Fertige Programme](../README.md#installation)). Die macOS-App ist für Macs
 mit Apple-Chip gebaut.
+
+Das Linux-Paket entsteht mit Absicht auf Ubuntu 22.04: Es läuft nur auf
+Systemen, deren glibc mindestens so neu ist wie die des Bausystems (2.35).
 
 Das Linux-Paket ist größer als die anderen. Unter Windows und macOS gehören
 viele Bibliotheken zum System, unter Linux packt PyInstaller sie selbst mit
