@@ -1120,7 +1120,8 @@ Von Hand starten: auf GitHub unter *Actions → Tests → Run workflow*.
 `.github/workflows/build.yml` baut mit PyInstaller ein Programm, das ohne
 Python-Installation läuft: für Linux eine einzelne Datei, für Windows
 `Gegenhoerer.exe`, für macOS `Gegenhoerer.app`. Jedes Programm wird
-nach dem Bau einmal ohne Bildschirm gestartet.
+nach dem Bau einmal ohne Bildschirm gestartet. Gebaut wird nur im öffentlichen
+Repository `geb42/gegenhoerer`; in anderen wird der Bau übersprungen.
 
 Das Programmsymbol liegt in `icon/`: `gegenhoerer.ico` (Windows und Fenster)
 und `gegenhoerer.icns` (macOS), dazu die Vorlagen als SVG und PNG. Bis 64 Pixel

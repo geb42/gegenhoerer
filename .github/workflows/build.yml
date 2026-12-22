@@ -4,6 +4,8 @@ name: Build
 # - Von Hand: Actions → Build → „Run workflow“ (Ergebnis unter „Artifacts“)
 # - Bei einem Versions-Tag (z. B. v1.0): als GitHub-Release
 # - Bei Änderungen an dieser Datei, damit ein Fehler im Bau gleich auffällt
+# Gebaut wird nur im öffentlichen Repository (dort kosten die Läufe nichts),
+# im privaten wird der Job übersprungen.
 on:
   workflow_dispatch:
   push:
@@ -16,6 +18,7 @@ permissions:
 
 jobs:
   build:
+    if: github.repository == 'geb42/gegenhoerer'
     strategy:
       fail-fast: false
       matrix:
