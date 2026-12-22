@@ -30,18 +30,53 @@ Alle Einzelheiten stehen im **[Handbuch](docs/HANDBUCH.md)**.
 ## Installation
 
 Fertige Programme gibt es unter
-**[Releases](https://github.com/geb42/gegenhoerer/releases)**. Sie sind nicht
-signiert, deshalb warnt das System beim ersten Start:
+**[Releases](https://github.com/geb42/gegenhoerer/releases)**, Python ist dafür
+nicht nötig. Sie sind nicht signiert, deshalb warnen Windows und macOS beim
+ersten Start. Danach startet das Programm ganz normal.
 
-- **Windows:** `Gegenhoerer.exe` starten, dann *Weitere Informationen →
-  Trotzdem ausführen*.
-- **macOS** (Apple-Chip): `Gegenhoerer.app` starten, Meldung schließen, dann
-  *Systemeinstellungen → Datenschutz & Sicherheit → Dennoch öffnen*.
-- **Linux** (ab Ubuntu 22.04 oder vergleichbar, glibc 2.35): auspacken und
-  `./Gegenhoerer` starten. Für den Ton:
-  `sudo apt install libpulse-mainloop-glib0`.
+### Windows
 
-Oder aus dem Quellcode mit Python:
+1. `Gegenhoerer-windows.zip` laden und entpacken (Rechtsklick → *Alle
+   extrahieren …*).
+2. `Gegenhoerer.exe` doppelklicken.
+3. Erscheint „Der Computer wurde durch Windows geschützt“: auf *Weitere
+   Informationen* klicken, dann auf *Trotzdem ausführen*.
+
+### macOS
+
+Das Paket läuft auf Macs mit Apple-Chip (ab M1). Auf Intel-Macs den Gegenhörer
+[aus dem Quellcode](#aus-dem-quellcode) starten.
+
+1. `Gegenhoerer-macos.zip` laden, per Doppelklick entpacken und
+   `Gegenhoerer.app` in den Ordner *Programme* ziehen.
+2. Die App doppelklicken. macOS meldet, dass sie nicht überprüft werden
+   konnte: auf *Fertig* klicken, nicht auf *In den Papierkorb legen*.
+3. *Systemeinstellungen → Datenschutz & Sicherheit* öffnen, nach unten
+   scrollen und beim Hinweis auf den Gegenhörer auf *Dennoch öffnen* klicken.
+4. Bestätigen und mit Passwort oder Touch ID freigeben.
+
+*Dennoch öffnen* erscheint erst nach dem Startversuch und nur etwa eine Stunde
+lang. Fehlt der Knopf, die App noch einmal doppelklicken.
+
+Meldet macOS die App als „beschädigt“, hilft dieser Befehl im Terminal. Er
+entfernt die Download-Markierung, nur bei dieser App:
+
+```bash
+xattr -dr com.apple.quarantine /Applications/Gegenhoerer.app
+```
+
+### Linux
+
+Ab Ubuntu 22.04 oder vergleichbar (glibc 2.35): `Gegenhoerer-linux.tar.gz`
+auspacken und `./Gegenhoerer` starten. Für den Ton:
+
+```bash
+sudo apt install libpulse-mainloop-glib0
+```
+
+### Aus dem Quellcode
+
+Mit Python, im Ordner des Repositorys:
 
 ```bash
 pip install -r requirements.txt
