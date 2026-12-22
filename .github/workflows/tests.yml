@@ -10,7 +10,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        # Im privaten Repository nur Linux, um Actions-Minuten zu sparen
+        os: ${{ fromJSON(github.repository == 'geb42/gegenhoerer' && '["ubuntu-latest", "windows-latest", "macos-latest"]' || '["ubuntu-latest"]') }}
     runs-on: ${{ matrix.os }}
 
     steps:
